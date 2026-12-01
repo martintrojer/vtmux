@@ -2,6 +2,12 @@
 
 vtmux's version is the tmux release it is tested against: `3.8-rc1` is the first release candidate of vtmux for tmux 3.8. `tmux -V` still prints `tmux 3.8`, so plugins' version checks see tmux; `vtmux -V` prints vtmux's own version.
 
+## Unreleased
+
+### Added
+
+- **Nix flake (`flake.nix`).** Packages `vtmux` (release) and `vtmux-debug` (sandbox-safe library tests) for Linux and macOS, plus `overlays.default`, `devShells.default` and `.github/workflows/nix.yml`. Builds offline inside the Nix sandbox using `fetchurl` for the pinned `libghostty-vt` source and deps tarballs.
+
 ## 3.8-rc3
 
 ### Added

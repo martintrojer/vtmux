@@ -1691,12 +1691,14 @@ Track releases by tag, never a commit (owner policy, 2026-11-11).
    -P RWQlAjJC23149WL2sEpT/l0QKy7hMIFhYdQOFy0Z7z7PbneUgvlsnYcV`) and the
    sums (`sha256sum -c --ignore-missing SHA256SUMS`). Set `GHOSTTY_VERSION`,
    `GHOSTTY_SOURCE_SHA256` and `GHOSTTY_DEPS_SHA256` in
-   `libghostty-vt-sys/build.rs` from them. Copy the tarball's `LICENSE` to
+   `libghostty-vt-sys/build.rs` and `ghosttyVersion` and the two tarball
+   `sha256`s in `flake.nix` from them. Copy the tarball's `LICENSE` to
    `libghostty-vt-sys/LICENSE-ghostty` if it changed. Offline, point
    `GHOSTTY_SOURCE_TARBALL` and `GHOSTTY_DEPS_TARBALL` at the files.
 2. Match Zig to the release's `build.zig.zon` `minimum_zig_version` in
-   `mise.toml`, `.github/actions/setup/action.yml` (`zig-version`), `ZIG_VERSION` in
-   `libghostty-vt-sys/build.rs` and the README's install line.
+   `mise.toml`, `.github/actions/setup/action.yml` (`zig-version`),
+   `flake.nix` (`zig_0_17`), `ZIG_VERSION` in `libghostty-vt-sys/build.rs`
+   and the README's install line.
 3. Regenerate the bindings from the new headers, in
    `third_party/libghostty-rs/libghostty-vt-sys`:
    `GHOSTTY_INCLUDE_DIR=<ghostty-install>/include cargo run --features

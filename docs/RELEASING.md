@@ -19,7 +19,7 @@ Run `scripts/release-tarball.sh x86_64-unknown-linux-gnu v<version>` (`v3.8-rc1`
 
 ## For packagers
 
-What a distribution package or a security review needs to know. vtmux has no distro packages yet.
+What a distribution package or a security review needs to know. `flake.nix` packages vtmux for Nix (Linux and macOS) using the offline tarball flow below and is checked by `.github/workflows/nix.yml`; there are no other distro packages yet.
 
 - **Sources.** The GitHub release's source archive for the tag, or the crates on crates.io (`cargo vendor` works on either). The release's tarballs are built by `.github/workflows/release.yml` with `scripts/release-tarball.sh` and listed with their SHA-256 in the release's `SHA256SUMS`.
 - **Build.** Rust as pinned in `rust-toolchain.toml` (with the platform's linker) and Zig 0.17 (`mise.toml`), plus curl, tar and git (the build script checks for them). The build script of `vtmux-ghostty-vt-sys` builds libghostty-vt from its release tarballs. Without network, set `GHOSTTY_SOURCE_TARBALL` and `GHOSTTY_DEPS_TARBALL` to local copies of `libghostty-vt-1.0.2.tar.gz` and `libghostty-vt-1.0.2-deps.tar.gz`: their SHA-256s are pinned in `build.rs` and checked before anything is extracted, and Zig builds with `--system` on the deps tarball, so it fetches nothing (`third_party/libghostty-rs/VENDOR.md`).
