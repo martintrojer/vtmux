@@ -992,8 +992,9 @@ fn refresh_client_new_layouts_format() {
 fn wait_exit_lingers_until_an_empty_line() {
     compare("wait_exit_lingers_until_an_empty_line", |w| {
         let mut out = Vec::new();
+        let (_, stderr, code) = w.run(&["new", "-d", "-s", "c", "-n", "w", "cat"]);
+        assert_eq!(code, 0, "new-session failed: {stderr}");
         for flags in ["wait-exit", "wait-exit,!wait-exit"] {
-            w.run(&["new", "-d", "-s", "c", "-n", "w", "cat"]);
             let mut c = w.control(&["attach", "-t", "c"]);
             c.wait("%session-changed", |t| t.contains("%session-changed"));
             for f in flags.split(',') {
@@ -1022,8 +1023,8 @@ fn wait_exit_lingers_until_an_empty_line() {
                 .filter(|l| l.starts_with("%exit"))
                 .collect();
             out.push((flags, waiting, tail, code));
-            w.run(&["kill-session", "-t", "c"]);
         }
+        w.run(&["kill-session", "-t", "c"]);
         out
     });
 }
