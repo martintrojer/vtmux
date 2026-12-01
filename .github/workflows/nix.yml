@@ -1,0 +1,38 @@
+name: Nix
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - flake.nix
+      - flake.lock
+      - Cargo.toml
+      - Cargo.lock
+      - LICENSE
+      - README.md
+      - crates/**
+      - docs/PAPERCUTS.md
+      - third_party/**
+      - xtask/**
+      - .github/workflows/nix.yml
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  nix:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          show-progress: false
+      - uses: cachix/install-nix-action@v31
+      - name: Check formatting
+        run: nix fmt -- --check flake.nix
+      # Builds packages.vtmux (what `nix profile install` builds) and
+      # vtmux-debug, which runs the sandbox-safe library tests.
+      - name: Build and check the release and debug packages
+        run: nix flake check --print-build-logs --max-jobs 2 --cores 2
