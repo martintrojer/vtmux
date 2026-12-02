@@ -19,9 +19,11 @@
       vtmux-package =
         {
           lib,
+          darwin,
           fetchurl,
           gitMinimal,
           rustPlatform,
+          stdenv,
           tzdata,
           zig_0_17,
         }:
@@ -62,6 +64,9 @@
           nativeBuildInputs = [
             gitMinimal
             zig_0_17
+          ]
+          ++ lib.optionals stdenv.hostPlatform.isDarwin [
+            darwin.cctools
           ];
 
           # zig's setup hook overrides configure/build/check/install phases;
