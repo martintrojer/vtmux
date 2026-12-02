@@ -93,7 +93,14 @@ On a Linux with glibc older than 2.35 (EL9, Debian 11), take the static build: `
 
 With cargo (needs Zig 0.17): `cargo install --locked vtmux@3.8.0-rc.3`. More in [RELEASING.md](https://github.com/martintrojer/vtmux/blob/main/docs/RELEASING.md).
 
-With Nix (Linux and macOS): `nix profile install github:martintrojer/vtmux` (`flake.nix` also provides `overlays.default` and `devShells.default`).
+With Nix (Linux and macOS):
+
+```sh
+nix profile install github:martintrojer/vtmux                # vtmux only
+nix profile install github:martintrojer/vtmux#vtmux-as-tmux  # vtmux + tmux symlink
+```
+
+`flake.nix` also provides `overlays.default` and `devShells.default`; use `packages.<system>.vtmux-as-tmux` for Home Manager's `programs.tmux.package`.
 
 vtmux goes by the name it is started under. As `vtmux`, it sits next to your tmux with its own sockets. As `tmux` (the link above), it is tmux: `tmux -V` prints `tmux 3.8` and it uses tmux's sockets. A simple alias (`alias tmux=vtmux`) runs it as `vtmux`, which is probably not what you want: use a symlink (as above) or a shell function that sets the name, `tmux() { (exec -a tmux vtmux "$@"); }` (bash, zsh). Inside a vtmux pane, `tmux` reaches its server either way.
 

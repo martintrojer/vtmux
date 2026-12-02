@@ -122,6 +122,22 @@
           };
         };
 
+      vtmux-as-tmux-package =
+        {
+          symlinkJoin,
+          vtmux,
+        }:
+        symlinkJoin {
+          name = "vtmux-as-tmux-${vtmux.version}";
+          paths = [ vtmux ];
+          postBuild = ''
+            ln -s vtmux $out/bin/tmux
+          '';
+          meta = vtmux.meta // {
+            mainProgram = "tmux";
+          };
+        };
+
       inherit (nixpkgs) lib;
       systems = lib.intersectLists lib.systems.flakeExposed (lib.platforms.linux ++ lib.platforms.darwin);
 
@@ -132,7 +148,7 @@
       checks = forAllSystems (system: {
         # The debug build runs the sandbox-safe library tests; the release
         # package is built without tests, matching `nix profile install`.
-        inherit (self.packages.${system}) vtmux vtmux-debug;
+        inherit (self.packages.${system}) vtmux vtmux-as-tmux vtmux-debug;
       });
 
       devShells = forAllSystems (
@@ -165,10 +181,12 @@
       packages = forAllSystems (
         system:
         let
-          vtmux = nixpkgsFor.${system}.callPackage vtmux-package { };
+          pkgs = nixpkgsFor.${system};
+          vtmux = pkgs.callPackage vtmux-package { };
+          vtmux-as-tmux = pkgs.callPackage vtmux-as-tmux-package { inherit vtmux; };
         in
         {
-          inherit vtmux;
+          inherit vtmux vtmux-as-tmux;
 
           # Debug build for development and running sandbox-safe tests in
           # `nix flake check`.
@@ -190,6 +208,7 @@
 
       overlays.default = final: _: {
         vtmux = final.callPackage vtmux-package { };
+        vtmux-as-tmux = final.callPackage vtmux-as-tmux-package { inherit (final) vtmux; };
       };
     };
 }
