@@ -2,3 +2,4 @@
 /.cache
 /oracle/harvest
 __pycache__/
+.direnv
