@@ -24,7 +24,6 @@
           gitMinimal,
           rustPlatform,
           stdenv,
-          tzdata,
           zig_0_17,
         }:
         let
@@ -81,26 +80,8 @@
             "vtmux"
           ];
 
-          # The installable release package skips the test suite; full
-          # integration, regress, oracle replay and live-upgrade suites run in
-          # ci.yml. `checks.<system>.vtmux-debug` runs the sandbox-safe library
-          # tests below.
+          # Full test suite runs in CI (ci.yml).
           doCheck = false;
-
-          # The Nix build sandbox has no /usr/share/zoneinfo; vtmux-core's
-          # time/format tests read IANA zones from TZDIR.
-          preCheck = ''
-            export TZDIR="${tzdata}/share/zoneinfo"
-          '';
-
-          cargoTestFlags = [
-            "--package"
-            "vtmux-core"
-            "--package"
-            "vtmux-vt"
-            "--package"
-            "vtmux-snapshot"
-          ];
 
           env = {
             GHOSTTY_SOURCE_TARBALL = ghosttySourceTarball;
@@ -151,9 +132,7 @@
     in
     {
       checks = forAllSystems (system: {
-        # The debug build runs the sandbox-safe library tests; the release
-        # package is built without tests, matching `nix profile install`.
-        inherit (self.packages.${system}) vtmux vtmux-as-tmux vtmux-debug;
+        inherit (self.packages.${system}) vtmux-debug;
       });
 
       devShells = forAllSystems (
@@ -169,6 +148,7 @@
               pkgs.cargo
               pkgs.clippy
               pkgs.rustfmt
+              pkgs.rust-analyzer
               pkgs.zig_0_17
               pkgs.gitMinimal
             ];
@@ -176,6 +156,7 @@
             env = {
               GHOSTTY_SOURCE_TARBALL = vtmux.GHOSTTY_SOURCE_TARBALL;
               GHOSTTY_DEPS_TARBALL = vtmux.GHOSTTY_DEPS_TARBALL;
+              RUST_SRC_PATH = "${pkgs.rustPlatform.rustLibSrc}";
             };
           };
         }
@@ -193,8 +174,7 @@
         {
           inherit vtmux vtmux-as-tmux;
 
-          # Debug build for development and running sandbox-safe tests in
-          # `nix flake check`.
+          # Debug build for development and `nix flake check`.
           vtmux-debug = vtmux.overrideAttrs (
             newAttrs: oldAttrs: {
               pname = oldAttrs.pname + "-debug";
@@ -202,7 +182,6 @@
               cargoBuildType = "debug";
               cargoCheckType = newAttrs.cargoBuildType;
 
-              doCheck = true;
               dontStrip = true;
             }
           );

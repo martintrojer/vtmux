@@ -30,9 +30,8 @@ jobs:
         with:
           show-progress: false
       - uses: cachix/install-nix-action@v31
-      - name: Check formatting
+      - uses: DeterminateSystems/magic-nix-cache-action@main
+      - name: Check flake formatting
         run: nix fmt -- --check flake.nix
-      # Builds packages.vtmux (what `nix profile install` builds) and
-      # vtmux-debug, which runs the sandbox-safe library tests.
-      - name: Build and check the release and debug packages
+      - name: Build and check the Nix package
         run: nix flake check --print-build-logs --max-jobs 2 --cores 2
