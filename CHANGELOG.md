@@ -6,7 +6,7 @@ vtmux's version is the tmux release it is tested against: `3.8-rc1` is the first
 
 ### Added
 
-- **Nix flake (`flake.nix`).** Packages `vtmux` (release) and `vtmux-debug` (sandbox-safe library tests) for Linux and macOS, plus `overlays.default`, `devShells.default` and `.github/workflows/nix.yml`. Builds offline inside the Nix sandbox using `fetchurl` for the pinned `libghostty-vt` source and deps tarballs.
+- **Nix flake (`flake.nix`).** Packages `vtmux`, `vtmux-as-tmux` and `vtmux-debug` for Linux and macOS, plus `overlays.default`, `devShells.default` and `.github/workflows/nix.yml`. Builds offline inside the Nix sandbox using `fetchurl` for the pinned `libghostty-vt` source and deps tarballs.
 
 ## 3.8-rc3
 
