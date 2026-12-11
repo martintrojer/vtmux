@@ -1,6 +1,6 @@
-# Divergences from tmux 3.8
+# Divergences from tmux 3.8a
 
-Where vtmux behaves differently from tmux 3.8, and why; everything not listed matches tmux, quirks included. Each entry has a number (D-NNN) that is never reused, and every entry carries its evidence. A fixed entry stays here, marked closed.
+Where vtmux behaves differently from tmux 3.8a, and why; everything not listed matches tmux, quirks included. Each entry has a number (D-NNN) that is never reused, and every entry carries its evidence. A fixed entry stays here, marked closed.
 
 | Category | Meaning |
 |---|---|
@@ -44,8 +44,8 @@ Status: **open** means it differs and will stay that way; **fixed upstream** mea
 | [D-037](#d-037) | A command right after `kill-server` starts a new server instead of failing | tmux bug | open |
 | [D-038](#d-038) | On the alternate screen, cells cut by narrowing are blank until the program redraws | Ghostty grid | open |
 | [D-039](#d-039) | A blank cell left of a vertical border is written as a space | Ghostty grid | open |
-| [D-041](#d-041) | A resize keeps a line's soft wrap where tmux loses it | tmux bug | open |
-| [D-042](#d-042) | A character tmux hides behind a wide one after a resize stays visible | tmux bug | open |
+| [D-041](#d-041) | A resize keeps a line's soft wrap where tmux loses it | tmux bug | fixed in 3.8a |
+| [D-042](#d-042) | A character tmux hides behind a wide one after a resize stays visible | tmux bug | fixed in 3.8a |
 | [D-043](#d-043) | `capture-pane -e` keeps a link that runs on from the line above | tmux bug | fixed upstream |
 | [D-044](#d-044) | Emoji joined in the last column don't scroll the screen or cover borders | tmux bug | open |
 | [D-045](#d-045) | Nine emoji such as ☝ and ✌ are one column, as programs and terminals count them | tmux bug | fixed upstream |
@@ -815,7 +815,8 @@ Closed (vtmux matches tmux):
 ### D-041: a reflow that joins a whole row keeps the line's soft wrap where the next row does not fit
 
 - **Category:** Do not copy tmux bug: the soft wrap of a line is lost on a resize.
-- **Test:** oracle `reflow_tmux_quirks` scene `lostwrap` (annotated, the `display` and `capture-pane -J` after widening).
+- **Status:** Closed in tmux 3.8a (`f9b4ce5f`, compact padding cells have width 0); oracle `reflow_tmux_quirks` scene `lostwrap` now matches without divergence.
+- **Test:** oracle `reflow_tmux_quirks` scene `lostwrap`.
 - **tmux:** `grid_reflow_join` (grid.c) sets `wrapped` from the next line before it tests whether that line's first cell fits. When it does not, and the line before it was joined whole, `left` is 0 and the target line loses `GRID_LINE_WRAPPED` although the rest of the line follows. The logical line becomes two (`capture-pane -J`, copy mode and later reflows see two lines), and the cursor at the line's end goes to the end of the first.
 - **vtmux:** the line stays one wrapped line; the next row is its continuation.
 - **Evidence:** reference tmux 3.8, `printf 'abclklongwordlongword longwordlongword 字漢😀'` on 40x6, `resize-window -x 9` then `-x 23`. tmux `capture-pane -pJ` gives `abclklongwordlongword longwordlongword 字漢` / `😀`, and `#{history_size} #{cursor_x},#{cursor_y}` `1 20,0`; vtmux one line ending `字漢😀`, `1 2,1`.
@@ -824,7 +825,8 @@ Closed (vtmux matches tmux):
 ### D-042: a character joined after a wide character whose padding cell it overwrote stays on screen
 
 - **Category:** Do not copy tmux bug: a character on the line is hidden from the screen.
-- **Test:** oracle `reflow_wide_padding_history` scene `redraw` (annotated, the screen after widening to 200).
+- **Status:** Closed in tmux 3.8a (`f9b4ce5f`, compact padding cells have width 0); oracle `reflow_wide_padding_history` scene `redraw` now matches without divergence.
+- **Test:** oracle `reflow_wide_padding_history` scene `redraw`.
 - **tmux:**
   - A narrowing reflow can leave a wide character's padding cell to start the next row on its own (`grid_reflow_split` and `grid_reflow_join` test `width + gc.data.width > sx` for it too).
   - A character written over that cell replaces it (`screen_write_overwrite` at column 0 clears only the cell itself). When a widening reflow joins the rows again, the character becomes the cell after the wide character, where its padding was.
@@ -1343,7 +1345,7 @@ Closed (vtmux matches tmux):
 ### D-081: text after a tab wider than the pane wraps onto the next row
 
 - **Category:** Ghostty grid: Ghostty stores rows in fixed-width `cols` pages, so it cannot place cells past `cols` on a single row the way tmux's dynamically-sized `grid_line` does.
-- **Test:** `crates/vtmux-vt/tests/golden/cap_tab_resize_wider_than_row.case`.
+- **Test:** `crates/vtmux-vt/tests/golden/cap_tab_resize_wider_than_row.case`, oracle `reflow_tmux_quirks`, `reflow_wide_tab`, `rep_deccolm40_wide_reflow`, and `wrap_flag_corners`.
 - **tmux:** under tmux 3.8a (`f9b4ce5f`, compact `GRID_FLAG_PADDING` cells have width 0), `grid_reflow_split` (grid.c) places a tab of width `w > sx` alone on its own `grid_line`, and then places all `w - 1` width-0 padding cells plus up to `sx` columns of following text on the next (padding continuation) `grid_line` past `sx`, hiding that text from `capture-pane -p`.
 - **vtmux:** vendored patch `0015-reflow-tab-as-tmux.patch` wraps the `w - 1` padding cells at `cols`, so the text after the tab wraps onto the following row and remains visible.
 - **Evidence:** `printf 'ab\n\tcd'` on 20x5 resized to 7x5 (`cap_tab_resize_wider_than_row.case`): tmux 3.8a places the tab alone on its row and `7×PAD` + `cd` on the next row (with `cd` past column 7, hidden from `capture-pane -p`), whereas vtmux captures `ab`, `\t`, empty row, `cd`.

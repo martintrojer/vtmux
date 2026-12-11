@@ -10,7 +10,9 @@ vtmux's version is the tmux release it is tested against: `3.8-rc1` is the first
 
 ### Changed
 
-- The engine is the libghostty-vt 1.1.0 release (tag `vt-1.1.0`); patch 0019 (reflow retry clearing partial managed memory on a failed cell write) is dropped because 1.1.0 fixes it upstream, leaving 42 vtmux patches.
+- **tmux 3.8a parity (`3.8a-rc1`).** Bumped the reference target, regress suite (182 scripts), and all 465 oracle traces to tmux 3.8a (`ea54e93f`): bold-bright palette resolution before dim + `Nobr` (#5883), `light-theme-black`/`light-theme-white` swap, prompt completion for option names and built-in layouts (#5731), unconditional unzoom on `split-window` (#5747), terminfo `ncv` SGR attribute stripping (#5727), mouse `display-menu` window targeting and destroyed-target guard (#5722), nested `select-layout -E` (#5776), `TTY_WINSIZEQUERY` timeout (#5777), per-client copy/view/panes previews in `display-panes` (#5812), empty `respawn-pane -k -E` cleanup (#5701), overlay wide-character edge blanking (#5593, #5961), key/mouse batch `cmdq` draining (#5782), and compact width-0 padding cells (`f9b4ce5f`, closing D-041 and D-042; documenting D-081).
+- The engine is the libghostty-vt 1.1.0 release (tag `vt-1.1.0`); patch 0019 (fixed upstream in 1.1.0) and patch 0024 (superseded by tmux 3.8a `f9b4ce5f`) are dropped, leaving 41 vtmux patches.
+- Updated Rust dependencies (`jiff` 1.0, `lz4_flex` 0.14, and `Cargo.lock`).
 
 ## 3.8-rc3
 
