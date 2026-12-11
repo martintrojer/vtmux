@@ -12,7 +12,8 @@
 //! Where the prompt is drawn (status line or pane) is not the editor's
 //! business.
 //!
-//! Tab completes the first word of a command prompt (`prompt_complete`).
+//! Tab completes commands and aliases in a command prompt, and option and
+//! layout names after the first word (`prompt_complete`).
 //!
 //! A click on the prompt's line ([`Prompt::mouse`], `prompt_mouse`) picks
 //! a listed match or moves the cursor; where the prompt is drawn gives its
@@ -21,6 +22,8 @@
 
 use vtmux_core::cmd::TMUX_COMMANDS;
 use vtmux_core::keys::Key;
+use vtmux_core::layout::NamedLayout;
+use vtmux_core::options;
 use vtmux_core::width::char_width;
 
 use crate::prompt_history::{History, Position, PromptType};
@@ -664,12 +667,13 @@ impl Prompt {
         true
     }
 
-    /// `prompt_complete` (prompt.c:1669-1706): what to insert for `word`
-    /// at `offset`; with several matches and nothing longer to insert, the
-    /// matches are kept for display instead. Only the first word of a
-    /// command prompt completes, and only to command names and aliases.
+    /// `prompt_complete` (prompt.c, tmux 3.8a commit b752d5b2 / #5731): what
+    /// to insert for `word` at `offset`; with several matches and nothing
+    /// longer to insert, the matches are kept for display instead. Commands
+    /// and aliases complete at any offset; option names (`options_table`) and
+    /// the 7 built-in layout names also complete when `offset > 0`.
     fn complete(&mut self, word: &str, offset: usize, aliases: &[String]) -> Option<String> {
-        if self.ty != PromptType::Command || offset != 0 || word.is_empty() {
+        if self.ty != PromptType::Command || word.is_empty() {
             return None;
         }
         let mut list: Vec<&str> = TMUX_COMMANDS
@@ -686,6 +690,20 @@ impl Prompt {
             {
                 list.push(name);
             }
+        }
+        if offset > 0 {
+            list.extend(
+                options::table()
+                    .iter()
+                    .map(|o| o.name)
+                    .filter(|n| n.starts_with(word)),
+            );
+            list.extend(
+                NamedLayout::ALL
+                    .iter()
+                    .map(|l| l.name())
+                    .filter(|n| n.starts_with(word)),
+            );
         }
         list.sort_unstable();
         list.dedup();
@@ -1295,5 +1313,112 @@ mod tests {
         typed(&mut p, &mut h, &chars("x"));
         typed(&mut p, &mut h, &[Key::ascii(0x1b)]);
         assert_eq!(typed(&mut p, &mut h, &chars("j")), [KeyOutcome::Move]);
+    }
+
+    #[test]
+    fn complete_commands_at_offset_zero() {
+        let mut h = History::default();
+        let aliases = vec!["zzz=display-message".to_owned()];
+        let mut p = Prompt::new(":".into(), "", Kind::Line, PromptType::Command);
+
+        // Unique command match adds a trailing space.
+        typed(&mut p, &mut h, &chars("new-w\t"));
+        assert_eq!(p.input(), "new-window ");
+        assert_eq!(p.complete_display(), None);
+
+        // Common prefix extends first, second Tab lists matches.
+        let mut p = Prompt::new(":".into(), "", Kind::Line, PromptType::Command);
+        typed(&mut p, &mut h, &chars("new\t"));
+        assert_eq!(p.input(), "new-");
+        assert_eq!(p.complete_display(), None);
+        typed(&mut p, &mut h, &[Key::ascii(b'\t')]);
+        assert_eq!(p.input(), "new-");
+        assert_eq!(
+            p.complete_display(),
+            Some(" new-pane new-session new-window")
+        );
+
+        // Aliases complete at offset 0.
+        let mut p = Prompt::new(":".into(), "", Kind::Line, PromptType::Command);
+        for k in chars("zz\t") {
+            let mut e = KeyEnv {
+                history: &mut h,
+                history_limit: 100,
+                paste: None,
+                aliases: &aliases,
+            };
+            p.key(k, &mut e);
+        }
+        assert_eq!(p.input(), "zzz ");
+
+        // Options and layouts do not complete at offset 0.
+        let mut p = Prompt::new(":".into(), "", Kind::Line, PromptType::Command);
+        typed(&mut p, &mut h, &chars("status-pos\t"));
+        assert_eq!(p.input(), "status-pos");
+        let mut p = Prompt::new(":".into(), "", Kind::Line, PromptType::Command);
+        typed(&mut p, &mut h, &chars("even-h\t"));
+        assert_eq!(p.input(), "even-h");
+
+        // Non-command prompts do not complete.
+        let mut p = Prompt::new("s ".into(), "", Kind::Line, PromptType::Search);
+        typed(&mut p, &mut h, &chars("new-w\t"));
+        assert_eq!(p.input(), "new-w");
+    }
+
+    #[test]
+    fn complete_options_at_nonzero_offset() {
+        let mut h = History::default();
+
+        // Ambiguous option prefix extends to common prefix, then lists matches.
+        let mut p = Prompt::new(":".into(), "", Kind::Line, PromptType::Command);
+        typed(&mut p, &mut h, &chars("set -g stat\t"));
+        assert_eq!(p.input(), "set -g status");
+        assert_eq!(p.complete_display(), None);
+        typed(&mut p, &mut h, &[Key::ascii(b'\t')]);
+        assert_eq!(p.input(), "set -g status");
+        let display = p.complete_display().expect("expected completion list");
+        assert!(display.contains(" status "));
+        assert!(display.contains(" status-position"));
+
+        // Unique option match adds a trailing space.
+        let mut p = Prompt::new(":".into(), "", Kind::Line, PromptType::Command);
+        typed(&mut p, &mut h, &chars("set -g status-pos\t"));
+        assert_eq!(p.input(), "set -g status-position ");
+
+        // Commands still complete at offset > 0 (e.g. bind-key).
+        let mut p = Prompt::new(":".into(), "", Kind::Line, PromptType::Command);
+        typed(&mut p, &mut h, &chars("bind-key x new-w\t"));
+        assert_eq!(p.input(), "bind-key x new-window ");
+    }
+
+    #[test]
+    fn complete_layouts_at_nonzero_offset() {
+        let mut h = History::default();
+
+        // Multiple layout matches with no longer prefix are listed.
+        let mut p = Prompt::new(":".into(), "", Kind::Line, PromptType::Command);
+        typed(&mut p, &mut h, &chars("select-layout even-\t"));
+        assert_eq!(p.input(), "select-layout even-");
+        assert_eq!(p.complete_display(), Some(" even-horizontal even-vertical"));
+
+        // Unique layout match adds a trailing space.
+        let mut p = Prompt::new(":".into(), "", Kind::Line, PromptType::Command);
+        typed(&mut p, &mut h, &chars("select-layout even-h\t"));
+        assert_eq!(p.input(), "select-layout even-horizontal ");
+
+        // Mirrored layout names complete.
+        let mut p = Prompt::new(":".into(), "", Kind::Line, PromptType::Command);
+        typed(&mut p, &mut h, &chars("select-layout main-vertical-m\t"));
+        assert_eq!(p.input(), "select-layout main-vertical-mirrored ");
+
+        // `tiled` shares a prefix with `tiled-layout-max-columns`.
+        let mut p = Prompt::new(":".into(), "", Kind::Line, PromptType::Command);
+        typed(&mut p, &mut h, &chars("select-layout ti\t"));
+        assert_eq!(p.input(), "select-layout tiled");
+        typed(&mut p, &mut h, &[Key::ascii(b'\t')]);
+        assert_eq!(
+            p.complete_display(),
+            Some(" tiled tiled-layout-max-columns")
+        );
     }
 }
