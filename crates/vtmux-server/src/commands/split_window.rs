@@ -289,6 +289,7 @@ pub fn exec(
             window.layout.close_pane(new);
             window.panes.remove(new);
             server.model.fix_panes(w);
+            server.model.pop_zoom(w, was_zoomed);
             return Err(EdgeError::Message(format!(
                 "create pane failed: {}",
                 crate::server::spawn_failed(&e)
@@ -402,12 +403,10 @@ pub fn exec(
             .text("new_title", title);
         server.model.push_event(ev);
     }
-    // cmd-split-window.c:291-297: window_pop_zoom after a pane over the
-    // zoom (zooming the pane zoomed before) or a tiled -Z split (zooming
-    // the new active pane); never after another floating pane.
-    if restore_zoom || (!floating && !modal) {
-        server.model.pop_zoom(w, was_zoomed);
-    }
+    // cmd-split-window.c (tmux 3.8a, 839f682c / #5747): always pop zoom so
+    // `new-pane -Z` / `split-window -Z` zooms the new pane even when floating,
+    // and panes over zoom restore the previous zoom.
+    server.model.pop_zoom(w, was_zoomed);
     // cmd-split-window.c:300-304: the drag that ran new-pane -M sizes it,
     // after the views followed the new active pane where spawn put it
     // (window_set_active_pane updates them at once; the drag's resize
@@ -443,4 +442,183 @@ pub fn exec(
         item.blocked = true;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use vtmux_core::cmd::parse_argv_bytes;
+    use vtmux_core::ids::{PaneId, SessionId, WindowId};
+
+    use super::*;
+    use crate::server::{NewSession, ServerConfig};
+
+    fn setup_window(
+        cols: u16,
+        rows: u16,
+    ) -> (Server, SessionId, WindowId, PaneId, std::path::PathBuf) {
+        let dir = crate::server::snapshot::tests::temp_dir("sw");
+        let (listener, socket) = crate::server::snapshot::tests::listener(&dir, "s");
+        let mut server = Server::new(listener, socket, ServerConfig::default()).unwrap();
+        let s = server
+            .create_session(NewSession {
+                name: Some("a".into()),
+                window_name: Some("w".into()),
+                argv: vec!["cat".into()],
+                cwd: dir.clone(),
+                cols,
+                rows,
+                client_env: Vec::new(),
+                extra_env: Vec::new(),
+                update_env: false,
+                default_size: None,
+                cell_pixels: (0, 0),
+                group: None,
+                control_chars: None,
+            })
+            .unwrap();
+        let (_, w, p) = server.model.current_of(s).unwrap();
+        (server, s, w, p, dir)
+    }
+
+    fn run(
+        server: &mut Server,
+        s: SessionId,
+        w: WindowId,
+        p: PaneId,
+        new_pane: bool,
+        words: &[&str],
+    ) -> Result<(), String> {
+        let cmd = if new_pane { "new-pane" } else { "split-window" };
+        let mut argv: Vec<Vec<u8>> = vec![cmd.as_bytes().to_vec()];
+        argv.extend(words.iter().map(|word| word.as_bytes().to_vec()));
+        let calls = parse_argv_bytes(&argv).map_err(|e| e.to_string())?;
+        let mut item = Item::new(None, std::path::PathBuf::new());
+        let found = Found {
+            session: Some(s),
+            index: Some(0),
+            window: Some(w),
+            pane: Some(p),
+            new_index: None,
+        };
+        exec(server, &mut item, &calls[0].args, found, new_pane).map_err(|e| e.to_string())
+    }
+
+    #[test]
+    fn new_pane_zoom_zooms_floating_pane() {
+        let (mut server, s, w, p0, dir) = setup_window(80, 24);
+        assert_eq!(run(&mut server, s, w, p0, true, &["-Z", "-E"]), Ok(()));
+        let win = &server.model.windows[&w];
+        let active = win.active();
+        assert_ne!(active, p0);
+        assert!(win.zoomed());
+        assert_eq!(win.zoom.as_ref().map(|z| z.pane), Some(active));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn new_pane_zoom_when_already_zoomed_zooms_new_pane() {
+        let (mut server, s, w, p0, dir) = setup_window(80, 24);
+        assert_eq!(run(&mut server, s, w, p0, false, &["-E"]), Ok(()));
+        assert!(server.model.zoom(w, p0));
+        assert!(server.model.windows[&w].zoomed());
+
+        assert_eq!(run(&mut server, s, w, p0, true, &["-Z", "-E"]), Ok(()));
+        let win = &server.model.windows[&w];
+        let active = win.active();
+        assert_ne!(active, p0);
+        assert!(win.zoomed());
+        assert_eq!(win.zoom.as_ref().map(|z| z.pane), Some(active));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn split_floating_pane_with_zoom_zooms_new_pane() {
+        let (mut server, s, w, p0, dir) = setup_window(80, 24);
+        assert_eq!(
+            run(
+                &mut server,
+                s,
+                w,
+                p0,
+                true,
+                &["-E", "-x", "40", "-y", "12", "-X", "2", "-Y", "2"],
+            ),
+            Ok(())
+        );
+        let f1 = server.model.windows[&w].active();
+        assert!(server.model.windows[&w].is_floating_now(f1));
+        assert!(!server.model.windows[&w].zoomed());
+
+        assert_eq!(run(&mut server, s, w, f1, false, &["-Z", "-E"]), Ok(()));
+        let win = &server.model.windows[&w];
+        let f2 = win.active();
+        assert_ne!(f2, f1);
+        assert!(win.zoomed());
+        assert_eq!(win.zoom.as_ref().map(|z| z.pane), Some(f2));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn new_pane_without_zoom_unzooms_window() {
+        let (mut server, s, w, p0, dir) = setup_window(80, 24);
+        assert_eq!(run(&mut server, s, w, p0, false, &["-E"]), Ok(()));
+        assert!(server.model.zoom(w, p0));
+        assert!(server.model.windows[&w].zoomed());
+
+        assert_eq!(run(&mut server, s, w, p0, true, &["-E"]), Ok(()));
+        assert!(!server.model.windows[&w].zoomed());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn new_pane_over_zoom_restores_zoom_on_success_and_spawn_failure() {
+        let (mut server, s, w, p0, dir) = setup_window(80, 24);
+        assert_eq!(run(&mut server, s, w, p0, false, &["-E"]), Ok(()));
+        assert!(server.model.zoom(w, p0));
+        assert_eq!(
+            server.model.windows[&w].zoom.as_ref().map(|z| z.pane),
+            Some(p0)
+        );
+
+        // Success: -A floats over zoom and restores zoom on p0.
+        assert_eq!(run(&mut server, s, w, p0, true, &["-A", "-E"]), Ok(()));
+        let win = &server.model.windows[&w];
+        let over = win.active();
+        assert_ne!(over, p0);
+        assert!(win.zoomed());
+        assert_eq!(win.zoom.as_ref().map(|z| z.pane), Some(p0));
+
+        // Error in spawn_pane (NUL in argv fails before fork): zoom on p0 must
+        // still be restored.
+        let err = run(&mut server, s, w, p0, true, &["-A", "bad\0cmd", "arg"])
+            .expect_err("expected spawn failure");
+        assert!(
+            err.contains("create pane failed:"),
+            "expected spawn_pane error, got: {err}"
+        );
+        let win = &server.model.windows[&w];
+        assert!(win.zoomed());
+        assert_eq!(win.zoom.as_ref().map(|z| z.pane), Some(p0));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn split_layout_failure_does_not_zoom_unzoomed_window() {
+        let (mut server, s, w, p0, dir) = setup_window(5, 2);
+        // Split horizontally into two 2x2 panes so panes.len() == 2 (zooming
+        // would succeed if pop_zoom were erroneously called).
+        assert_eq!(run(&mut server, s, w, p0, false, &["-h", "-E"]), Ok(()));
+        assert_eq!(server.model.windows[&w].panes.panes.len(), 2);
+        assert!(!server.model.windows[&w].zoomed());
+
+        // Vertical split has no space on a 2-row window.
+        let err = run(&mut server, s, w, p0, false, &["-Z", "-E"])
+            .expect_err("expected no-space failure");
+        assert!(
+            err.contains("no space for a new pane"),
+            "expected layout no-space error, got: {err}"
+        );
+        assert!(!server.model.windows[&w].zoomed());
+        let _ = std::fs::remove_dir_all(dir);
+    }
 }
