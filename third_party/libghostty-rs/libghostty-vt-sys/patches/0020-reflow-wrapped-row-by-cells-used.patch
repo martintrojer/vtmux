@@ -1,16 +1,16 @@
 diff --git a/src/terminal/PageList.zig b/src/terminal/PageList.zig
-index f15c095..d89ff1b 100644
+index 871ef2d..bfa208a 100644
 --- a/src/terminal/PageList.zig
 +++ b/src/terminal/PageList.zig
-@@ -1865,17 +1865,15 @@ const ReflowCursor = struct {
+@@ -1853,17 +1853,15 @@ const ReflowCursor = struct {
+         // when drawn), but a line split over several rows
          // (grid_reflow_split) or joined to the one before it
          // (grid_reflow_join) takes only its cellused cells.
-         //
 -        // A wrapped row is measured by it too once a reflow wrapped it
--        // short of the width before a tab (tab_extra): it ends at its
--        // used cells as tmux's does (cellused). A wrapped row with nothing
--        // recorded (one from Ghostty's snapshot codec, which drops the
--        // count) keeps every cell, as before.
+-        // short of the width before a tab: it ends at its used cells as
+-        // tmux's does (cellused). A wrapped row with nothing recorded
+-        // (one from Ghostty's snapshot codec, which drops the count)
+-        // keeps every cell, as before.
 -        const used: usize = if (!src_row.wrap)
 -            src_row.tmuxCellsUsed(cells)
 -        else if (src_row.tmux_used == 0)
@@ -20,16 +20,16 @@ index f15c095..d89ff1b 100644
 +        // A wrapped row is measured by it too: it ends at its used cells
 +        // as tmux's does (cellused), all of them for a row a print wrapped
 +        // at the last column, fewer for one a reflow wrapped short of the
-+        // width before a tab (tab_extra), and none for an empty row that
-+        // wrapped without a cell written (a wide character that did not
-+        // fit, tmux's dead-pane linefeed), which joins nothing to the line
++        // width before a tab, and none for an empty row that wrapped
++        // without a cell written (a wide character that did not fit,
++        // tmux's dead-pane linefeed), which joins nothing to the line
 +        // after it (grid_reflow_join). Upstream kept every cell of a
 +        // wrapped row.
 +        const used: usize = src_row.tmuxCellsUsed(cells);
  
          // Calculate the columns in this row. First up we trim non-semantic
          // rightmost blanks.
-@@ -1973,7 +1971,12 @@ const ReflowCursor = struct {
+@@ -1957,7 +1955,12 @@ const ReflowCursor = struct {
  
          // Defer processing of blank rows so that blank rows
          // at the end of the page list are never written.
@@ -44,10 +44,10 @@ index f15c095..d89ff1b 100644
              return;
          }
 diff --git a/src/terminal/Terminal.zig b/src/terminal/Terminal.zig
-index ac9b410..511c9d3 100644
+index 03b389c..ae1b3da 100644
 --- a/src/terminal/Terminal.zig
 +++ b/src/terminal/Terminal.zig
-@@ -16305,6 +16305,48 @@ test "Terminal: reflow measures a tab as tmux does (vtmux)" {
+@@ -16311,6 +16311,48 @@ test "Terminal: reflow measures a tab as tmux does (vtmux)" {
      }
  }
  

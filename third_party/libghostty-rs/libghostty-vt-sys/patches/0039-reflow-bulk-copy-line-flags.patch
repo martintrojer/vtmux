@@ -13,18 +13,19 @@ index 90b8493..4c3f3dd 100644
  
          // Advance the cursor, matching what repeated cursorForward
          // calls after each cell write would have done.
-@@ -3767,6 +3771,20 @@ fn tmuxCellExtended(cell: *const pagepkg.Cell, page: *const Page) bool {
+@@ -3767,6 +3771,21 @@ fn tmuxCellExtended(cell: *const pagepkg.Cell, page: *const Page) bool {
          (s.flags.underline != .none and s.flags.underline != .single);
  }
  
 +/// vtmux: whether a run ReflowCursor.copyRun copies has a cell tmux holds
 +/// in its extended form (tmuxCellExtended). The run shares one style and
-+/// has no wide, tab, link or grapheme cell, so past its first cell only
-+/// the character and a background cell's colour can tell.
++/// has no tab, link or grapheme cell, so past its first cell only a wide
++/// cell, a non-ASCII character or an RGB background cell can tell.
 +fn tmuxRunExtended(cells: []const pagepkg.Cell, page: *const Page) bool {
 +    if (tmuxCellExtended(&cells[0], page)) return true;
 +    for (cells[1..]) |*cell| switch (cell.content_tag) {
-+        .codepoint => if (cell.content.codepoint.data >= 0x80 and !cell.protected) return true,
++        .codepoint => if (cell.wide != .narrow or
++            (cell.content.codepoint.data >= 0x80 and !cell.protected)) return true,
 +        .bg_color_rgb => return true,
 +        else => {},
 +    };

@@ -44,30 +44,19 @@ index 4c3f3dd..1f503cc 100644
  
          // vtmux: read before anything below can reinitialize the cursor.
          const prev_wrap = self.prev_wrap;
-@@ -2009,7 +2018,7 @@ const ReflowCursor = struct {
-         // start of this row (a padding cell dropped below) is counted in
-         // tab_extra but is not on the row.
-         if (prev_wrap and !self.pending_wrap and self.new_rows == 0 and self.x > 0) {
--            const padding_here = cells[0].tab == pagepkg.Cell.tab_continuation and
-+            const padding_here = vis_cells[0].tab == pagepkg.Cell.tab_continuation and
-                 !self.src_in_tab;
-             if (@as(usize, self.x) + self.tab_extra - @intFromBool(padding_here) >=
-                 self.page.size.cols) self.pending_wrap = true;
-@@ -2037,17 +2046,33 @@ const ReflowCursor = struct {
-         // fit, tmux's dead-pane linefeed), which joins nothing to the line
+@@ -2037,16 +2046,30 @@ const ReflowCursor = struct {
+         // tmux's dead-pane linefeed), which joins nothing to the line
          // after it (grid_reflow_join). Upstream kept every cell of a
          // wrapped row.
 -        const used: usize = src_row.tmuxCellsUsed(cells);
 +        const used: usize = src_row.tmuxCellsUsed(vis_cells);
 +
 +        // vtmux: whether tmux moves this line whole (grid_reflow_move): an
-+        // unwrapped line of its own that fits the new width by tmux's
-+        // measure. It keeps its cells past the width (`cellsize`): the
-+        // background an erase left past the new width stays with it
-+        // (Row.tmux_kept, kept after the loop below), and the cells it
-+        // kept past the old width come back as far as the new one goes.
-+        // The cheap tests here; tmux's measure (tmuxReflowWidth) only for
-+        // a row with cells past the new width, after the loop.
++        // unwrapped line of its own that fits the new width. It keeps its
++        // cells past the width (`cellsize`): the background an erase left
++        // past the new width stays with it (Row.tmux_kept, kept after the
++        // loop below), and the cells it kept past the old width come back
++        // as far as the new one goes.
 +        const tmux_may_move = !src_row.wrap and
 +            (dst_x == 0 or (prev_wrap and used == 0)) and
 +            used <= self.page.size.cols;
@@ -87,8 +76,7 @@ index 4c3f3dd..1f503cc 100644
              }
 +            kept_len = cols_len;
  
-             // vtmux: see `used` above. A line that fits by its cells but
-             // not by tmux's measure (tab_extra) is split, so it takes only
+             // vtmux: see `used` above.
 @@ -2079,9 +2104,10 @@ const ReflowCursor = struct {
              self.page_row.wrap = true;
              self.new_rows += 1;
@@ -102,7 +90,7 @@ index 4c3f3dd..1f503cc 100644
              }
          }
  
-@@ -2575,6 +2601,16 @@ const ReflowCursor = struct {
+@@ -2575,6 +2601,15 @@ const ReflowCursor = struct {
              }
          }
  
@@ -111,8 +99,7 @@ index 4c3f3dd..1f503cc 100644
 +        // nothing unless they are put there.
 +        {
 +            const w = self.page.size.cols;
-+            if (tmux_may_move and kept_len > w and cols_len > 0 and
-+                self.tmuxReflowWidth(vis_cells[0..used]) <= w)
++            if (tmux_may_move and kept_len > w and cols_len > 0)
 +                self.page.tmuxKeep(self.page_row, cells[w..kept_len]);
 +        }
 +

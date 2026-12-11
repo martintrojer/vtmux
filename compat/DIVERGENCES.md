@@ -84,6 +84,7 @@ Status: **open** means it differs and will stay that way; **fixed upstream** mea
 | [D-078](#d-078) | After `respawn-window -k`, no modal pane or mark is left on a pane it destroyed; tmux 3.8 keeps them | tmux bug | fixed upstream |
 | [D-079](#d-079) | Pane programs' OSC 7501 status (`vtmux-program-status`): `#{pane_program_*}` formats and a hook | Extension | extension |
 | [D-080](#d-080) | Pane programs' OSC 7577 resume reports (`vtmux-program-resume`): a per-pane token, `#{pane_resume_*}` formats and a hook; an inherited `OSC7577_TOKEN` is always dropped | Extension | extension |
+| [D-081](#d-081) | Text after a tab wider than the pane wraps onto the next row instead of being hidden past the right edge | Ghostty grid | open |
 
 Closed (vtmux matches tmux):
 
@@ -1337,6 +1338,15 @@ Closed (vtmux matches tmux):
   - `#{pane_resume_command}` (POSIX-quoted `argv`), `#{pane_resume_cwd}` and `#{pane_resume_pid}` show the record of the live owner, an ancestor before a descendant. `vtmux-pane-program-resume` runs when they change.
 - **Live upgrade:** the token, records and last times are carried (ignorable `Pane.program_resume`); a build without D35 drops them.
 - **Evidence:** https://www.superlogical.com/rex/docs/build/program-resume (rev 0.5); the spec's mac example is a vtmux-server `program_resume` unit test.
+
+<a id="d-081"></a>
+### D-081: text after a tab wider than the pane wraps onto the next row
+
+- **Category:** Ghostty grid: Ghostty stores rows in fixed-width `cols` pages, so it cannot place cells past `cols` on a single row the way tmux's dynamically-sized `grid_line` does.
+- **Test:** `crates/vtmux-vt/tests/golden/cap_tab_resize_wider_than_row.case`.
+- **tmux:** under tmux 3.8a (`f9b4ce5f`, compact `GRID_FLAG_PADDING` cells have width 0), `grid_reflow_split` (grid.c) places a tab of width `w > sx` alone on its own `grid_line`, and then places all `w - 1` width-0 padding cells plus up to `sx` columns of following text on the next (padding continuation) `grid_line` past `sx`, hiding that text from `capture-pane -p`.
+- **vtmux:** vendored patch `0015-reflow-tab-as-tmux.patch` wraps the `w - 1` padding cells at `cols`, so the text after the tab wraps onto the following row and remains visible.
+- **Evidence:** `printf 'ab\n\tcd'` on 20x5 resized to 7x5 (`cap_tab_resize_wider_than_row.case`): tmux 3.8a places the tab alone on its row and `7×PAD` + `cd` on the next row (with `cd` past column 7, hidden from `capture-pane -p`), whereas vtmux captures `ab`, `\t`, empty row, `cd`.
 
 ## Adding an entry
 

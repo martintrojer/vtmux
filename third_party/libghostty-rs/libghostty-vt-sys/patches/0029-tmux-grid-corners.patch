@@ -1,10 +1,10 @@
 diff --git a/src/terminal/PageList.zig b/src/terminal/PageList.zig
-index 2a10589..5a0e5c7 100644
+index fa48493..fe146dd 100644
 --- a/src/terminal/PageList.zig
 +++ b/src/terminal/PageList.zig
-@@ -1846,6 +1846,27 @@ const ReflowCursor = struct {
-     /// dropped and made again where it falls now.
-     src_in_tab: bool,
+@@ -1828,6 +1828,21 @@ const ReflowCursor = struct {
+     /// middle of a row (init) does not lose it.
+     prev_wrap: bool,
  
 +    /// vtmux: the empty soft-wrapped source rows (no cells used) reflowed
 +    /// since the last cell was written. tmux's grid_reflow_join skips
@@ -21,48 +21,27 @@ index 2a10589..5a0e5c7 100644
 +    /// the line leaves them (see reflowRow).
 +    tmux_joined: bool,
 +
-+    /// vtmux: whether the last thing reflowed was the padding of a wide
-+    /// character made on a row of its own (tmuxWidePadding): the row the
-+    /// character is on is full to tmux, which then joins nothing to it
-+    /// (grid_reflow_split, grid_reflow_join stop at `width == sx`).
-+    tmux_padding_made: bool,
-+
      /// This is the final row count of the reflowed pages.
      total_rows: usize,
  
-@@ -1895,6 +1916,9 @@ const ReflowCursor = struct {
+@@ -1875,6 +1890,8 @@ const ReflowCursor = struct {
+             .page_cell = &rows[0].cells.ptr(page.memory)[0],
+             .new_rows = 0,
              .prev_wrap = false,
-             .tab_extra = 0,
-             .src_in_tab = false,
 +            .tmux_empties = 0,
 +            .tmux_joined = false,
-+            .tmux_padding_made = false,
  
              // Initially whatever size our input node is.
              .total_rows = node.rows(),
-@@ -1920,6 +1944,21 @@ const ReflowCursor = struct {
+@@ -1899,6 +1916,7 @@ const ReflowCursor = struct {
+         // vtmux: read before anything below can reinitialize the cursor.
          const prev_wrap = self.prev_wrap;
          defer self.prev_wrap = src_row.wrap;
-         if (!prev_wrap) self.src_in_tab = false;
 +        if (!prev_wrap) self.tmux_empties = 0;
-+
-+        // vtmux: a row that tmux's measure fills (tab_extra) takes no more
-+        // cells (grid_reflow_split and grid_reflow_join stop at `width ==
-+        // sx`, grid_reflow moves such a line whole), so the next row starts
-+        // a line of tmux's own, as after a row Ghostty filled (a wrap
-+        // pending). The padding of a wide character that tmux has at the
-+        // start of this row (a padding cell dropped below) is counted in
-+        // tab_extra but is not on the row.
-+        if (prev_wrap and !self.pending_wrap and self.new_rows == 0 and self.x > 0) {
-+            const padding_here = cells[0].tab == pagepkg.Cell.tab_continuation and
-+                !self.src_in_tab;
-+            if (@as(usize, self.x) + self.tab_extra - @intFromBool(padding_here) >=
-+                self.page.size.cols) self.pending_wrap = true;
-+        }
  
          // vtmux: where the destination cursor is: 0 starts a line (deferred
          // line breaks and pending wrap reset the column), anything else
-@@ -2022,6 +2061,12 @@ const ReflowCursor = struct {
+@@ -1996,6 +2014,12 @@ const ReflowCursor = struct {
  
                  if (cursor_pin != null and p == cursor_pin.?) continue;
  
@@ -75,7 +54,7 @@ index 2a10589..5a0e5c7 100644
                  // If this pin is in the blanks on the right and past the end
                  // of the dst col width then we move it to the end of the dst
                  // col width instead.
-@@ -2080,6 +2125,17 @@ const ReflowCursor = struct {
+@@ -2054,6 +2078,17 @@ const ReflowCursor = struct {
              self.new_rows -= 1;
          }
  
@@ -93,7 +72,7 @@ index 2a10589..5a0e5c7 100644
          // A destination row takes the prompt mark of the source row that
          // starts it. For example, widening from 4 to 8 columns joins a
          // prompt row with its wrapped continuation, and the joined row is
-@@ -2118,9 +2174,84 @@ const ReflowCursor = struct {
+@@ -2092,9 +2127,61 @@ const ReflowCursor = struct {
              }
          };
  
@@ -125,36 +104,13 @@ index 2a10589..5a0e5c7 100644
 +        // a full row) rather than from it.
 +        var line_fresh = tmux_fresh and self.tmux_empties == 0;
 +        var line_row: ?usize = null;
-+        // A row that starts with the padding of the wide character the
-+        // row before ended with, made on a row of its own because the
-+        // character filled its row, is a line of its own from that
-+        // padding (tmux's padding cell is this line's first cell).
-+        if (!line_fresh and self.tmux_padding_made and cols_len > 0 and
-+            cells[0].tab == pagepkg.Cell.tab_continuation and !self.src_in_tab)
-+        {
-+            line_fresh = true;
-+            line_row = self.total_rows;
-+            self.tmux_empties = 0;
-+        }
-+        self.tmux_padding_made = false;
 +        if (line_fresh) self.tmux_joined = false;
 +        var carried = self.pending_wrap;
 +
          var x: usize = 0;
          while (x < cols_len) {
-+            // vtmux: the cell tmux tests next, past a padding cell this
-+            // reflow drops below (it is made again where it falls).
-+            const tmux_x = tmux_x: {
-+                var i = x;
-+                var in_tab = self.src_in_tab;
-+                while (i + 1 < cols_len and cells[i].tab == pagepkg.Cell.tab_continuation and !in_tab) {
-+                    in_tab = false;
-+                    i += 1;
-+                }
-+                break :tmux_x i;
-+            };
-+            const too_wide = (src_row.wrap or tmux_x < used) and
-+                tmuxReflowCost(cells[tmux_x]) > self.page.size.cols;
++            const too_wide = (src_row.wrap or x < used) and
++                tmuxReflowCost(cells[x]) > self.page.size.cols;
 +
              if (self.pending_wrap) {
 +                // vtmux: the empty rows tmux makes before the cell (see
@@ -178,7 +134,7 @@ index 2a10589..5a0e5c7 100644
                  self.page_row.wrap = true;
                  try self.cursorScrollOrNewPage(list, cap);
                  self.copyRowMetadata(src_row);
-@@ -2136,6 +2267,41 @@ const ReflowCursor = struct {
+@@ -2110,6 +2197,41 @@ const ReflowCursor = struct {
                  if (self.page_row.semantic_prompt == .prompt) {
                      self.page_row.semantic_prompt = .prompt_continuation;
                  }
@@ -206,10 +162,10 @@ index 2a10589..5a0e5c7 100644
 +            // goes with the cell, as grid_unwrap_position skips lines
 +            // with no cells used.
 +            if (line_fresh and line_row == null) {
-+                if (too_wide and tmux_x + 1 == used) {
++                if (too_wide and x + 1 == used) {
 +                    if (row_has_pins) for (list.tracked_pins.keys()) |p| {
 +                        if (cursor_pin != null and p == cursor_pin.?) continue;
-+                        if (p.node != row.node or p.y != src_y or p.x != tmux_x) continue;
++                        if (p.node != row.node or p.y != src_y or p.x != x) continue;
 +                        p.node = self.node;
 +                        p.x = self.x;
 +                        p.y = self.y;
@@ -219,47 +175,30 @@ index 2a10589..5a0e5c7 100644
 +                line_row = self.total_rows;
              }
  
-             // vtmux: a wide character's padding that an earlier reflow
-@@ -2202,6 +2368,9 @@ const ReflowCursor = struct {
+             // vtmux: a tab that does not fit the rest of the row moves whole
+@@ -2147,6 +2269,8 @@ const ReflowCursor = struct {
                      if (x < used) self.page_row.tmuxRaiseUsed(
                          @as(usize, run_x) + @min(run, used - x),
                      );
 +                    self.tmux_empties = 0;
-+                    self.tmux_padding_made = false;
 +                    if (!line_fresh) self.tmux_joined = true;
                      x += run;
                      continue;
                  }
-@@ -2227,6 +2396,13 @@ const ReflowCursor = struct {
+@@ -2172,6 +2296,12 @@ const ReflowCursor = struct {
                  &cells[x],
                  src_page,
              );
 +            if (write_result) |result| {
 +                if (result != .repeat) {
 +                    self.tmux_empties = 0;
-+                    self.tmux_padding_made = false;
 +                    if (!line_fresh) self.tmux_joined = true;
 +                }
 +            } else |_| {}
  
-             // vtmux: a tab's first cell costs its width, a wide
-             // character's one more for its padding (tab_extra).
-@@ -2257,6 +2433,14 @@ const ReflowCursor = struct {
-                         self.page.size.cols)
-                 {
-                     try self.tmuxWidePadding(list, cap, src_row, write_x);
-+                    self.tmux_padding_made = true;
-+                    // vtmux: a join stops at the padding, and the rest of
-+                    // the row is a line of its own from it.
-+                    if (!line_fresh) {
-+                        line_fresh = true;
-+                        line_row = self.total_rows;
-+                        self.tmux_joined = false;
-+                    }
-                 }
-             } else |_| {}
- 
-@@ -2331,6 +2515,32 @@ const ReflowCursor = struct {
+             // vtmux: the cells this row used are used in the new one.
+             // A cell was written if the cursor moved on (a spacer head
+@@ -2265,6 +2395,32 @@ const ReflowCursor = struct {
          if (!src_row.wrap) {
              self.new_rows += 1;
          }
@@ -292,27 +231,25 @@ index 2a10589..5a0e5c7 100644
      }
  
      /// Reflow the provided row in to this cursor as one blank row that
-@@ -3388,6 +3598,9 @@ const ReflowCursor = struct {
+@@ -3272,6 +3428,8 @@ const ReflowCursor = struct {
+         // Remember our new row count so we can restore it
+         // after reinitializing our cursor on the new page.
          const new_rows = self.new_rows;
-         // vtmux: and where the source line is (src_in_tab).
-         const src_in_tab = self.src_in_tab;
 +        const tmux_empties = self.tmux_empties;
 +        const tmux_joined = self.tmux_joined;
-+        const tmux_padding_made = self.tmux_padding_made;
  
          const node = try list.createPage(.{ .cap = cap });
          errdefer comptime unreachable;
-@@ -3397,6 +3610,9 @@ const ReflowCursor = struct {
+@@ -3280,6 +3438,8 @@ const ReflowCursor = struct {
+ 
          self.* = .init(node);
          self.new_rows = new_rows;
-         self.src_in_tab = src_in_tab;
 +        self.tmux_empties = tmux_empties;
 +        self.tmux_joined = tmux_joined;
-+        self.tmux_padding_made = tmux_padding_made;
      }
  
      /// Performs `cursorScroll` or `cursorNewPage` as necessary
-@@ -4348,16 +4564,17 @@ pub fn scrollClear(self: *PageList) Allocator.Error!void {
+@@ -4231,16 +4391,17 @@ pub fn scrollClear(self: *PageList) Allocator.Error!void {
                  const rev_i = page.rows() - i - 1;
                  const row = rows[rev_i];
  
@@ -339,7 +276,7 @@ index 2a10589..5a0e5c7 100644
  
                  n += 1;
                  if (n > self.rows) break :non_empty 0;
-@@ -17202,11 +17419,13 @@ test "PageList scrollClear skips blank rows and stops at a spacer" {
+@@ -17085,11 +17246,13 @@ test "PageList scrollClear skips blank rows and stops at a spacer" {
      page.getRow(5).blank = true;
      try page.verifyIntegrity(alloc);
  
@@ -357,7 +294,7 @@ index 2a10589..5a0e5c7 100644
  
  test "PageList resize (no reflow) less rows trims blank lines" {
 diff --git a/src/terminal/Terminal.zig b/src/terminal/Terminal.zig
-index 1f17c04..7b3c094 100644
+index c28358e..d9f25e4 100644
 --- a/src/terminal/Terminal.zig
 +++ b/src/terminal/Terminal.zig
 @@ -3371,6 +3371,14 @@ pub fn index(self: *Terminal) !void {
@@ -570,7 +507,7 @@ index 1f17c04..7b3c094 100644
  /// Erase the display (ED, `CSI Ps J`). The mode picks what is erased:
  ///
  ///   - `below`: from the cursor to the end of the screen.
-@@ -16968,6 +17071,200 @@ test "Terminal: reflow measures a tab as tmux does (vtmux)" {
+@@ -16974,6 +17077,200 @@ test "Terminal: reflow measures a tab as tmux does (vtmux)" {
      }
  }
  
@@ -633,7 +570,7 @@ index 1f17c04..7b3c094 100644
 +    {
 +        const rows = try tmuxTestRows(&t, alloc);
 +        defer alloc.free(rows);
-+        try testing.expectEqualStrings("ab|T+|-------+|cd+|T-+|----x", rows);
++        try testing.expectEqualStrings("ab|T+|-------+|cd+|T-----x", rows);
 +    }
 +
 +    try t.resize(alloc, .{ .cols = 5, .rows = 6 });
@@ -651,13 +588,13 @@ index 1f17c04..7b3c094 100644
 +        try testing.expectEqualStrings("ab|+|+|+|+|T+|----+|---c+|d+|+|+|T+|----+|-x", rows);
 +    }
 +
-+    // Wide enough for the tabs again: one line of two rows (tmux's
-+    // measure splits it before the second tab).
++    // Wide enough for the tabs again: joins back into one row (17 cols,
++    // compact padding is width 0 in tmux 3.8a f9b4ce5f).
 +    try t.resize(alloc, .{ .cols = 20, .rows = 6 });
 +    {
 +        const rows = try tmuxTestRows(&t, alloc);
 +        defer alloc.free(rows);
-+        try testing.expectEqualStrings("ab|T-------cd+|T-----x", rows);
++        try testing.expectEqualStrings("ab|T-------cdT-----x", rows);
 +    }
 +}
 +
@@ -675,7 +612,7 @@ index 1f17c04..7b3c094 100644
 +        t.carriageReturn();
 +        try t.linefeed();
 +        t.horizontalTab();
-+        try t.resize(alloc, .{ .cols = 8, .rows = 6 });
++        try t.resize(alloc, .{ .cols = 7, .rows = 6 });
 +        try t.resize(alloc, .{ .cols = 5, .rows = 6 });
 +        try t.setAttribute(if (red) .{ .@"8_bg" = .red } else .unset);
 +        t.setCursorPos(3, 1);
@@ -771,7 +708,7 @@ index 1f17c04..7b3c094 100644
  test "Terminal: reflow joins a wrapped row by the cells it used (vtmux)" {
      const alloc = testing.allocator;
      const io_impl = testing.io;
-@@ -19323,19 +19620,23 @@ test "Terminal: blank bit moves with rows" {
+@@ -19262,19 +19559,23 @@ test "Terminal: blank bit moves with rows" {
  test "Terminal: eraseLine on a blank row keeps it blank" {
      const alloc = testing.allocator;
  
@@ -802,7 +739,7 @@ index 1f17c04..7b3c094 100644
  
          var t = try init(testing.io, alloc, .{ .rows = 3, .cols = 5 });
          defer t.deinit(alloc);
-@@ -19348,9 +19649,9 @@ test "Terminal: eraseLine on a blank row keeps it blank" {
+@@ -19287,9 +19588,9 @@ test "Terminal: eraseLine on a blank row keeps it blank" {
  
          t.eraseLine(mode, false);
          try testing.expect(testActiveRow(&t, 1).blank);

@@ -1,43 +1,17 @@
 diff --git a/src/terminal/PageList.zig b/src/terminal/PageList.zig
-index 3c1481c..f15c095 100644
+index 3c1481c..871ef2d 100644
 --- a/src/terminal/PageList.zig
 +++ b/src/terminal/PageList.zig
-@@ -1768,6 +1768,16 @@ const ReflowCursor = struct {
-     /// middle of a row (init) does not lose it.
-     prev_wrap: bool,
- 
-+    /// vtmux: how much wider than `x` the destination row is to tmux's
-+    /// reflow. tmux keeps a tab as one TAB cell as wide as the tab plus a
-+    /// padding cell per further column, and its reflow counts the TAB
-+    /// cell's width and one more for each padding cell (grid_reflow,
-+    /// grid_reflow_split, grid_reflow_join: `gc.data.width`; a padding
-+    /// cell reads back as width 1, grid_get_cell1). So a tab of width w
-+    /// costs 2w - 1 columns: `x` moves w, this w - 1. A new row starts at
-+    /// 0 (init, cursorScroll).
-+    tab_extra: size.CellCountInt,
-+
-     /// This is the final row count of the reflowed pages.
-     total_rows: usize,
- 
-@@ -1815,6 +1825,7 @@ const ReflowCursor = struct {
-             .page_cell = &rows[0].cells.ptr(page.memory)[0],
-             .new_rows = 0,
-             .prev_wrap = false,
-+            .tab_extra = 0,
- 
-             // Initially whatever size our input node is.
-             .total_rows = node.rows(),
-@@ -1853,23 +1864,39 @@ const ReflowCursor = struct {
+@@ -1853,11 +1853,22 @@ const ReflowCursor = struct {
          // when drawn), but a line split over several rows
          // (grid_reflow_split) or joined to the one before it
          // (grid_reflow_join) takes only its cellused cells.
 -        const used: usize = if (src_row.wrap) src_page.size.cols else src_row.tmuxCellsUsed(cells);
-+        //
 +        // A wrapped row is measured by it too once a reflow wrapped it
-+        // short of the width before a tab (tab_extra): it ends at its
-+        // used cells as tmux's does (cellused). A wrapped row with nothing
-+        // recorded (one from Ghostty's snapshot codec, which drops the
-+        // count) keeps every cell, as before.
++        // short of the width before a tab: it ends at its used cells as
++        // tmux's does (cellused). A wrapped row with nothing recorded
++        // (one from Ghostty's snapshot codec, which drops the count)
++        // keeps every cell, as before.
 +        const used: usize = if (!src_row.wrap)
 +            src_row.tmuxCellsUsed(cells)
 +        else if (src_row.tmux_used == 0)
@@ -52,40 +26,19 @@ index 3c1481c..f15c095 100644
          if (!src_row.wrap) {
              while (cols_len > 0) {
                  if (!cells[cols_len - 1].isEmpty()) break;
-                 cols_len -= 1;
-             }
- 
--            // vtmux: see `used` above.
-+            // vtmux: see `used` above. A line that fits by its cells but
-+            // not by tmux's measure (tab_extra) is split, so it takes only
-+            // its used cells too.
-             const new_cols = self.page.size.cols;
-             cols_len = @intCast(if (dst_x > 0 or used > new_cols)
-                 used
-             else
-                 @max(used, @min(cols_len, new_cols)));
-+            if (cols_len > used and tmuxReflowWidth(cells[0..used]) > new_cols)
-+                cols_len = @intCast(used);
- 
-             // If the row has a semantic prompt then the blank row is meaningful
-             // so we just consider pretend the first cell of the row isn't empty.
-@@ -2010,6 +2037,24 @@ const ReflowCursor = struct {
+@@ -2010,6 +2021,20 @@ const ReflowCursor = struct {
                  }
              }
  
-+            // vtmux: a cell that does not fit the row by tmux's measure
-+            // (tab_extra) starts the next row, as grid_reflow_split and
-+            // grid_reflow_join break a line where `width + gc.data.width >
-+            // sx`: a tab that does not fit moves whole, the columns after
-+            // the first move one by one. A row is never left empty (tmux
-+            // adds an empty line for a tab wider than the pane). A wide
-+            // character after a tab needs both its columns here; without
-+            // a tab, its own spacer-head wrap below handles it (tmux also
-+            // counts its padding cell, which this does not follow).
++            // vtmux: a tab that does not fit the rest of the row moves whole
++            // to the next row, as tmux's grid_reflow_split and
++            // grid_reflow_join break where `width + gc.data.width > sx`
++            // (a TAB cell's width is the tab's; its padding cells are width 0,
++            // grid_get_cell1, tmux 3.8a commit f9b4ce5f). A row is never left
++            // empty here (patch 0029 handles a tab wider than the pane).
 +            const tab_cost = tmuxReflowCost(cells[x]);
-+            const need = tab_cost + @intFromBool(self.tab_extra > 0 and cells[x].wide == .wide);
-+            if (self.x > 0 and
-+                @as(usize, self.x) + self.tab_extra + need > self.page.size.cols)
++            if (self.x > 0 and tab_cost > 1 and
++                @as(usize, self.x) + tab_cost > self.page.size.cols)
 +            {
 +                self.pending_wrap = true;
 +                continue;
@@ -94,58 +47,58 @@ index 3c1481c..f15c095 100644
              // Fast path: bulk-copy a run of simple cells directly
              // into the destination row. The vast majority of cells
              // are narrow cells or complete wide pairs, have no
-@@ -2021,7 +2066,7 @@ const ReflowCursor = struct {
-             if (!row_has_pins) {
-                 const max_run = @min(
-                     cols_len - x,
--                    @as(usize, self.page.size.cols) - self.x,
-+                    @as(usize, self.page.size.cols) - self.x - self.tab_extra,
-                 );
-                 const window = cells[x..][0..max_run];
-                 const run = bulkRunLength(window);
-@@ -2057,6 +2102,11 @@ const ReflowCursor = struct {
-                 src_page,
-             );
+@@ -2068,6 +2093,14 @@ const ReflowCursor = struct {
+                 }
+             } else |_| {}
  
-+            // vtmux: a tab's first cell costs its width (tab_extra).
++            // vtmux: a tab wider than the pane fills its row on its own, so its
++            // continuation cells start the next row (grid_reflow_split:
++            // `width + 0 > sx` after the TAB cell).
 +            if (write_result) |result| {
-+                if (result == .success and tab_cost > 1) self.tab_extra += @intCast(tab_cost - 1);
++                if (result == .success and tab_cost > self.page.size.cols)
++                    self.pending_wrap = true;
 +            } else |_| {}
 +
-             // vtmux: the cells this row used are used in the new one.
-             // A cell was written if the cursor moved on (a spacer head
-             // in the source is skipped without a write).
-@@ -2201,6 +2251,20 @@ const ReflowCursor = struct {
+             if (write_result) |result| switch (result) {
+                 // Wrote the cell, move to the next.
+                 .success => x += 1,
+@@ -2201,6 +2234,13 @@ const ReflowCursor = struct {
          self.new_rows += 1;
      }
  
-+    /// vtmux: the columns tmux's reflow counts for a cell (tab_extra): a
-+    /// tab's first cell its width, any other cell one.
++    /// vtmux: the columns tmux's reflow counts for a cell: a tab's first
++    /// cell its width, any other cell one (padding cells are width 0,
++    /// tmux 3.8a commit f9b4ce5f).
 +    inline fn tmuxReflowCost(cell: pagepkg.Cell) usize {
 +        return if (cell.tab >= 1 and cell.tab <= pagepkg.Cell.tab_max) cell.tab else 1;
-+    }
-+
-+    /// vtmux: the width tmux's reflow measures a line by (grid_reflow):
-+    /// its cells, plus tab_extra's w - 1 for each tab.
-+    fn tmuxReflowWidth(cells: []const pagepkg.Cell) usize {
-+        var width: usize = cells.len;
-+        for (cells) |c| width += tmuxReflowCost(c) - 1;
-+        return width;
 +    }
 +
      /// Compute and memoize the new-page capacity for the given source
      /// page. See the call site in reflowRow for details.
      fn computeAndMemoizeCap(
-@@ -2235,6 +2299,8 @@ const ReflowCursor = struct {
+@@ -2235,6 +2275,8 @@ const ReflowCursor = struct {
              .codepoint => copyable: {
                  if (cell.wide != .narrow) break :copyable false;
                  if (cell.hyperlink) break :copyable false;
-+                // vtmux: tab cells are measured one by one (tab_extra).
++                // vtmux: tab cells are measured one by one (tmuxReflowCost).
 +                if (cell.tab != 0) break :copyable false;
                  if (comptime build_options.kitty_graphics) {
                      // Placeholders must set a row flag, so they take
                      // the slow path.
-@@ -2281,6 +2347,8 @@ const ReflowCursor = struct {
+@@ -2254,9 +2296,11 @@ const ReflowCursor = struct {
+             // (see writeCell) so they are pure copies. The style
+             // check is defensive so that a bg cell can never join or
+             // extend a styled run.
++            // vtmux: a tab over cells erased with a background is
++            // measured one by one too (tmuxReflowCost).
+             .bg_color_palette,
+             .bg_color_rgb,
+-            => cell.style_id == stylepkg.default_id,
++            => cell.style_id == stylepkg.default_id and cell.tab == 0,
+         };
+     }
+ 
+@@ -2281,6 +2325,8 @@ const ReflowCursor = struct {
          "style_id",
          "wide",
          "hyperlink",
@@ -154,35 +107,11 @@ index 3c1481c..f15c095 100644
      }, bulk_group_len);
  
      /// Masked compare helper for detecting the Kitty virtual
-@@ -2897,6 +2965,7 @@ const ReflowCursor = struct {
-         const old_page = self.page;
-         const old_row = self.page_row;
-         const old_x = self.x;
-+        const old_tab_extra = self.tab_extra;
- 
-         // Our total row count never changes, because we're removing one
-         // row from the last page and moving it into a new page.
-@@ -2991,6 +3060,7 @@ const ReflowCursor = struct {
-             self.* = .init(new_node);
-             self.new_rows = new_rows;
-             self.cursorAbsolute(old_x, 0);
-+            self.tab_extra = old_tab_extra;
-         }
- 
-         // Move any tracked pins from that last row into this new node.
-@@ -3123,6 +3193,7 @@ const ReflowCursor = struct {
-         self.pending_wrap = false;
-         self.x = 0;
-         self.y += 1;
-+        self.tab_extra = 0;
-     }
- 
-     /// Create a new page in the provided list with the provided
 diff --git a/src/terminal/Terminal.zig b/src/terminal/Terminal.zig
-index d7c4c91..7d995ef 100644
+index d7c4c91..29b2c5e 100644
 --- a/src/terminal/Terminal.zig
 +++ b/src/terminal/Terminal.zig
-@@ -16180,6 +16180,60 @@ test "Terminal: reflow keeps an empty line under a wrapped line (vtmux)" {
+@@ -16180,6 +16180,66 @@ test "Terminal: reflow keeps an empty line under a wrapped line (vtmux)" {
      try testing.expect(!r1.wrap_continuation);
  }
  
@@ -216,9 +145,9 @@ index d7c4c91..7d995ef 100644
 +        try testing.expectEqual(@as(u21, 'Z'), z2.cell.codepoint());
 +    }
 +
-+    // tmux counts a tab of width w as 2w - 1 columns: ab, a tab of 6 and
-+    // c (9 cells, 14 to tmux) splits on 12 columns after the tab's fifth
-+    // column, and c lands in column 1 of the next row.
++    // In tmux 3.8a (f9b4ce5f) compact padding cells have width 0, so a
++    // tab of width w counts as w columns: ab, a tab of 6 and c (9 cells)
++    // stays on one row at 12 columns, and splits before the tab at 6.
 +    {
 +        var t = try init(io_impl, alloc, .{ .rows = 4, .cols = 20 });
 +        defer t.deinit(alloc);
@@ -226,11 +155,17 @@ index d7c4c91..7d995ef 100644
 +        t.horizontalTab();
 +        try t.printString("c");
 +        try t.resize(alloc, .{ .cols = 12, .rows = 4 });
-+        const c = t.screens.active.pages.getCell(.{ .screen = .{ .x = 1, .y = 1 } }).?;
++        const c = t.screens.active.pages.getCell(.{ .screen = .{ .x = 8, .y = 0 } }).?;
 +        try testing.expectEqual(@as(u21, 'c'), c.cell.codepoint());
-+        const cont = t.screens.active.pages.getCell(.{ .screen = .{ .x = 0, .y = 1 } }).?;
-+        try testing.expectEqual(Cell.tab_continuation, cont.cell.tab);
-+        try testing.expectEqual(@as(size.CellCountInt, 2), t.screens.active.cursor.x);
++        try testing.expectEqual(@as(size.CellCountInt, 9), t.screens.active.cursor.x);
++
++        // Narrowed to 6: ab on row 0, tab of 6 fills row 1, c on row 2.
++        try t.resize(alloc, .{ .cols = 6, .rows = 4 });
++        const head = t.screens.active.pages.getCell(.{ .screen = .{ .x = 0, .y = 1 } }).?;
++        try testing.expectEqual(@as(u8, 6), head.cell.tab);
++        const c_narrow = t.screens.active.pages.getCell(.{ .screen = .{ .x = 0, .y = 2 } }).?;
++        try testing.expectEqual(@as(u21, 'c'), c_narrow.cell.codepoint());
++        try testing.expectEqual(@as(size.CellCountInt, 1), t.screens.active.cursor.x);
 +
 +        // Widened back: one line again, c in column 8.
 +        try t.resize(alloc, .{ .cols = 20, .rows = 4 });

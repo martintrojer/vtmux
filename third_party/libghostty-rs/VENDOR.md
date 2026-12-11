@@ -83,8 +83,7 @@ What 1.1.0 changed under the patches:
   managed memory on a failed cell write before retrying on the new page,
   and grows the new page in `moveLastRowToNewPage` if cloning the row
   needs more room. Patch 0019 (`0019-reflow-retry-rewrites-the-whole-cell.patch`)
-  is dropped. 0015 carries `tab_extra` across `moveLastRowToNewPage`'s
-  re-initialisation block.
+  is dropped.
 - Cross-page row shifts (`Screen.clonePartialRowGrowCapacity`,
   `Page.clonePartialRowFromMode`): 1.1.0 splits a destination page at
   maximum capacity (and falls back to lossy copy) instead of panicking,
@@ -234,7 +233,7 @@ the changes outside them. Each patch has its note under its theme.
 | theme | patches | what and why | upstreamable |
 |---|---|---|---|
 | [Grid semantics](#grid-semantics) | 0011, 0013, 0014, 0016, 0025, 0026, 0028, 0029, 0031, 0034, 0037, 0045, 0046, 0047 | tmux's line model in Ghostty's grid: `GRID_LINE_WRAPPED` as grid.c `grid_clear_lines` and screen-write.c `screen_write_linefeed` keep it, `cellused` per line (grid.c `struct grid_line`), the cursor past the last column (screen-write.c `screen_write_cell`), DECAWM, `hscrolled`, a region scroll into history (grid-view.c `grid_view_scroll_region_up`), the alternate screen (screen.c `screen_alternate_on`), DECALN (`screen_write_alignmenttest`), the line flags (grid.c `grid_extended_cell`) and the cells a line keeps past a narrower width (`grid_reflow_move`). `capture-pane`, formats and copy mode read tmux's grid; scripts parse them. | no |
-| [Reflow](#reflow) | 0012, 0015, 0020, 0023, 0024, 0039 | A resize reflows lines as grid.c `grid_reflow` does: blank continuations stay lines (`grid_reflow_join`), a tab costs its width and its padding cells and a wide character splits from its padding (`grid_reflow_split`), a wrapped row joins by its used cells, the cursor at a line's end goes to the end of its cells (`grid_wrap_position`), and line flags survive the bulk copy. | no |
+| [Reflow](#reflow) | 0012, 0015, 0020, 0023, 0039 | A resize reflows lines as grid.c `grid_reflow` does (tmux 3.8a `f9b4ce5f`: compact padding cells have width 0): blank continuations stay lines (`grid_reflow_join`), a tab moves whole when it does not fit (`grid_reflow_split`), a wrapped row joins by its used cells, the cursor at a line's end goes to the end of its cells (`grid_wrap_position`), and line flags survive the bulk copy. | no |
 | [Widths and clusters](#widths-and-clusters) | 0007, 0008, 0009, 0021, 0027, 0041 | tmux's character widths and clusters: width overrides (utf8.c `utf8_update_width_cache`, the `codepoint-widths` option), a zero-width character joined to the cell before as screen-write.c `screen_write_combine` does, C1 controls as zero-width (wcwidth -1), REP of the last character whatever its width (input.c `ictx->last`), tmux's clustering rules, and the process-wide options safe to set while another thread prints. | partly (0041; 0008 and 0009 as options) |
 | [Memory and pages](#memory-and-pages) | 0003, 0004, 0035, 0040 | Memory a pane does not use is not touched: a resize does not fault in blank rows, compression goes in bounded steps from vtmux's idle loop, a whole-page clone copies the page's memory, and a grid reference is checked against its page before a native read. vtmux keeps hundreds of idle panes and their history. | yes |
 | [State export, import and clones](#state-export-import-and-clones) | 0005, 0006, 0017, 0030, 0033, 0038 | A terminal's whole state out and into a fresh one, page by page (live upgrade, vtmux's D27), frozen copies of a screen (copy mode, synchronized output), the primary screen read in place under the alternate one (tmux keeps the primary grid there, screen.c `screen_alternate_on`), a cell's hyperlink id, and grid references that step row to row. | partly (0017, 0033) |
@@ -521,7 +520,7 @@ the changes outside them. Each patch has its note under its theme.
 
 - `patches/0029-tmux-grid-corners.patch` (`PageList.zig`
   `ReflowCursor.reflowRow`, `tmuxEmptyRows`, new fields `tmux_empties`,
-  `tmux_joined`, `tmux_padding_made`, `scrollClear`; `Terminal.zig`
+  `tmux_joined`, `scrollClear`; `Terminal.zig`
   `eraseLine`, `tmuxLineUnwritten`, `index`, `scrollUp`, `scrollDown`,
   `tmuxUnwrapAboveRegionWithoutHistory`, `tmuxFixRegionContinuations`,
   `insertLinesTmux`, `insertLinesRowsTmux`, `tmuxOutsideRegion`,
@@ -536,12 +535,7 @@ the changes outside them. Each patch has its note under its theme.
     empty wrapped lines (no cells used) looking for the next cell; when
     that cell does not fit, even with the width at 0, and the join has
     consumed no line yet, it removes nothing and each empty line stays a
-    row; once it has, the skipped lines go with it. A line tmux fills
-    exactly (`width == sx`, tab_extra counted) joins nothing, so the row
-    after it starts a line of its own (a wrap pending is set for it; a
-    wide character's padding cell that tmux has at the start of that row
-    is not counted), as does a row whose first cell is the padding a full
-    row's wide character left on a row of its own (`tmuxWidePadding`).
+    row; once it has, the skipped lines go with it.
     reflowRow follows which cells start a line tmux splits as its own (a
     row starting a line, or the rest of a row a join stopped in) and adds
     the empty rows (`tmuxEmptyRows`). Pins marking where an emptied line
@@ -800,13 +794,11 @@ the changes outside them. Each patch has its note under its theme.
   the cells past the old width as before. The state export writes them as
   the row's cells past the width under row flag `0x40`, and the import
   reads them back (the page as wide as they need, erased cells only).
-  Cost: a reflow measures a row by tmux's measure (`tmuxReflowWidth`)
-  only when it has cells past the new width, and `tmuxKeptCols` looks
-  past a row's last cell only when that cell is not empty (an erase to
-  the end of the line) or the row keeps cells already, so a page of
-  ordinary lines costs one cell a row: 20 reflows of a 90,000-line
-  history take 130 ticks against main's 131 (a first version that
-  measured every row took 145). Residual: a wrapped line keeps none, and
+  Cost: `tmuxKeptCols` looks past a row's last cell only when that cell
+  is not empty (an erase to the end of the line) or the row keeps cells
+  already, so a page of ordinary lines costs one cell a row: 20 reflows
+  of a 90,000-line history take 130 ticks against main's 131 (a first
+  version that measured every row took 145). Residual: a wrapped line keeps none, and
   a reflow's destination page holds them only as far as its capacity
   (the widest its source page needed, so a background that stops short
   of the line's end, ECH, can be cut there). Upstream tests unchanged; new tests `Terminal: reflow keeps
@@ -867,27 +859,24 @@ the changes outside them. Each patch has its note under its theme.
   break); the empty-line half is tmux's model.
 
 - `patches/0015-reflow-tab-as-tmux.patch` (`PageList.zig`
-  `ReflowCursor.reflowRow`, new field `tab_extra`, `bulkCopyable`,
-  `BulkRunMask`, `moveLastRowToNewPage`, `cursorScroll`): a reflow
-  measures a tab as tmux's does. tmux keeps a tab as one TAB cell as wide
-  as the tab plus a padding cell per further column, and `grid_reflow`,
-  `grid_reflow_split` and `grid_reflow_join` add up `gc.data.width`, where
-  a padding cell reads back as width 1 (`grid_get_cell1`): a tab of width
-  w costs 2w - 1 columns. The reflow cursor keeps that excess for the row
-  it is filling (`tab_extra`) and starts the next row before a cell that
-  does not fit by it, so a tab that does not fit moves whole and one that
-  fits by its cells but not by tmux's measure splits after its first
-  columns, the rest of its cells going to the next row as tmux's padding
-  does (`ab<tab>c` on 20 columns narrowed to 12: `ab<tab>` and `c` in
-  column 1). Upstream cut a tab cell by cell at the row's end. A line that
-  fits by its cells but not by tmux's measure takes only its used cells,
-  as a split does. A wrapped row with a used count (patch 0013) shorter
-  than the width, which only such a wrap leaves, is measured by it when it
-  joins back. Tab cells leave the bulk copy, which does not run past
-  `tab_extra`. Wide characters keep upstream's reflow (tmux also counts
-  their padding cell). Test: `Terminal: reflow measures a tab as tmux does
-  (vtmux)`; `zig build test-lib-vt -Dtest-filter=PageList` (348 pass).
-  Not an upstream candidate (tmux's model).
+  `ReflowCursor.reflowRow`, `tmuxReflowCost`, `bulkCopyable`,
+  `BulkRunMask`): a reflow moves a tab whole as tmux 3.8a's does. tmux
+  keeps a tab of width `w` as one TAB cell of width `w` plus `w - 1`
+  padding cells of width 0 (`grid_get_cell1`, tmux 3.8a commit
+  `f9b4ce5f`: compact `GRID_FLAG_PADDING` cells have width 0, matching
+  extended padding cells). `grid_reflow`, `grid_reflow_split` and
+  `grid_reflow_join` break where `width + gc.data.width > sx`: a tab
+  that does not fit the rest of the row moves whole to the next row, and
+  a tab wider than the pane fills its row on its own so its continuation
+  cells start the next row. Upstream cut a tab cell by cell at the row's
+  end. A wrapped row with a used count (patch 0013) shorter than the
+  width, which such a wrap leaves, is measured by it when it joins back.
+  Tab cells (including tabs over background-erased cells) leave the bulk
+  copy. Wide characters (width 2 + padding width 0 = 2) match upstream's
+  reflow and bulk copy (the former `0024-reflow-wide-character-as-tmux.patch`,
+  which reproduced tmux 3.8's width-1 compact padding quirk, was dropped
+  for tmux 3.8a `f9b4ce5f`). Test: `Terminal: reflow measures a tab as
+  tmux does (vtmux)`. Not an upstream candidate (tmux's model).
 
 - `patches/0020-reflow-wrapped-row-by-cells-used.patch` (`PageList.zig`
   `ReflowCursor.reflowRow`): a wrapped row reflows by its used cells
@@ -929,58 +918,16 @@ the changes outside them. Each patch has its note under its theme.
   a cursor at the line's end past it (vtmux)` (fails without the change).
   Not an upstream candidate.
 
-- `patches/0024-reflow-wide-character-as-tmux.patch` (`PageList.zig`
-  `ReflowCursor.reflowRow`, `tmuxWidePadding`, `tmuxReflowWidth`,
-  `bulkRunLength`, `bulkCopyable`, `cursorNewPage`, new field
-  `src_in_tab`): a reflow measures a wide character as tmux's does: its cell
-  of width 2 and one padding cell, which reads back as width 1
-  (`grid_get_cell1`), 3 columns in all (`grid_reflow`, `grid_reflow_split`,
-  `grid_reflow_join`), so `一abcdefghijklmnop` on 20 columns narrowed to 9
-  is `一abcdef` / `ghijklmno` / `p`. The wide cell adds 1 to `tab_extra`
-  (patch 0015). tmux can split the two: a padding cell that does not fit
-  goes to the next row, which then starts with it (drawn blank,
-  `tty_draw_line`; skipped by `capture-pane`, `grid_string_cells`), even
-  when the line ends there. Ghostty keeps the spacer tail with its wide
-  cell, so `tmuxWidePadding` starts that row with a tab continuation cell
-  that no tab precedes (the reflow tracks `src_in_tab` to tell them apart):
-  vtmux-vt reads it as padding already (skipped by a capture, blank on
-  screen). A reflow drops such a cell and makes it again where the padding
-  falls; pins on it go to the cell before it, pins on a spacer tail whose
-  padding moves go with the padding (a cursor after `abcdefg一` narrowed to
-  9 goes to 1,1 as in tmux). Wide pairs leave the bulk copy (it copied
-  pairs as two columns), and so do tab cells erased with a background
-  (`bulkCopyable` let a tab over erased cells through, so patch 0015
-  measured it as one column: `一`, EL in green, two tabs, 40 -> 57 columns).
-  The cells past the used ones of a line that fits (the background it was
-  erased with) are copied up to the width without being measured, as
-  `grid_reflow_move` keeps them. Seven upstream wide-character reflow tests
-  ("less cols to wrap a wide char", the five "wide char bulk run" tests,
-  "to wrap a multi-codepoint grapheme with a spacer head") now expect
-  tmux's rows. New test `Terminal: reflow measures a wide character as tmux
-  does (vtmux)` (fails without the change). Cost: 20k lines of CJK at
-  120x40, five resizes (release, in a server): 0.05 s before, 0.11 s after
-  (tmux 0.23 s). Not an upstream candidate (tmux's model).
-
-  With 0021-0024 the full `zig build test-lib-vt -Demit-lib-vt=true
-  -Dapp-runtime=none` (Debug, 40 min on a loaded host, run on a draft of
-  0024 without its last three changes: the background tab, the cells past
-  the used ones, the pins) gives 7017 of 7099 pass, 76 skip, and two
-  failures in each test binary: the known `tabClear single`, and the kitty
-  temporary-file test of patch 0001's note (the checkout was under `/tmp`);
-  "golden snapshot with a virtual placement" failed on that run, before the
-  fixture above was regenerated, and passes with it (`-Dtest-filter="golden
-  snapshot"`, 89/89). On the final patches, `-Doptimize=ReleaseSafe` with
-  `-Dtest-filter=PageList` 699/699, `reflow` 303/303, `vtmux` 130/130.
-
 - `patches/0039-reflow-bulk-copy-line-flags.patch` (`PageList.zig`
   `ReflowCursor.copyRun`, new `tmuxRunExtended`): a reflow's bulk copy
-  of a run of narrow cells sharing a style sets `Row.tmux_extended` on the
-  row it lands on when a cell of the run is one tmux holds extended, as
-  `ReflowCursor.writeCell` does (patch 0034, `tmuxCellExtended`): tmux
-  writes every cell its reflow moves with `grid_set_cell` (grid.c
-  `grid_reflow_split`, `grid_reflow_join`). The run shares one style and
-  has no wide, tab, link or grapheme cell, so the first cell's style and
-  each cell's character and RGB background decide. Patch 0034 missed this
+  of a run of narrow cells or wide pairs sharing a style sets
+  `Row.tmux_extended` on the row it lands on when a cell of the run is
+  one tmux holds extended, as `ReflowCursor.writeCell` does (patch 0034,
+  `tmuxCellExtended`): tmux writes every cell its reflow moves with
+  `grid_set_cell` (grid.c `grid_reflow_split`, `grid_reflow_join`). The
+  run shares one style and has no tab, link or grapheme cell, so the
+  first cell's style and each cell's width, character and RGB background
+  decide. Patch 0034 missed this
   path: a row a reflow filled with overlined text, or a character past
   ASCII amid plain ones, lacked the flag, and lost it for good once its
   cells were overwritten (tmux keeps it); a live upgrade, which gave the
