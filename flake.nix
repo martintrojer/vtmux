@@ -151,6 +151,9 @@
               pkgs.rust-analyzer
               pkgs.zig_0_17
               pkgs.gitMinimal
+            ]
+            ++ lib.optionals pkgs.stdenv.hostPlatform.isLinux [
+              pkgs.distrobox
             ];
 
             env = {
