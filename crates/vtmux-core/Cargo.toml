@@ -15,7 +15,7 @@ include = ["/src/**/*.rs", "/src/keys/defaults.in", "/src/keys/widths.in", "/src
 
 [dependencies]
 rustix = { version = "1", default-features = false, features = ["std", "process", "time"] }
-jiff = { version = "0.2", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo"] }
+jiff = { version = "1", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo"] }
 
 [dev-dependencies]
 tempfile = "3"

@@ -322,17 +322,18 @@ impl Tm {
     }
 
     fn in_range(tz: &TimeZone, epoch: i64) -> Option<Self> {
-        let zoned = Timestamp::from_second(epoch).ok()?.to_zoned(tz.clone());
-        let info = tz.to_offset_info(zoned.timestamp());
+        let ts = Timestamp::from_second(epoch).ok()?;
+        let dt = tz.to_datetime(ts);
+        let info = tz.to_offset_info(ts);
         Some(Self {
-            year: i64::from(zoned.year()),
-            month: u8::try_from(zoned.month()).ok()?,
-            day: u8::try_from(zoned.day()).ok()?,
-            hour: u8::try_from(zoned.hour()).ok()?,
-            minute: u8::try_from(zoned.minute()).ok()?,
-            second: u8::try_from(zoned.second()).ok()?,
-            weekday: u8::try_from(zoned.weekday().to_sunday_zero_offset()).ok()?,
-            yearday: u16::try_from(zoned.day_of_year() - 1).ok()?,
+            year: i64::from(dt.year()),
+            month: u8::try_from(dt.month()).ok()?,
+            day: u8::try_from(dt.day()).ok()?,
+            hour: u8::try_from(dt.hour()).ok()?,
+            minute: u8::try_from(dt.minute()).ok()?,
+            second: u8::try_from(dt.second()).ok()?,
+            weekday: u8::try_from(dt.weekday().to_sunday_zero_offset()).ok()?,
+            yearday: u16::try_from(dt.day_of_year() - 1).ok()?,
             utc_offset: info.offset().seconds(),
             zone: info.abbreviation().to_owned(),
             epoch,
