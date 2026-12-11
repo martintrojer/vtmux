@@ -190,8 +190,8 @@ pub(crate) fn dec_special_source(c: char) -> char {
 fn raw(c: &RowCell, in_size: bool) -> Raw {
     if c.padding() && !matches!(c.tab, 1..=32) {
         return Raw {
-            width: 1,
-            data: "!".to_owned(),
+            width: 0,
+            data: String::new(),
             padding: true,
             cleared: false,
             tab: false,
@@ -357,13 +357,13 @@ mod tests {
             "{d}"
         );
         assert!(d.contains("\t\tC 1,1 data=(4,4,    ) flags=TAB[80]"), "{d}");
-        assert!(d.contains("\t\tC 1,2 data=(1,1,!) flags=PADDING[4]"), "{d}");
+        assert!(d.contains("\t\tC 1,2 data=(0,0,) flags=PADDING[4]"), "{d}");
         assert!(d.contains("\tL 1 (1) flags=WRAPPED,EXTENDED[3]"), "{d}");
         assert!(
             d.contains("\t\tC 2,0 data=(2,3,\u{4e16}) flags=NONE[0]"),
             "{d}"
         );
-        assert!(d.contains("\t\tC 2,1 data=(1,1,!) flags=PADDING[4]"), "{d}");
+        assert!(d.contains("\t\tC 2,1 data=(0,0,) flags=PADDING[4]"), "{d}");
     }
 
     /// tmux writes a wide or non-ASCII character and a tab one cell at a

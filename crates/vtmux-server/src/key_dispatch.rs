@@ -584,7 +584,12 @@ impl Server {
                 }
             }
             KeyKind::Key(key, raw) => {
-                let (key, pasting) = (*key, c.pasting);
+                let (key, pasting, read_only) = (*key, c.pasting, c.flags.read_only);
+                // server-client.c (tmux 3.8a #5782): an earlier key in the same
+                // input batch may have opened a prompt via cmdq.
+                if !read_only && self.prompts_key(id, key.to_core()) {
+                    return;
+                }
                 self.touch_client(id);
                 // server_client_update_latest (server-client.c:1708-1709)
                 // runs before the bound commands, which are queued after

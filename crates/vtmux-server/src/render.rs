@@ -114,6 +114,8 @@ pub struct Attrs {
     /// `ncv` (`no_color_video`): bitmask of attributes stripped when fg or
     /// bg is not default (`tty_check_ncv`, tty.c).
     pub ncv: u32,
+    /// `Nobr`: bold does not map palette colours 0-7 to bright 8-15.
+    pub nobr: bool,
 }
 impl Attrs {
     /// What xterm-256color has.
@@ -133,6 +135,7 @@ impl Attrs {
         underline_palette: false,
         overline: false,
         ncv: 0,
+        nobr: false,
     };
 
     #[must_use]
@@ -164,6 +167,7 @@ impl Attrs {
             underline_palette: term.has_name("Setulc1"),
             overline: term.has_name("Smol"),
             ncv: term.ncv(),
+            nobr: term.has_name("Nobr"),
         }
     }
 }

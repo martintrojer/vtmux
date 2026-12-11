@@ -693,6 +693,7 @@ impl Source<'_> {
             },
             clear: caps.clear(),
             isolates: caps.isolates,
+            nobr: caps.attrs.nobr,
         };
         Some((scene, draw))
     }

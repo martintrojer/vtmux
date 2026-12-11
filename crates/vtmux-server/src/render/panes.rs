@@ -584,6 +584,16 @@ impl Source<'_> {
     /// The screen of pane `pane` in panes mode `m`
     /// (`window_panes_draw_screen`).
     pub(super) fn panes_screen(&self, pane: &Pane, m: &PanesMode, caps: Caps) -> Snapshot {
+        self.panes_screen_inner(pane, m, caps, true)
+    }
+
+    fn panes_screen_inner(
+        &self,
+        pane: &Pane,
+        m: &PanesMode,
+        caps: Caps,
+        recurse: bool,
+    ) -> Snapshot {
         let (cols, rows) = (pane.term.cols(), pane.term.rows());
         let blank = Cell {
             width: 1,
@@ -621,6 +631,7 @@ impl Source<'_> {
                 (layout, os, ds),
                 None,
                 caps,
+                recurse,
             );
         }
         // The borders over the panes.
@@ -656,6 +667,7 @@ impl Source<'_> {
                 (layout, os, ds),
                 Some(&frame),
                 caps,
+                recurse,
             );
             let mut lines = borders.blank();
             lines.hline(frame.x, frame.x2 + 1, frame.y);
@@ -688,6 +700,7 @@ impl Source<'_> {
     /// `window_panes_draw_pane`; a floating pane's area is clipped inside
     /// its `frame`.
     #[allow(clippy::too_many_arguments)] // the C's own
+    #[allow(clippy::too_many_arguments)]
     fn panes_draw_pane(
         &self,
         canvas: &mut Canvas,
@@ -697,6 +710,7 @@ impl Source<'_> {
         (layout, os, ds): (&Layout, (u32, u32), (u32, u32)),
         frame: Option<&Frame>,
         caps: Caps,
+        recurse: bool,
     ) {
         let Some(drawn) = m.drawn.as_ref() else {
             return;
@@ -727,6 +741,19 @@ impl Source<'_> {
         let rendered;
         let src = match src_preview {
             PanePreview::Snapshot(s) => s,
+            PanePreview::PanesMode { fallback } => {
+                if recurse
+                    && !use_preview
+                    && q != mode_pane.id
+                    && let Some(other_pane) = self.model.panes.get(&q)
+                    && let Some(crate::mode::Mode::Panes(other_m)) = other_pane.modes.first()
+                {
+                    rendered = self.panes_screen_inner(other_pane, other_m, caps, false);
+                    &rendered
+                } else {
+                    fallback
+                }
+            }
             PanePreview::CopyMode { fallback, .. } => {
                 let copy = if use_preview {
                     mode_pane

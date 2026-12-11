@@ -268,6 +268,8 @@ pub struct Draw {
     /// `REDRAW_ISOLATES` ([`super::Caps::isolates`]): vertical border spans
     /// are wrapped in bidi isolates.
     pub isolates: bool,
+    /// `Nobr`: bold does not map palette colours 0-7 to bright 8-15.
+    pub nobr: bool,
 }
 
 /// How `tty_draw_line_clear` (tty-draw.c:52-90) clears a run of ten or
@@ -501,6 +503,7 @@ struct DrawKey {
     inside: styled::Cell,
     clear: Clear,
     isolates: bool,
+    nobr: bool,
     theme: Theme,
     size: (u16, u16),
 }
@@ -517,6 +520,7 @@ impl DrawKey {
             && self.inside == d.inside
             && self.clear == d.clear
             && self.isolates == d.isolates
+            && self.nobr == d.nobr
             && self.theme == *theme
             && self.panes.len() == d.panes.len()
             && self.panes.iter().zip(&d.panes).all(|(k, (&id, p))| {
@@ -565,6 +569,7 @@ impl DrawKey {
             inside: d.inside.clone(),
             clear: d.clear,
             isolates: d.isolates,
+            nobr: d.nobr,
             theme,
             size: (cols, rows),
         }
@@ -759,7 +764,7 @@ fn draw_span(
     let written = draw_pane_span(scene.get(x, y), d, theme, cells, wrapped, &keep, &mut marks);
     if let Some(p) = pane {
         if p.palette.is_some() || p.dim.is_some() {
-            super::palette::apply(cells, p.palette.as_deref(), &marks, p.dim);
+            super::palette::apply(cells, p.palette.as_deref(), &marks, p.dim, d.nobr);
         }
         if let Some(blend) = p.blend.as_ref() {
             blend.apply(cells);
@@ -989,6 +994,36 @@ pub(crate) fn draw_line(cells: &mut [Cell], bce: bool, wrapped: bool) -> bool {
 /// colours, before a theme colour becomes what the terminal is sent, so
 /// `bg=green` next to a theme green that resolves to the same colour still
 /// differs (status lines, where both meet).
+/// Blank any wide character straddling the left or right edge of an overlay
+/// written at columns `x0..x0 + n` of row `row_start` (`cols` wide), so the
+/// underlying wide glyph does not clobber the overlay's left border or leave
+/// an orphaned trailing padding cell on the right (tmux 3.8a #5593, #5961).
+pub(crate) fn clear_overlay_edges(
+    cells: &mut [Cell],
+    row_start: usize,
+    cols: usize,
+    x0: usize,
+    n: usize,
+) {
+    if n == 0 {
+        return;
+    }
+    if x0 > 0 {
+        let left = &mut cells[row_start + x0 - 1];
+        if left.width > 1 {
+            left.text = " ".into();
+            left.width = 1;
+        }
+    }
+    if x0 + n < cols {
+        let right = &mut cells[row_start + x0 + n];
+        if right.width == 0 {
+            right.text = " ".into();
+            right.width = 1;
+        }
+    }
+}
+
 pub(crate) fn draw_line_by<T: PartialEq + Clone>(
     cells: &mut [Cell],
     bgs: &[T],
@@ -1301,6 +1336,7 @@ mod tests {
             inside: space,
             clear: Clear::Bce,
             isolates: false,
+            nobr: false,
         }
     }
 

@@ -56,17 +56,17 @@ fn dim(colour: Color, pct: u8) -> Color {
 }
 
 /// For bold foregrounds in colours 0-7, look up the bright palette entry
-/// (`tty_attributes` and `tty_check_fg`; vtmux knows no terminal with `Nobr`).
-fn fg_palette_key(fg: Color, bold: bool) -> Color {
+/// unless the terminal has `Nobr` (`tty_attributes` and `tty_check_fg`).
+fn fg_palette_key(fg: Color, bold: bool, nobr: bool) -> Color {
     match fg {
-        Color::Palette(n) if n < 8 && bold => Color::Palette(n + 8),
+        Color::Palette(n) if n < 8 && bold && !nobr => Color::Palette(n + 8),
         fg => fg,
     }
 }
 
 /// Change a pane's drawn cells (their default colours already put in,
 /// `style_ctx->defaults`) as `tty_attributes` does: the palette (with the
-/// bold-bright entry for colours 0-7; vtmux knows no terminal with `Nobr`),
+/// bold-bright entry for colours 0-7 unless `nobr`),
 /// then the dim, then the palette again (`tty_check_fg`). Cells marked in
 /// `no_palette` (`GRID_FLAG_NOPALETTE`) skip the palette, not the dim.
 /// The dim leaves an erased cell's (no text) foreground alone: it shows
@@ -76,13 +76,14 @@ pub fn apply(
     palette: Option<&[Option<Color>; 256]>,
     no_palette: &[bool],
     d: Option<Dim>,
+    nobr: bool,
 ) {
     for (i, c) in cells.iter_mut().enumerate() {
         let text = !c.text.is_empty();
         let p = palette.filter(|_| !no_palette.get(i).copied().unwrap_or(false));
         let s = &mut c.style;
         if let Some(p) = p {
-            s.fg = get(p, fg_palette_key(s.fg, s.bold)).unwrap_or(s.fg);
+            s.fg = get(p, fg_palette_key(s.fg, s.bold, nobr)).unwrap_or(s.fg);
             s.bg = get(p, s.bg).unwrap_or(s.bg);
         }
         if let Some(d) = d {
@@ -98,7 +99,7 @@ pub fn apply(
             s.bg = dim(s.bg, d.pct);
         }
         if let Some(p) = p {
-            s.fg = get(p, fg_palette_key(s.fg, s.bold)).unwrap_or(s.fg);
+            s.fg = get(p, fg_palette_key(s.fg, s.bold, nobr)).unwrap_or(s.fg);
             s.bg = get(p, s.bg).unwrap_or(s.bg);
             s.underline_color = get(p, s.underline_color).unwrap_or(s.underline_color);
         }
@@ -153,7 +154,7 @@ mod tests {
             cell("", Color::Palette(1), Color::Palette(2), false),
             cell("h", Color::Palette(2), Color::Default, true),
         ];
-        apply(&mut cells, Some(&p), &[], None);
+        apply(&mut cells, Some(&p), &[], None, false);
         let got: Vec<(Color, Color)> = cells.iter().map(|c| (c.style.fg, c.style.bg)).collect();
         assert_eq!(
             got,
@@ -175,7 +176,7 @@ mod tests {
             ]
         );
         let mut marked = [cell("a", Color::Palette(1), Color::Default, false)];
-        apply(&mut marked, Some(&p), &[true], None);
+        apply(&mut marked, Some(&p), &[true], None, false);
         assert_eq!(marked[0].style.fg, Color::Palette(1));
     }
 
@@ -203,7 +204,7 @@ mod tests {
             // Bold Palette(3) + dim: entry 11 unset -> dims Palette(3) (128, 128, 0).
             cell("e", Color::Palette(3), Color::Default, true),
         ];
-        apply(&mut cells, Some(&p), &[], half);
+        apply(&mut cells, Some(&p), &[], half, false);
         let got: Vec<Color> = cells.iter().map(|c| c.style.fg).collect();
         assert_eq!(
             got,
@@ -218,7 +219,7 @@ mod tests {
 
         // Marked no_palette: skips palette lookup, dims Palette(1) (128, 0, 0).
         let mut marked = [cell("a", Color::Palette(1), Color::Default, true)];
-        apply(&mut marked, Some(&p), &[true], half);
+        apply(&mut marked, Some(&p), &[true], half, false);
         assert_eq!(marked[0].style.fg, Color::Rgb(0x40, 0, 0));
     }
 
@@ -235,7 +236,7 @@ mod tests {
             cell("c", Color::Palette256(100), Color::Default, false),
             cell("", Color::Default, Color::Default, false),
         ];
-        apply(&mut cells, None, &[], half);
+        apply(&mut cells, None, &[], half, false);
         let got: Vec<(Color, Color)> = cells.iter().map(|c| (c.style.fg, c.style.bg)).collect();
         assert_eq!(
             got,
@@ -255,12 +256,12 @@ mod tests {
             cell("a", Color::Default, Color::Default, false),
             cell("", Color::Default, Color::Default, false),
         ];
-        apply(&mut cells, None, &[], Some(known));
+        apply(&mut cells, None, &[], Some(known), false);
         assert_eq!(cells[0].style.fg, Color::Rgb(204, 204, 204));
         assert_eq!(cells[0].style.bg, Color::Rgb(0, 0, 0));
         assert_eq!(cells[1].style.fg, Color::Default);
         let mut black = [cell("a", Color::Default, Color::Palette(3), false)];
-        apply(&mut black, None, &[], Dim::new(100));
+        apply(&mut black, None, &[], Dim::new(100), false);
         assert_eq!(
             (black[0].style.fg, black[0].style.bg),
             (Color::Default, Color::Rgb(0, 0, 0))

@@ -11,7 +11,7 @@ use vtmux_core::style::CellStyle;
 use vtmux_core::styled;
 use vtmux_vt::{Cell, Color, Snapshot};
 
-use super::compose::{Clear, Theme, draw_line_by};
+use super::compose::{Clear, Theme, clear_overlay_edges, draw_line_by};
 
 /// `popup-border-lines` (options-table.c:81-83, `enum box_lines`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -84,6 +84,7 @@ pub struct PopupDraw<'a> {
     /// The popup's palette (`pd->palette`), for its content only: the
     /// border is drawn with `GRID_FLAG_NOPALETTE` (`screen_write_box`).
     pub palette: Option<&'a [Option<Color>; 256]>,
+    pub nobr: bool,
     /// The title, already expanded at the command (`-T`).
     pub title: &'a str,
     pub content: &'a Snapshot,
@@ -115,7 +116,7 @@ pub fn draw(p: &PopupDraw<'_>, theme: &Theme, clear: Clear, screen: &mut Snapsho
         if c.style.bg == Color::Default {
             c.style.bg = bg;
         }
-        super::palette::apply(std::slice::from_mut(&mut c), p.palette, &[], None);
+        super::palette::apply(std::slice::from_mut(&mut c), p.palette, &[], None, p.nobr);
         (c, raw)
     };
     let inner = |x: usize, y: usize| {
@@ -204,7 +205,9 @@ pub fn draw(p: &PopupDraw<'_>, theme: &Theme, clear: Clear, screen: &mut Snapsho
         // draws nothing rather than panic.
         let at_x = usize::from(p.px).min(cols);
         let n = sx.min(cols - at_x);
-        let start = at_y * cols + at_x;
+        let row_start = at_y * cols;
+        clear_overlay_edges(&mut screen.cells, row_start, cols, at_x, n);
+        let start = row_start + at_x;
         screen.cells[start..start + n].clone_from_slice(&cells[..n]);
     }
 }
@@ -348,6 +351,7 @@ mod tests {
             title: "T",
             content: &content,
             palette: None,
+            nobr: false,
             redrawn: false,
         };
         draw(&p, &Theme::default(), Clear::Bce, &mut screen);
@@ -381,6 +385,7 @@ mod tests {
             title: "",
             content: &content,
             palette: None,
+            nobr: false,
             redrawn: false,
         };
         let before = text(&screen);

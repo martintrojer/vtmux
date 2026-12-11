@@ -3171,6 +3171,7 @@ impl Server {
     }
 
     /// [`Self::on_client_input`], for bytes read now or given back.
+    #[expect(clippy::too_many_lines, reason = "dispatches every Event variant")]
     fn client_input(&mut self, id: ClientId, bytes: &[u8], fed: Fed) -> Result<(), EdgeError> {
         // CLIENT_UNATTACHEDFLAGS (server-client.c:1460): a suspended
         // client's keys go nowhere.
@@ -3210,6 +3211,7 @@ impl Server {
                 crate::input::Event::Ignore => {}
                 crate::input::Event::Mouse(m, bytes) => {
                     self.handle_mouse_input(id, m, bytes, false);
+                    self.cmdq_process();
                 }
                 crate::input::Event::Clipboard(..)
                 | crate::input::Event::PixelSize(..)
@@ -3284,11 +3286,12 @@ impl Server {
                 }
                 crate::input::Event::Key(key) => {
                     // server_client_handle_key0 (server-client.c:1781-1880):
-                    // a message and the prompt see the key at once; the
-                    // key tables get it from the client's queue, after the
-                    // commands earlier keys queued, and not while a
-                    // command waits on a prompt.
+                    // a message and the prompt see the key at once; drain
+                    // cmdq after each key so a binding that opens a prompt,
+                    // popup, or menu takes effect before subsequent keys in
+                    // the same input batch (tmux 3.8a #5782).
                     self.handle_key0(id, crate::key_dispatch::KeyKind::Key(key, raw), None);
+                    self.cmdq_process();
                 }
             }
         }
@@ -4685,6 +4688,7 @@ impl Server {
             title: &p.title,
             content: &content,
             palette: palette.as_deref(),
+            nobr: caps.attrs.nobr,
             redrawn: p.redrawn,
         };
         // popup_draw_cb clears overlay_check while it draws (popup.c:229-231):
@@ -6224,13 +6228,10 @@ impl Server {
         pane.io = fresh.io;
         pane.empty = fresh.empty;
         pane.last_rename = fresh.last_rename;
-        // spawn.c:459-463: an empty respawn forks nothing and keeps the old
-        // pid, so the old process's exit (server_child_exited matches by
-        // pid, server.c:498) still destroys the pane.
-        if !fresh.empty {
-            pane.pid = fresh.pid;
-            pane.tty = fresh.tty;
-        }
+        // spawn.c (tmux 3.8a #5701): an empty respawn clears pid/tty so the
+        // hung-up old process's SIGCHLD does not destroy the empty pane.
+        pane.pid = fresh.pid;
+        pane.tty = fresh.tty;
         pane.argv = fresh.argv;
         pane.shell = fresh.shell;
         pane.cwd = fresh.cwd;

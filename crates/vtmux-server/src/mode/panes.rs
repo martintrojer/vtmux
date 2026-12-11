@@ -63,13 +63,16 @@ pub enum PanePreview {
         rows: u16,
         fallback: Snapshot,
     },
+    PanesMode {
+        fallback: Snapshot,
+    },
 }
 
 impl PanePreview {
     #[must_use]
     pub const fn cols(&self) -> u16 {
         match self {
-            Self::Snapshot(s) => s.cols,
+            Self::Snapshot(s) | Self::PanesMode { fallback: s } => s.cols,
             Self::CopyMode { cols, .. } => *cols,
         }
     }
@@ -77,7 +80,7 @@ impl PanePreview {
     #[must_use]
     pub const fn rows(&self) -> u16 {
         match self {
-            Self::Snapshot(s) => s.rows,
+            Self::Snapshot(s) | Self::PanesMode { fallback: s } => s.rows,
             Self::CopyMode { rows, .. } => *rows,
         }
     }
@@ -266,6 +269,8 @@ impl crate::model::Model {
                 rows: u16::try_from(sy).unwrap_or(u16::MAX),
                 fallback,
             })
+        } else if matches!(pane.modes.first(), Some(Mode::Panes(_))) {
+            Some(PanePreview::PanesMode { fallback })
         } else {
             Some(PanePreview::Snapshot(fallback))
         }
