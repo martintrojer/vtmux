@@ -36,13 +36,7 @@ fn vtmux_as_tmux() -> (tempfile::TempDir, PathBuf) {
 }
 
 fn reference() -> Option<PathBuf> {
-    if let Some(p) = std::env::var_os("VTMUX_REFERENCE_TMUX").filter(|p| !p.is_empty()) {
-        return Some(PathBuf::from(p));
-    }
-    let cache = std::env::var_os("XDG_CACHE_HOME")
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".cache")))?;
-    let bin = cache.join("vtmux/tmux-3.8a/bin/tmux");
+    let bin = common::reference();
     bin.exists().then_some(bin)
 }
 
@@ -2955,7 +2949,7 @@ fn run_shell_cli() {
             &["run", "echo #{session_name}:#{1}:#{2}", "x", "y"],
             &[
                 "run",
-                "echo $TERM $TERM_PROGRAM $COLORTERM; echo $TMUX | cut -d, -f3",
+                "echo $TERM $TERM_PROGRAM $TERM_PROGRAM_VERSION $COLORTERM; echo $TMUX | cut -d, -f3",
             ],
             // job.c:141-146: a directory it cannot enter falls back to home.
             &[
@@ -4155,7 +4149,6 @@ fn panes_break_one_pane_shuffle() {
 /// seen from both), every flag, `unlink-window` without and with -k,
 /// `move-window -r` (quiet on a missing session) and the errors.
 #[test]
-#[allow(clippy::too_many_lines)] // one step list
 fn winlinks_link_unlink_move_swap_rename() {
     compare("winlinks_link_unlink_move_swap_rename", |w| {
         let lsw = &[
@@ -5627,6 +5620,7 @@ fn hooks_exit_signal() {
 #[test]
 fn keys_past_u10ffff_are_listed_as_their_bytes() {
     if !GLIBC_REFERENCE {
+        common::skip("Darwin wctomb fails past U+10FFFF (D-019)");
         return;
     }
     compare("keys_past_u10ffff_are_listed_as_their_bytes", |w| {
@@ -6998,8 +6992,8 @@ fn empty_panes_and_input() {
         runs.push(w.run(&["capturep", "-p", "-t", &id]));
         runs.push(w.run_stdin(&["splitw", "-d", "-I", "-t", "%0", "cat"], b""));
         // -E stores the command and directory; the next respawn runs them.
-        // (A live pane is not used: its killed process's exit still matches
-        // the pane, which then goes.)
+        // (An empty respawn on a live pane clears its pid, #5701, so the
+        // killed process's exit no longer matches the pane.)
         runs.push(w.run(&["respawnp", "-E", "-c", "/", "-t", "%1", "pwd; exec cat"]));
         runs.push(w.run(&["lsp", "-t", "a:0", "-F", fmt]));
         runs.push(w.run(&["respawnp", "-t", "%1"]));

@@ -27,18 +27,7 @@ use std::time::{Duration, Instant};
 const WAIT: Duration = Duration::from_secs(5);
 
 fn reference() -> PathBuf {
-    let bin = std::env::var_os("VTMUX_REFERENCE_TMUX")
-        .filter(|p| !p.is_empty())
-        .map_or_else(
-            || {
-                let cache = std::env::var_os("XDG_CACHE_HOME").map_or_else(
-                    || PathBuf::from(std::env::var_os("HOME").expect("HOME")).join(".cache"),
-                    PathBuf::from,
-                );
-                cache.join("vtmux/tmux-3.8a/bin/tmux")
-            },
-            PathBuf::from,
-        );
+    let bin = common::reference();
     assert!(
         bin.exists(),
         "reference tmux missing: {} (run `cargo xtask ref-tmux`)",
@@ -359,7 +348,17 @@ fn alive_after(child: &mut Child, signals: &[rustix::process::Signal]) -> bool {
     for &signal in signals {
         let _ = rustix::process::kill_process(pid, signal);
     }
-    thread::sleep(Duration::from_millis(300));
+    if signals.contains(&rustix::process::Signal::TERM) {
+        let end = Instant::now() + common::HANG;
+        while Instant::now() < end {
+            if child.try_wait().unwrap().is_some() {
+                return false;
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+    } else {
+        thread::sleep(Duration::from_millis(300));
+    }
     child.try_wait().unwrap().is_none()
 }
 

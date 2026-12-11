@@ -1,9 +1,10 @@
 # Tab in a command prompt (prompt.c prompt_replace_complete,
 # prompt_complete): the word at the cursor completes when it is the first
-# word of a command-type prompt. One match (or a longer common prefix)
+# word of a command-type prompt, or an option or layout name after it
+# (3.8a). One match (or a longer common prefix)
 # replaces the word; several matches with nothing to add are listed after
 # the line, underlined, until the next key; command-alias names count;
-# later words, search prompts and vi command mode do not complete.
+# other later words, search prompts and vi command mode do not complete.
 name = "prompt_complete"
 size = [60, 6]
 steps = [

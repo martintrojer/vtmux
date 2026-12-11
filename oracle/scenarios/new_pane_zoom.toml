@@ -1,0 +1,27 @@
+# split-window -Z and new-pane -Z on a zoomed window (#5747): a split with
+# -Z keeps the window zoomed on the new pane; one without unzooms. A
+# floating pane made with -Z likewise.
+name = "new_pane_zoom"
+size = [60, 10]
+steps = [
+  { run = ["new", "-d", "-s", "a", "-n", "w", "-x", "60", "-y", "9", "cat", "-"] },
+  { run = ["set", "-g", "status-right", "R"] },
+  { run = ["set", "-g", "automatic-rename", "off"] },
+  { run = ["splitw", "-d", "-t", "a:w", "cat", "-"] },
+  { attach = { session = "a" } },
+  { run = ["resize-pane", "-Z", "-t", "a:w"] },
+  { run = ["display", "-p", "-t", "a:w", "z#{window_zoomed_flag} n#{window_panes}"] },
+  { run = ["split-window", "-Z", "-t", "a:w", "cat", "-"] },
+  { settle = { react = true } },
+  { run = ["display", "-p", "-t", "a:w", "z#{window_zoomed_flag} n#{window_panes}"] },
+  { screen = {} },
+  { run = ["split-window", "-t", "a:w", "cat", "-"] },
+  { settle = { react = true } },
+  { run = ["display", "-p", "-t", "a:w", "z#{window_zoomed_flag} n#{window_panes}"] },
+  { run = ["resize-pane", "-Z", "-t", "a:w"] },
+  { run = ["new-pane", "-Z", "-t", "a:w", "cat", "-"] },
+  { settle = { react = true } },
+  { run = ["display", "-p", "-t", "a:w", "z#{window_zoomed_flag} n#{window_panes}"] },
+  { run = ["list-panes", "-t", "a:w", "-F", "#{pane_id} f#{pane_floating_flag} a#{pane_active}"] },
+  { screen = {} },
+]

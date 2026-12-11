@@ -331,10 +331,7 @@ impl Drop for Attached {
 }
 fn bins() -> Vec<PathBuf> {
     let mut bins = vec![PathBuf::from(env!("CARGO_BIN_EXE_vtmux"))];
-    let reference = std::env::var_os("VTMUX_REFERENCE_TMUX").map_or_else(
-        || PathBuf::from(std::env::var_os("HOME").unwrap()).join(".cache/vtmux/tmux-3.8a/bin/tmux"),
-        PathBuf::from,
-    );
+    let reference = common::reference();
     assert!(
         reference.exists(),
         "reference tmux missing: {}",
@@ -1587,7 +1584,11 @@ fn stalled_terminal_bounds_passthrough() {
     let w = World::new(PathBuf::from(env!("CARGO_BIN_EXE_vtmux")));
     let mut a = w.attach_sized(&["new", "-s", "a", "sh", "-c", &script], 240, 59);
     a.wait(|a| pane_text(a).contains("READY"));
-    w.cli(&["set", "-g", "allow-passthrough", "all"]);
+    assert!(
+        w.cli(&["set", "-g", "allow-passthrough", "all"])
+            .status
+            .success()
+    );
     a.paused.store(true, Ordering::Relaxed);
     a.keys(b"\r");
     for _ in 0..4 {
@@ -1597,6 +1598,7 @@ fn stalled_terminal_bounds_passthrough() {
     }
     assert!(a.alive());
     a.paused.store(false, Ordering::Relaxed);
+    a.wait(|a| a.text().contains("\x1b]0;xxxx"));
     a.keys(b"\x02d");
     a.exited(0);
 }
@@ -3528,11 +3530,15 @@ fn alternate_flush_shows(before: &'static str, seq: &'static str, want: &str) {
     const TRIES: usize = 10;
     par::each(&bins(), |bin| {
         let bin = bin.clone();
-        let shown =
-            (0..TRIES).any(|_| alternate_flush(&bin, before, seq, Duration::ZERO).contains(want));
+        let answers: Vec<String> = (0..TRIES)
+            .map(|_| alternate_flush(&bin, before, seq, Duration::ZERO))
+            .filter(|a| !a.contains("VOID."))
+            .collect();
+        let shown = answers.iter().filter(|a| a.contains(want)).count();
         assert!(
-            shown,
-            "{want} never shown in {TRIES} runs of {}",
+            shown > 0 && shown * 2 >= answers.len(),
+            "{want} shown in {shown} of {} non-void runs (of {TRIES}) of {}",
+            answers.len(),
             bin.display()
         );
     });

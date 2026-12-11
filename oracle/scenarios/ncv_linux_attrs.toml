@@ -1,0 +1,14 @@
+# terminfo `ncv` under TERM=linux: underline and dim are not combinable
+# with colour there, so the client drops them from coloured text
+# (tty-term.c, tty_check_fg/tty_attributes).
+name = "ncv_linux_attrs"
+size = [40, 4]
+steps = [
+  { run = ["new", "-d", "-s", "a", "-n", "w", "-x", "40", "-y", "3", "cat", "-"] },
+  { run = ["set", "-g", "status-right", ""] },
+  { run = ["select-pane", "-t", "a", "-T", "p"] },
+  { attach = { session = "a", term = "linux" } },
+  { run = ["send-keys", "-t", "a", "printf '\\033[31;1;2;4;7mX\\033[0m'", "Enter"] },
+  { settle = { react = true } },
+  { screen = {} },
+]

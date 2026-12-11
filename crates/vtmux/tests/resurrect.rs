@@ -41,10 +41,7 @@ fn plugins() -> Option<PathBuf> {
 }
 
 fn bins() -> Vec<PathBuf> {
-    let reference = std::env::var_os("VTMUX_REFERENCE_TMUX").map_or_else(
-        || PathBuf::from(std::env::var_os("HOME").unwrap()).join(".cache/vtmux/tmux-3.8a/bin/tmux"),
-        PathBuf::from,
-    );
+    let reference = common::reference();
     assert!(
         reference.exists(),
         "reference tmux missing: {}",

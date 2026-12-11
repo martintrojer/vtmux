@@ -372,3 +372,21 @@ pub fn ghostty_blinks(bytes: &[u8]) -> bool {
     t.vt_write(bytes);
     t.mode(Mode::CURSOR_BLINKING).expect("mode 12")
 }
+
+/// The reference tmux 3.8a: `$VTMUX_REFERENCE_TMUX` when non-empty, else
+/// `cargo xtask ref-tmux`'s build under `$XDG_CACHE_HOME` (or `~/.cache`).
+/// The path need not exist; callers decide whether that is a skip or a failure.
+#[allow(dead_code, reason = "not every test binary that includes this uses it")]
+pub fn reference() -> std::path::PathBuf {
+    use std::path::PathBuf;
+    if let Some(p) = std::env::var_os("VTMUX_REFERENCE_TMUX").filter(|p| !p.is_empty()) {
+        return PathBuf::from(p);
+    }
+    let cache = std::env::var_os("XDG_CACHE_HOME")
+        .filter(|p| !p.is_empty())
+        .map_or_else(
+            || PathBuf::from(std::env::var_os("HOME").expect("HOME")).join(".cache"),
+            PathBuf::from,
+        );
+    cache.join("vtmux/tmux-3.8a/bin/tmux")
+}
