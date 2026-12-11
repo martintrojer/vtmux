@@ -321,6 +321,9 @@ impl<'p> Build<'p> {
     }
 }
 
+/// Deepest `{ }` / `%if` nesting accepted.
+const MAX_DEPTH: usize = 256;
+
 /// `cmd_parse_build_commands` (cmd-parse.y:879-938): build each command,
 /// giving a new group to each run of commands from one line.
 fn build_commands(
@@ -387,6 +390,9 @@ fn build_command(
         values.push(match arg {
             RawArg::Str(s) => ArgValue::Str(s.clone()),
             RawArg::Block(block) => {
+                if b.depth >= MAX_DEPTH {
+                    return Err(CmdError::Lex("nesting too deep"));
+                }
                 b.depth += 1;
                 let calls = build_commands(block, expand_alias, b);
                 b.depth -= 1;
@@ -936,6 +942,8 @@ struct Parser<'a, 'b> {
     scope: Option<bool>,
     /// `ps->stack`: the enclosing conditions' flags.
     stack: Vec<bool>,
+    /// How many `{ }` blocks and `%if` conditions deep the parse is.
+    depth: usize,
 }
 
 /// Where a run of statements is: what may end it.
@@ -976,6 +984,7 @@ fn lex_commands(
         peeked: None,
         scope: None,
         stack: Vec::new(),
+        depth: 0,
     };
     match parser.statements(Context::Top) {
         Ok((commands, _)) => Ok(commands),
@@ -1030,6 +1039,25 @@ impl Parser<'_, '_> {
     /// `statements` in `context`. Returns the commands kept and the token
     /// that ended the run (`End`, `}`, or a branch's directive).
     fn statements(&mut self, context: Context) -> Result<(Vec<RawCommand>, Token), CmdError> {
+        self.nested(|p| p.statements_inner(context))
+    }
+
+    /// Run `f` one nesting level deeper, failing past [`MAX_DEPTH`] rather
+    /// than overflowing the stack.
+    fn nested<T>(
+        &mut self,
+        f: impl FnOnce(&mut Self) -> Result<T, CmdError>,
+    ) -> Result<T, CmdError> {
+        if self.depth >= MAX_DEPTH {
+            return Err(CmdError::Lex("nesting too deep"));
+        }
+        self.depth += 1;
+        let r = f(self);
+        self.depth -= 1;
+        r
+    }
+
+    fn statements_inner(&mut self, context: Context) -> Result<(Vec<RawCommand>, Token), CmdError> {
         let mut items = Vec::new();
         let mut done = 0;
         loop {
@@ -1164,6 +1192,10 @@ impl Parser<'_, '_> {
     /// `condition1`: the one-line form, `%if X cmds [%elif Y cmds]...
     /// [%else cmds] %endif`, each branch a `commands` list.
     fn condition1(&mut self, flag: bool) -> Result<Vec<RawCommand>, CmdError> {
+        self.nested(|p| p.condition1_inner(flag))
+    }
+
+    fn condition1_inner(&mut self, flag: bool) -> Result<Vec<RawCommand>, CmdError> {
         let (first, mut end) = self.branch_commands()?;
         let mut branches: Vec<Branch> = vec![(flag, first)];
         while matches!(end, Token::Elif) {
@@ -1406,6 +1438,26 @@ mod tests {
 
     fn parse(text: &str) -> Result<Vec<CommandCall>, CmdError> {
         parse_config_with(text, &mut env(), RUN)
+    }
+
+    #[test]
+    fn deep_nesting_is_an_error() {
+        // Run on a small stack so a missing bound would overflow it.
+        std::thread::Builder::new()
+            .stack_size(1 << 20)
+            .spawn(|| {
+                let n = 5000;
+                let blocks = format!("{}{}", "bind a { ".repeat(n), "}".repeat(n));
+                assert!(parse(&blocks).is_err());
+                let ifs = format!("{}{}", "%if 1\n".repeat(n), "%endif\n".repeat(n));
+                assert!(parse(&ifs).is_err());
+                let ifs1 = format!("{}{}", "%if 1 ".repeat(n), "%endif ".repeat(n));
+                assert!(parse(&ifs1).is_err());
+                assert!(parse("bind a { bind b { list-keys } }").is_ok());
+            })
+            .unwrap()
+            .join()
+            .unwrap();
     }
 
     fn words(w: &[&str]) -> Vec<String> {

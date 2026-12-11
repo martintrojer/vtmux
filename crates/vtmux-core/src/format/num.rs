@@ -175,6 +175,9 @@ fn hex_float(b: &[u8]) -> Option<(f64, usize)> {
             n = e + ed;
         }
     }
+    if mant == 0.0 {
+        return Some((0.0, n));
+    }
     Some((mant * 2f64.powi(exp.clamp(-3000, 3000)), n))
 }
 
@@ -279,6 +282,12 @@ pub(super) fn expression(args: &[String], left: &str, right: &str) -> Option<Str
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hex_float_zero_with_huge_exponent() {
+        let (v, _) = hex_float(b"0x0p2000").unwrap();
+        assert_eq!(v, 0.0);
+    }
 
     #[test]
     fn strtonum_follows_strtoll() {

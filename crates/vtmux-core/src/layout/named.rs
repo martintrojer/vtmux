@@ -365,8 +365,8 @@ impl Layout {
                 columns += 1;
             }
         }
-        let width = ((wsx - (columns - 1)) / columns).max(PANE_MINIMUM);
-        let height = ((wsy - (rows - 1)) / rows).max(PANE_MINIMUM);
+        let width = (wsx.saturating_sub(columns - 1) / columns).max(PANE_MINIMUM);
+        let height = (wsy.saturating_sub(rows - 1) / rows).max(PANE_MINIMUM);
         let sx = ((width + 1) * columns - 1).max(wsx);
         let sy = ((height + 1) * rows - 1).max(wsy);
 
@@ -449,5 +449,32 @@ impl Layout {
         rn.children.extend(floats);
         arith::fix_offsets(&mut root);
         root
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tiled_in_a_tiny_window_does_not_underflow() {
+        let mut layout = Layout::new(1, 1, PaneId(0));
+        let panes: Vec<PaneId> = (0..4).map(PaneId).collect();
+        layout.root = Cell::Node(Node {
+            dir: Dir::TopBottom,
+            g: Geometry::new(1, 1, 0, 0),
+            children: panes
+                .iter()
+                .map(|&p| leaf(p, Geometry::new(1, 1, 0, 0)))
+                .collect(),
+        });
+        let opts = SetOpts {
+            tiled_layout_max_columns: 1,
+            ..SetOpts::default()
+        };
+        assert!(layout.select_named(NamedLayout::Tiled, &panes, &opts));
+        for p in panes {
+            assert!(layout.root.find_pane(p).is_some());
+        }
     }
 }

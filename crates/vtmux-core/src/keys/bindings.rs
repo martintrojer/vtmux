@@ -270,21 +270,6 @@ impl KeyBindings {
         }
     }
 
-    /// `key_bindings_reset_table`.
-    pub fn reset_table(&mut self, table: &str) {
-        let Some(t) = self.tables.get(table) else {
-            return;
-        };
-        if t.defaults.is_empty() {
-            self.remove_table(table);
-            return;
-        }
-        let keys: Vec<Key> = t.bindings.keys().copied().collect();
-        for key in keys {
-            self.reset(table, key);
-        }
-    }
-
     /// Run `bind-key` or `unbind-key`; `None` for any other command.
     pub fn execute(
         &mut self,

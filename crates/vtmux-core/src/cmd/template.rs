@@ -23,7 +23,7 @@ pub fn replace(template: &str, s: &str, idx: u8) -> String {
     if !template.contains('%') {
         return template.to_owned();
     }
-    let digit = char::from(b'0' + idx);
+    let digit = (1..=9).contains(&idx).then(|| char::from(b'0' + idx));
     let mut out = String::with_capacity(template.len());
     let mut replaced = false;
     let mut rest = template;
@@ -33,7 +33,7 @@ pub fn replace(template: &str, s: &str, idx: u8) -> String {
             out.push(c);
             continue;
         }
-        let quote = if (1..=9).contains(&idx) && rest.starts_with(digit) {
+        let quote = if digit.is_some_and(|d| rest.starts_with(d)) {
             rest = &rest[1..];
             if let Some(r) = rest.strip_prefix('%') {
                 rest = r;
@@ -101,6 +101,11 @@ mod tests {
 
     /// Expected values from tmux 3.8 regress/cmd-template-replace.sh and
     /// cmd.c `cmd_template_replace` read as the spec.
+    #[test]
+    fn large_index_does_not_overflow() {
+        assert_eq!(replace("a %% b", "x", 255), "a x b");
+    }
+
     #[test]
     fn replacements() {
         assert_eq!(replace("set @r '%%'", "can't", 1), "set @r 'can'\\''t'");

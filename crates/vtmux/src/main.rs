@@ -398,7 +398,7 @@ fn client_main(mut args: Vec<OsString>) -> ExitCode {
     };
     signals::watch(&stream);
     let saved_tio = match control_control_raw(cli.control) {
-        Ok(saved) => saved,
+        Ok(saved) => TtyGuard(saved),
         Err(code) => return code,
     };
     let hello = Hello {
@@ -434,12 +434,12 @@ fn client_main(mut args: Vec<OsString>) -> ExitCode {
     // on macOS, may be), so a failed write asks too.
     let tmux = !started && (sent || !signals::terminated()) && foreign::is_tmux(&stream, &path);
     if !sent && !tmux && !signals::terminated() {
-        restore_tty(saved_tio.as_ref());
+        restore_tty(saved_tio.0.as_ref());
         write_err(b"server exited unexpectedly");
         return ExitCode::from(1);
     }
     if tmux {
-        restore_tty(saved_tio.as_ref());
+        restore_tty(saved_tio.0.as_ref());
         write_err(foreign::message(&path).as_bytes());
         return ExitCode::from(1);
     }
@@ -451,7 +451,7 @@ fn client_main(mut args: Vec<OsString>) -> ExitCode {
         handed: None,
     };
     if let Some(command) = &cli.shell_command {
-        return shell_relay(&mut stream, command, &how);
+        return shell_relay(&mut stream, command, &how, saved_tio.0.as_ref());
     }
     match (cli.control, lone_upgrade(&cli.command)) {
         (ControlMode::None, Some(up)) => upgrade_relay(
@@ -462,7 +462,7 @@ fn client_main(mut args: Vec<OsString>) -> ExitCode {
             &how,
         ),
         (ControlMode::None, None) => relay(&mut stream, None, &how),
-        _ => control_relay(&mut stream, saved_tio.as_ref()),
+        _ => control_relay(&mut stream, saved_tio.0.as_ref()),
     }
 }
 
@@ -737,14 +737,22 @@ fn control_control_raw(mode: ControlMode) -> Result<Option<Termios>, ExitCode> {
     Ok(Some(saved))
 }
 
-/// `tcsetattr(STDOUT_FILENO, TCSAFLUSH, &saved_tio)` (client.c:405, 428).
+/// Restores the terminal settings saved by [`control_control_raw`] on every
+/// exit path (restoring twice is harmless).
+struct TtyGuard(Option<Termios>);
+
+impl Drop for TtyGuard {
+    fn drop(&mut self) {
+        restore_tty(self.0.as_ref());
+    }
+}
+
+/// `tcsetattr(STDIN_FILENO, TCSAFLUSH, &saved_tio)` (client.c:405, 428):
+/// the descriptor [`control_control_raw`] changed.
 fn restore_tty(saved: Option<&Termios>) {
     if let Some(saved) = saved {
-        let _ = rustix::termios::tcsetattr(
-            io::stdout(),
-            rustix::termios::OptionalActions::Flush,
-            saved,
-        );
+        let _ =
+            rustix::termios::tcsetattr(io::stdin(), rustix::termios::OptionalActions::Flush, saved);
     }
 }
 
@@ -883,9 +891,16 @@ fn control_relay(stream: &mut UnixStream, saved: Option<&Termios>) -> ExitCode {
 /// shell and closes; run `command` with it in place of this process.
 /// Anything else (`access denied`, a lost server) ends as [`relay`] ends
 /// it.
-fn shell_relay(stream: &mut UnixStream, command: &std::ffi::OsStr, how: &Reattach) -> ExitCode {
+fn shell_relay(
+    stream: &mut UnixStream,
+    command: &std::ffi::OsStr,
+    how: &Reattach,
+    saved_tio: Option<&Termios>,
+) -> ExitCode {
     match protocol::read_msg::<ServerMsg>(stream) {
         Ok(Some(ServerMsg::Exec { shell, .. })) => {
+            // exec runs no destructors: never hand the command a raw tty.
+            restore_tty(saved_tio);
             vtmux_server::sys::signal::default_job_control();
             ExitCode::from(
                 u8::try_from(vtmux_client::attach::exec(&shell, command, how.login)).unwrap_or(1),

@@ -644,16 +644,8 @@ impl Layout {
         g
     }
 
-    /// `layout_add_horizontal_border(root, lc, status)` for a tiled
-    /// pane's cell: it needs a row for the pane status line.
-    #[must_use]
-    pub fn pane_needs_border(&self, pane: PaneId) -> bool {
-        self.root
-            .find_pane(pane)
-            .is_some_and(|path| self.cell_needs_border(&path))
-    }
-
-    /// [`Self::pane_needs_border`] for the cell at `path`.
+    /// `layout_add_horizontal_border(root, lc, status)` for the tiled
+    /// cell at `path`: it needs a row for the pane status line.
     #[must_use]
     pub fn cell_needs_border(&self, path: &[usize]) -> bool {
         !self.root.get(path).is_floating() && pos_at(&self.root, path).border(self.env())
