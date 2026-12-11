@@ -476,6 +476,7 @@ fn normalised(mut s: snap::Snapshot) -> snap::Snapshot {
         if let Some(q) = &mut c.queries {
             q.start_in_ms = q.start_in_ms.map(|_| 0);
             q.colours_in_ms = q.colours_in_ms.map(|_| 0);
+            q.winsize_in_ms = q.winsize_in_ms.map(|_| 0);
         }
         if let Some(cs) = &mut c.control {
             cs.subs_due_ms = cs.subs_due_ms.map(|_| 0);
@@ -1486,6 +1487,67 @@ fn a_clients_start_timer_runs_on() {
     let (was, now) = (q.until.unwrap(), back.until.unwrap());
     assert!(now + Duration::from_secs(1) > was && now <= was + Duration::from_secs(1));
     drop((a, b));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// A pending `TTY_WINSIZEQUERY` keeps its remaining timeout across a live
+/// upgrade (`winsize_in_ms`), and an older snapshot with only `winsize: true`
+/// falls back to a fresh `QUERY_TIMEOUT`.
+#[test]
+fn a_clients_winsize_query_keeps_its_remaining_timeout() {
+    let dir = temp_dir("winsize-query");
+    let mut a = server(&dir);
+    ok(&mut a, &dir, &["new-session", "-d", "-s", "s", "cat", "-"]);
+    let (client, _peer) = attach(&mut a, &dir, "s", &[]);
+    let mut queries = a.clients[&client].decoder.queries();
+    let expected = Instant::now() + Duration::from_secs(2);
+    queries.winsize_until = Some(expected);
+    a.clients
+        .get_mut(&client)
+        .unwrap()
+        .decoder
+        .set_queries(queries);
+
+    let snap = a.to_snapshot(snap::Meta::default()).unwrap();
+    let sq = snap.clients[0].queries.as_ref().expect("queries carried");
+    assert!(sq.winsize);
+    let rem = sq.winsize_in_ms.expect("winsize_in_ms carried");
+    assert!(rem > 1000 && rem <= 2000, "unexpected remaining ms: {rem}");
+
+    let rebuilt = rebuild(&a, &dir, "b");
+    let back = rebuilt.clients[&client]
+        .decoder
+        .queries()
+        .winsize_until
+        .expect("winsize_until restored");
+    assert!(
+        back + Duration::from_secs(1) > expected && back <= expected + Duration::from_secs(1),
+        "restored deadline drifted: expected ~{expected:?}, got {back:?}"
+    );
+
+    // Older snapshot with `winsize: true` and `winsize_in_ms: None` falls back
+    // to a fresh `QUERY_TIMEOUT` (5 s).
+    let mut legacy = snap;
+    legacy.clients[0].queries.as_mut().unwrap().winsize_in_ms = None;
+    let decoded = snap::decode(&snap::encode(&legacy)).unwrap();
+    decoded.check().unwrap();
+    let (sock_c, _) = listener(&dir, "c");
+    let before = Instant::now();
+    let legacy_srv = Server::from_snapshot(sock_c, ServerConfig::default(), &decoded, &mut |r| {
+        adopt(&a, r)
+    })
+    .unwrap();
+    let fallback = legacy_srv.clients[&client]
+        .decoder
+        .queries()
+        .winsize_until
+        .expect("legacy winsize restored");
+    assert!(
+        fallback >= before + Duration::from_secs(4) && fallback <= before + Duration::from_secs(6),
+        "unexpected legacy fallback deadline: {fallback:?} vs {before:?}"
+    );
+
+    drop((a, rebuilt, legacy_srv));
     let _ = std::fs::remove_dir_all(dir);
 }
 

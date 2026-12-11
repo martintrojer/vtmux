@@ -651,8 +651,9 @@ impl Server {
         }
         c.cell_pixels = cell_pixels(cols, rows, pixels);
         let (x, y) = c.cell_pixels;
-        if (x == 0 || y == 0) && c.term.is_some() && !c.decoder.winsize_query() {
-            c.decoder.winsize_sent();
+        let now = Instant::now();
+        if (x == 0 || y == 0) && c.term.is_some() && !c.decoder.winsize_query(now) {
+            c.decoder.winsize_sent(now);
             self.send(id, &ServerMsg::Frame(b"\x1b[18t\x1b[14t".to_vec()));
         }
     }

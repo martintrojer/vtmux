@@ -1050,6 +1050,10 @@ record! {
         /// `TTY_WINSIZEQUERY`: the size queries are out. Added within v1
         /// (`a_clients_terminal_queries_round_trip`).
         9 => one winsize: bool,
+        /// Remaining time on `TTY_WINSIZEQUERY`, while out. Ignorable: an
+        /// older reader uses [`Self::winsize`], and a stream without it
+        /// gives a pending `winsize` a fresh `QUERY_TIMEOUT`.
+        10 => opt winsize_in_ms: Option<u64>,
     }
 }
 

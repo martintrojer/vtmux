@@ -1536,7 +1536,10 @@ impl Server {
                 })
             },
             queries: {
-                let q = c.decoder.queries();
+                let mut q = c.decoder.queries();
+                if q.winsize_until.is_some_and(|t| now >= t) {
+                    q.winsize_until = None;
+                }
                 (q != crate::input::Queries::default()).then(|| snap::TermQueries {
                     start_in_ms: q.until.map(|t| until(now, t)),
                     da: q.da,
@@ -1546,7 +1549,8 @@ impl Server {
                     colours_in_ms: q.colours_until.map(|t| until(now, t)),
                     fg: q.fg,
                     bg: q.bg,
-                    winsize: q.winsize,
+                    winsize: q.winsize_until.is_some(),
+                    winsize_in_ms: q.winsize_until.map(|t| until(now, t)),
                 })
             },
         })
@@ -2271,7 +2275,10 @@ impl Server {
                 colours_until: q.colours_in_ms.map(|ms| after(now, ms)),
                 fg: q.fg,
                 bg: q.bg,
-                winsize: q.winsize,
+                winsize_until: q
+                    .winsize_in_ms
+                    .map(|ms| after(now, ms))
+                    .or_else(|| q.winsize.then(|| now + crate::input::QUERY_TIMEOUT)),
             });
         }
         c.hello = Some(hello);

@@ -183,7 +183,7 @@ const ESCAPE_TIME: Duration = Duration::from_millis(10);
 /// (tty-keys.c:996-1012).
 const REPLY_DELAY: Duration = Duration::from_millis(500);
 /// `TTY_QUERY_TIMEOUT` (tty.c:85): queries unanswered by then are given up.
-const QUERY_TIMEOUT: Duration = Duration::from_secs(5);
+pub(crate) const QUERY_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Where the terminal's startup queries (DA, DA2, XTVERSION, `DECRQM
 /// 2026`) and colour queries (OSC 10/11) stand: which are answered (the
@@ -200,8 +200,8 @@ pub struct Queries {
     pub colours_until: Option<Instant>,
     pub fg: bool,
     pub bg: bool,
-    /// `TTY_WINSIZEQUERY`: the size queries are out.
-    pub winsize: bool,
+    /// `TTY_WINSIZEQUERY`: the size queries are out until this instant.
+    pub winsize_until: Option<Instant>,
 }
 
 #[derive(Default)]
@@ -227,9 +227,10 @@ pub struct Decoder {
     colours_until: Option<Instant>,
     colours_answered: (bool, bool),
     /// `TTY_WINSIZEQUERY`: the size queries (`CSI 18 t`, `CSI 14 t`) went
-    /// to the terminal and its pixel size is not in yet. No timer gives up
-    /// on it (tty.c `tty_resize`, tty-keys.c `tty_keys_winsz`).
-    winsize_query: bool,
+    /// to the terminal and its pixel size is not in yet, until this instant
+    /// (`TTY_QUERY_TIMEOUT`, tty.c `tty_resize`, `tty_start_timer_callback`,
+    /// tty-keys.c `tty_keys_winsz`).
+    winsize_until: Option<Instant>,
     /// A pane's request went to the terminal and is not answered yet
     /// (`!TAILQ_EMPTY(&c->input_requests)`); the server keeps it current.
     pub requests_out: bool,
@@ -254,13 +255,17 @@ impl Decoder {
         self.colours_answered = (false, false);
     }
     /// The size queries went to the terminal (tty.c `tty_resize`).
-    pub fn winsize_sent(&mut self) {
-        self.winsize_query = true;
+    pub fn winsize_sent(&mut self, now: Instant) {
+        self.winsize_until = Some(now + QUERY_TIMEOUT);
     }
     /// Whether the size queries are out (`TTY_WINSIZEQUERY`).
     #[must_use]
-    pub fn winsize_query(&self) -> bool {
-        self.winsize_query
+    pub fn winsize_query(&self, now: Instant) -> bool {
+        self.winsize_until.is_some_and(|until| now < until)
+    }
+    /// Clear a pending size query (tty.c `tty_stop_tty`).
+    pub fn clear_winsize_query(&mut self) {
+        self.winsize_until = None;
     }
     /// Where the queries stand.
     #[must_use]
@@ -274,7 +279,7 @@ impl Decoder {
             colours_until: self.colours_until,
             fg: self.colours_answered.0,
             bg: self.colours_answered.1,
-            winsize: self.winsize_query,
+            winsize_until: self.winsize_until,
         }
     }
     /// The queries stand as `q` says (a client carried across an upgrade).
@@ -291,7 +296,7 @@ impl Decoder {
         .fold(0, |bits, (_, bit)| bits | bit);
         self.colours_until = q.colours_until;
         self.colours_answered = (q.fg, q.bg);
-        self.winsize_query = q.winsize;
+        self.winsize_until = q.winsize_until;
     }
     /// When the start timer fires, while queries are unanswered.
     #[must_use]
@@ -406,9 +411,8 @@ impl Decoder {
         let waiting = self.queries_until.is_some_and(|until| start < until)
             || self.colours_until.is_some_and(|until| start < until)
             || self.requests_out
-            // tty-keys.c:1002-1008: TTY_WINSIZEQUERY, for as long as the
-            // terminal leaves it unanswered.
-            || self.winsize_query
+            // tty-keys.c:1002-1008: TTY_WINSIZEQUERY, until TTY_QUERY_TIMEOUT.
+            || self.winsize_until.is_some_and(|until| start < until)
             || (self.pasting && b"\x1b[201~".starts_with(&self.bytes) && self.bytes.len() < 6);
         // tty-keys.c:990-1012: escape-time, 1 ms for 0, at least 500 ms
         // while a reply may still come.
@@ -483,7 +487,7 @@ impl Decoder {
             // asked for is no reply. vtmux swallows it all the same, as
             // it does every unknown terminal report.
             let event = match event {
-                Event::PixelSize(..) if !self.winsize_query => Event::Ignore,
+                Event::PixelSize(..) if !self.winsize_query(now) => Event::Ignore,
                 other => other,
             };
             // A reply to a query already answered (or given up on) is no
@@ -520,7 +524,7 @@ impl Decoder {
                 }
                 Event::Paste(start) => self.pasting = start,
                 // tty-keys.c:733: the pixel size ends the query.
-                Event::PixelSize(..) => self.winsize_query = false,
+                Event::PixelSize(..) => self.winsize_until = None,
                 Event::Colour(fg, _) => {
                     if fg {
                         self.colours_answered.0 = true;
@@ -1727,50 +1731,124 @@ mod tests {
         assert_eq!(d.deadline(), Some(now + ms(500)));
     }
 
-    /// D-014: while the size queries are out (`TTY_WINSIZEQUERY`, tty.c
-    /// `tty_resize`), a lone Escape waits 500 ms (tty-keys.c:1002-1008),
-    /// with no timer giving up on them; the pixel size reply ends it
-    /// (tty-keys.c `tty_keys_winsz`), the cell size reply does not.
+    /// D-014 / tmux 3.8a fd6afb1d (#5777): while the size queries are out
+    /// (`TTY_WINSIZEQUERY`, tty.c `tty_resize`), a lone Escape waits 500 ms
+    /// (tty-keys.c:1002-1008) until `TTY_QUERY_TIMEOUT`; the pixel size reply
+    /// ends it (tty-keys.c `tty_keys_winsz`), the cell size reply does not.
     #[test]
     fn escape_waits_on_the_size_query_until_the_pixel_reply() {
         let now = Instant::now();
         let ms = Duration::from_millis;
         // No startup query out: escape-time, but for the size query.
         let mut d = Decoder::default();
-        d.winsize_sent();
-        let later = now + ms(60_000);
+        d.winsize_sent(now);
         d.feed(b"\x1b");
-        assert_eq!(d.drain(later), Vec::new());
-        assert_eq!(d.deadline(), Some(later + ms(500)));
-        assert_eq!(d.drain(later + ms(499)), Vec::new());
+        assert_eq!(d.drain(now), Vec::new());
+        assert_eq!(d.deadline(), Some(now + ms(500)));
+        assert_eq!(d.drain(now + ms(499)), Vec::new());
         assert_eq!(
-            d.drain(later + ms(500)),
+            d.drain(now + ms(500)),
             vec![Event::Key(key(Base::Char('\x1b')))]
         );
-        // The reply split: it waits as a partial key, then is taken.
+        // The reply split before the deadline: it waits as a partial key,
+        // then is taken.
+        let at = now + ms(1000);
         d.feed(b"\x1b[8;24;80t\x1b[4;4");
-        assert_eq!(d.drain(later), vec![Event::Ignore]);
-        assert!(d.winsize_query(), "the cell size reply leaves it out");
-        assert_eq!(d.deadline(), Some(later + ms(500)));
+        assert_eq!(d.drain(at), vec![Event::Ignore]);
+        assert!(d.winsize_query(at), "the cell size reply leaves it out");
+        assert_eq!(d.deadline(), Some(at + ms(500)));
         d.feed(b"80;800t\x1b");
-        assert_eq!(d.drain(later), vec![Event::PixelSize(800, 480)]);
-        assert!(!d.winsize_query());
-        assert_eq!(d.deadline(), Some(later + ms(10)));
-        assert!(!d.queries().winsize);
+        assert_eq!(d.drain(at), vec![Event::PixelSize(800, 480)]);
+        assert!(!d.winsize_query(at));
+        assert_eq!(d.deadline(), Some(at + ms(10)));
+        assert_eq!(d.queries().winsize_until, None);
         // Unasked for, a size reply is nothing (vtmux swallows it).
         d.feed(b"[4;480;800t");
-        assert_eq!(d.drain(later), vec![Event::Ignore]);
+        assert_eq!(d.drain(at), vec![Event::Ignore]);
         // Not `4 ; number ; number`: nothing.
-        d.winsize_sent();
+        d.winsize_sent(at);
         for bad in [&b"\x1b[4;480t"[..], b"\x1b[4;;800t", b"\x1b[5;480;800t"] {
             d.feed(bad);
-            assert_eq!(d.drain(later), vec![Event::Ignore], "{bad:?}");
-            assert!(d.winsize_query());
+            assert_eq!(d.drain(at), vec![Event::Ignore], "{bad:?}");
+            assert!(d.winsize_query(at));
         }
         // A live upgrade carries it.
         let mut e = Decoder::default();
         e.set_queries(d.queries());
-        assert!(e.winsize_query());
+        assert!(e.winsize_query(at));
+    }
+
+    /// Upstream tmux 3.8a fd6afb1d (#5777): `TTY_WINSIZEQUERY` expires after
+    /// `QUERY_TIMEOUT` (5 s) so a terminal that never replies to `CSI 14 t`
+    /// does not delay Escape by 500 ms for the rest of the session.
+    #[test]
+    fn winsize_query_expires_after_timeout() {
+        let now = Instant::now();
+        let ms = Duration::from_millis;
+
+        // 1. Pixel size reply accepted before the deadline clears the query.
+        let mut d = Decoder::default();
+        d.winsize_sent(now);
+        assert!(d.winsize_query(now + ms(4999)));
+        d.feed(b"\x1b[4;480;800t");
+        assert_eq!(d.drain(now + ms(4999)), vec![Event::PixelSize(800, 480)]);
+        assert!(!d.winsize_query(now + ms(4999)));
+
+        // 2. After the deadline expires with no reply, winsize_query is false,
+        //    Escape is not delayed 500 ms, and a late reply is ignored.
+        let mut d = Decoder::default();
+        d.winsize_sent(now);
+        let expired = now + ms(5000);
+        assert!(!d.winsize_query(expired));
+        d.feed(b"\x1b");
+        assert_eq!(d.drain(expired), Vec::new());
+        assert_eq!(d.deadline(), Some(expired + ms(10)));
+        assert_eq!(
+            d.drain(expired + ms(10)),
+            vec![Event::Key(key(Base::Char('\x1b')))]
+        );
+        d.feed(b"\x1b[4;480;800t");
+        assert_eq!(d.drain(expired + ms(10)), vec![Event::Ignore]);
+
+        // 3. Clearing on client stop/reset drops it, while start-timer expiry
+        //    does not cancel an unexpired resize query (which expires on its
+        //    own deadline).
+        let mut d = Decoder::default();
+        d.winsize_sent(now);
+        d.clear_winsize_query();
+        assert!(!d.winsize_query(now));
+        d.feed(b"\x1b");
+        assert_eq!(d.drain(now), Vec::new());
+        assert_eq!(d.deadline(), Some(now + ms(10)));
+
+        let mut d = Decoder::default();
+        d.query_sent(now);
+        let resize_at = now + ms(4000);
+        d.winsize_sent(resize_at);
+        assert!(d.queries_expired());
+        assert!(d.winsize_query(now + ms(5000)));
+        assert!(!d.winsize_query(resize_at + ms(5000)));
+    }
+
+    /// A lone Escape that arrived before `winsize_until` keeps its 500 ms
+    /// reply deadline even when `drain` runs at or after `winsize_until`, so
+    /// `Server::key_timers` does not see its deadline retroactively drop.
+    #[test]
+    fn held_escape_keeps_reply_deadline_across_winsize_timeout() {
+        let t0 = Instant::now();
+        let ms = Duration::from_millis;
+        let mut d = Decoder::default();
+        d.winsize_sent(t0);
+        d.feed(b"\x1b");
+        assert_eq!(d.drain(t0 + ms(4900)), Vec::new());
+        assert_eq!(d.deadline(), Some(t0 + ms(5400)));
+        assert_eq!(d.drain(t0 + ms(5000)), Vec::new());
+        assert_eq!(d.deadline(), Some(t0 + ms(5400)));
+        assert_eq!(d.drain(t0 + ms(5399)), Vec::new());
+        assert_eq!(
+            d.drain(t0 + ms(5400)),
+            vec![Event::Key(key(Base::Char('\x1b')))]
+        );
     }
 
     #[test]

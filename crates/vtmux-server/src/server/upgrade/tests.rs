@@ -1419,7 +1419,11 @@ fn a_re_attach_without_a_cell_size_asks_the_terminal() {
             .count();
         let c = &server.clients[&f];
         assert_eq!(
-            (c.cell_pixels, asked, c.decoder.winsize_query()),
+            (
+                c.cell_pixels,
+                asked,
+                c.decoder.winsize_query(Instant::now()),
+            ),
             (want, usize::from(queried), queried),
             "carried {carried:?}, pixels {pixels:?}: {got:?}"
         );

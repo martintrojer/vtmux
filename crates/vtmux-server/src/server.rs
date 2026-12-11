@@ -3094,10 +3094,17 @@ impl Server {
     /// `tty_stop_tty`: the teardown escapes, unless the terminal is
     /// stopped already (suspended).
     fn send_teardown(&mut self, id: ClientId) {
-        if let Some(c) = self.clients.get(&id).filter(|c| !c.suspended)
-            && let Some(term) = c.term.as_deref()
-        {
-            let bytes = crate::render::teardown(term, self.clear_on_attach(), &c.cursor);
+        let clear = self.clear_on_attach();
+        let bytes = self
+            .clients
+            .get_mut(&id)
+            .filter(|c| !c.suspended)
+            .and_then(|c| {
+                c.decoder.clear_winsize_query();
+                let term = c.term.as_deref()?;
+                Some(crate::render::teardown(term, clear, &c.cursor))
+            });
+        if let Some(bytes) = bytes {
             self.send(id, &ServerMsg::Frame(bytes));
         }
     }

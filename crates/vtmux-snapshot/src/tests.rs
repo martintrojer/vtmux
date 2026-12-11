@@ -257,6 +257,7 @@ fn a_clients_terminal_queries_round_trip() {
         fg: true,
         bg: false,
         winsize: true,
+        winsize_in_ms: Some(2500),
     });
     assert_eq!(decode(&encode(&s)).unwrap(), s);
     s.meta.requires = vec![TERM_QUERIES_FEATURE.into()];
