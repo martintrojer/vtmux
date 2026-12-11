@@ -1,8 +1,8 @@
 diff --git a/src/terminal/PageList.zig b/src/terminal/PageList.zig
-index 4867dfa72..bc0500b2a 100644
+index f8141e1..3c1481c 100644
 --- a/src/terminal/PageList.zig
 +++ b/src/terminal/PageList.zig
-@@ -1834,6 +1834,21 @@ const ReflowCursor = struct {
+@@ -1840,6 +1840,21 @@ const ReflowCursor = struct {
          const prev_wrap = self.prev_wrap;
          defer self.prev_wrap = src_row.wrap;
  
@@ -24,7 +24,7 @@ index 4867dfa72..bc0500b2a 100644
          // Calculate the columns in this row. First up we trim non-semantic
          // rightmost blanks.
          var cols_len = src_page.size.cols;
-@@ -1843,11 +1858,37 @@ const ReflowCursor = struct {
+@@ -1849,11 +1864,37 @@ const ReflowCursor = struct {
                  cols_len -= 1;
              }
  
@@ -63,7 +63,7 @@ index 4867dfa72..bc0500b2a 100644
  
          // Handle tracked pin adjustments. We also note whether any
          // tracked pin is on this row at all so that the per-cell loop
-@@ -1859,7 +1900,7 @@ const ReflowCursor = struct {
+@@ -1865,7 +1906,7 @@ const ReflowCursor = struct {
          var row_has_pins = false;
          {
              // Deferred line breaks and pending wrap reset the destination column.
@@ -72,7 +72,7 @@ index 4867dfa72..bc0500b2a 100644
  
              const pin_keys = list.tracked_pins.keys();
              for (pin_keys) |p| {
-@@ -1875,7 +1916,7 @@ const ReflowCursor = struct {
+@@ -1881,7 +1922,7 @@ const ReflowCursor = struct {
                  // col width instead.
                  if (p.x >= cols_len) p.x = @min(
                      p.x,
@@ -81,7 +81,7 @@ index 4867dfa72..bc0500b2a 100644
                  );
  
                  // We increase our col len to at least include this pin.
-@@ -1889,32 +1930,14 @@ const ReflowCursor = struct {
+@@ -1895,32 +1936,14 @@ const ReflowCursor = struct {
          // before the next write and must reflow with it.
          if (cursor_pin) |p| {
              if (p.node == row.node and p.y == src_y) {
@@ -118,7 +118,7 @@ index 4867dfa72..bc0500b2a 100644
          // Defer processing of blank rows so that blank rows
          // at the end of the page list are never written.
          if (cols_len == 0) {
-@@ -1996,7 +2019,12 @@ const ReflowCursor = struct {
+@@ -2002,7 +2025,12 @@ const ReflowCursor = struct {
                  );
                  const window = cells[x..][0..max_run];
                  const run = bulkRunLength(window);
@@ -131,7 +131,7 @@ index 4867dfa72..bc0500b2a 100644
                      x += run;
                      continue;
                  }
-@@ -2016,11 +2044,27 @@ const ReflowCursor = struct {
+@@ -2022,11 +2050,27 @@ const ReflowCursor = struct {
                  }
              }
  
@@ -162,10 +162,10 @@ index 4867dfa72..bc0500b2a 100644
                  .success => x += 1,
  
 diff --git a/src/terminal/Screen.zig b/src/terminal/Screen.zig
-index 57af8ab7b..a18c39c01 100644
+index b4ab093..0dda1e0 100644
 --- a/src/terminal/Screen.zig
 +++ b/src/terminal/Screen.zig
-@@ -9174,8 +9174,11 @@ test "Screen: resize less cols reflows cursor after empty cells" {
+@@ -9275,8 +9275,11 @@ test "Screen: resize less cols reflows cursor after empty cells" {
  
      try s.resize(.{ .cols = 5, .rows = 3 });
  
@@ -180,10 +180,10 @@ index 57af8ab7b..a18c39c01 100644
  
  test "Screen: resize more cols with wide spacer head" {
 diff --git a/src/terminal/Terminal.zig b/src/terminal/Terminal.zig
-index ffbe13abc..2f7d9fa86 100644
+index fbc9658..a10adbe 100644
 --- a/src/terminal/Terminal.zig
 +++ b/src/terminal/Terminal.zig
-@@ -1396,6 +1396,8 @@ fn printSliceFill(
+@@ -1400,6 +1400,8 @@ fn printSliceFill(
              assert(k % cells_per_cp == 0);
  
              cursor.page_row.markWritten();
@@ -192,7 +192,7 @@ index ffbe13abc..2f7d9fa86 100644
              if (style_id != style.default_id) cursor.page_row.styled = true;
  
              // Every cell written has the hyperlink flag from the
-@@ -1632,6 +1634,12 @@ inline fn printSliceTransition(
+@@ -1636,6 +1638,12 @@ inline fn printSliceTransition(
      grapheme_cluster: bool,
      allow_unicode: bool,
  ) ?unicode.Properties {
@@ -205,7 +205,7 @@ index ffbe13abc..2f7d9fa86 100644
      if (!allow_unicode) return null;
      if (cp < 0x10) return null;
      if (comptime build_options.kitty_graphics) {
-@@ -2335,6 +2343,12 @@ fn writeCell(
+@@ -2339,6 +2347,12 @@ fn writeCell(
      // vtmux: writing over part of a tab clears all of it.
      if (cell.tab != 0) self.clearTabAtCursor();
  
@@ -218,7 +218,7 @@ index ffbe13abc..2f7d9fa86 100644
      // If the wide property of this cell is the same, then we don't
      // need to do the special handling here because the structure will
      // be the same. If it is NOT the same, then we may need to clear some
-@@ -3043,6 +3057,8 @@ fn markTab(self: *Terminal, from: usize, to: usize) void {
+@@ -3055,6 +3069,8 @@ fn markTab(self: *Terminal, from: usize, to: usize) void {
  
      row[from].tab = @intCast(width);
      for (from + 1..to) |x| row[x].tab = Cell.tab_continuation;
@@ -227,7 +227,7 @@ index ffbe13abc..2f7d9fa86 100644
      self.screens.active.cursorMarkDirty();
  }
  
-@@ -4395,6 +4411,10 @@ pub fn insertBlanks(self: *Terminal, count: usize) void {
+@@ -4407,6 +4423,10 @@ pub fn insertBlanks(self: *Terminal, count: usize) void {
              const dst: *Cell = @ptrCast(x + adjusted_count);
              page.swapCells(src, dst);
          }
@@ -238,7 +238,7 @@ index ffbe13abc..2f7d9fa86 100644
      }
  
      // Insert blanks. The blanks preserve the background color.
-@@ -4450,6 +4470,12 @@ pub fn deleteChars(self: *Terminal, count_req: usize) void {
+@@ -4462,6 +4482,12 @@ pub fn deleteChars(self: *Terminal, count_req: usize) void {
              const dst: *Cell = @ptrCast(x);
              page.swapCells(src, dst);
          }
@@ -251,7 +251,7 @@ index ffbe13abc..2f7d9fa86 100644
      }
  
      // Insert blanks. The blanks preserve the background color.
-@@ -4580,6 +4606,13 @@ pub fn eraseChars(self: *Terminal, count_req: usize) void {
+@@ -4592,6 +4618,13 @@ pub fn eraseChars(self: *Terminal, count_req: usize) void {
      // Reset our row's soft-wrap.
      self.screens.active.cursorResetWrap();
  
@@ -265,7 +265,7 @@ index ffbe13abc..2f7d9fa86 100644
      // Mark our cursor row as dirty
      self.screens.active.cursorMarkDirty();
  
-@@ -4626,6 +4659,7 @@ pub fn eraseLine(
+@@ -4638,6 +4671,7 @@ pub fn eraseLine(
              if (x == 0) {
                  self.screens.active.cursorResetWrap();
                  self.tmuxUnwrapAbove(self.screens.active.cursor.y);
@@ -273,7 +273,7 @@ index ffbe13abc..2f7d9fa86 100644
              }
  
              // If our X is a wide spacer tail then we need to erase the
-@@ -4645,6 +4679,7 @@ pub fn eraseLine(
+@@ -4657,6 +4691,7 @@ pub fn eraseLine(
              if (x >= self.cols - 1) {
                  self.screens.active.cursorResetWrap();
                  self.tmuxUnwrapAbove(self.screens.active.cursor.y);
@@ -281,7 +281,7 @@ index ffbe13abc..2f7d9fa86 100644
              }
  
              // If our x is a wide char we need to delete the tail too.
-@@ -4661,8 +4696,10 @@ pub fn eraseLine(
+@@ -4673,8 +4708,10 @@ pub fn eraseLine(
              // continue onto the next row.
              self.screens.active.cursorResetWrap();
  
@@ -293,7 +293,7 @@ index ffbe13abc..2f7d9fa86 100644
  
              break :complete .{ 0, self.cols };
          },
-@@ -16005,6 +16042,140 @@ test "Terminal: reflow keeps an empty line under a wrapped line (vtmux)" {
+@@ -16038,6 +16075,140 @@ test "Terminal: reflow keeps an empty line under a wrapped line (vtmux)" {
      try testing.expect(!r1.wrap_continuation);
  }
  
@@ -435,10 +435,10 @@ index ffbe13abc..2f7d9fa86 100644
      const alloc = testing.allocator;
      const io_impl = testing.io;
 diff --git a/src/terminal/page.zig b/src/terminal/page.zig
-index 11b88ac8c..47483bef3 100644
+index 564b11c..686130b 100644
 --- a/src/terminal/page.zig
 +++ b/src/terminal/page.zig
-@@ -2360,7 +2360,18 @@ pub const Row = packed struct(u64) {
+@@ -2435,7 +2435,18 @@ pub const Row = packed struct(u64) {
      /// `PageList.trimTrailingBlankRows` don't read them.
      blank: bool = false,
  
@@ -458,7 +458,7 @@ index 11b88ac8c..47483bef3 100644
  
      /// The semantic prompt state of the row. See `semantic_prompt`.
      pub const SemanticPrompt = enum(u2) {
-@@ -2466,6 +2477,27 @@ pub const Row = packed struct(u64) {
+@@ -2541,6 +2552,27 @@ pub const Row = packed struct(u64) {
          assert(!self.managedMemory());
          self.* = .{ .cells = self.cells, .dirty = true };
      }

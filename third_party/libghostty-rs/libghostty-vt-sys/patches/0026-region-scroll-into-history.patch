@@ -1,5 +1,5 @@
 diff --git a/src/terminal/Terminal.zig b/src/terminal/Terminal.zig
-index ffe991801..efc284117 100644
+index 054c270..37c7bf6 100644
 --- a/src/terminal/Terminal.zig
 +++ b/src/terminal/Terminal.zig
 @@ -11,6 +11,7 @@ const tripwire = @import("../tripwire.zig");
@@ -10,7 +10,7 @@ index ffe991801..efc284117 100644
  const unicode = @import("../unicode/main.zig");
  const uucode = @import("uucode");
  
-@@ -3278,6 +3279,14 @@ pub fn index(self: *Terminal) !void {
+@@ -3290,6 +3291,14 @@ pub fn index(self: *Terminal) !void {
              return;
          }
  
@@ -25,7 +25,7 @@ index ffe991801..efc284117 100644
          // Slow path for left and right scrolling region margins.
          // scrollUp handles the kitty image adjustment itself.
          if (self.scrolling_region.left != 0 or
-@@ -3656,12 +3665,155 @@ pub fn scrollUp(self: *Terminal, count: usize) !void {
+@@ -3668,12 +3677,156 @@ pub fn scrollUp(self: *Terminal, count: usize) !void {
          return;
      }
  
@@ -114,14 +114,14 @@ index ffe991801..efc284117 100644
 +        // Walking up keeps every pin valid: a copy replaces only the page
 +        // of its destination, and later moves are all in earlier pages.
 +        var dst = last;
-+        tmuxMoveRow(screen, dst, screen.cursor.page_pin.*);
++        try tmuxMoveRow(screen, dst, screen.cursor.page_pin.*);
 +        var i: usize = top;
 +        while (i > 0) : (i -= 1) {
 +            const src = dst.up(1).?;
-+            tmuxMoveRow(screen, src, dst);
++            try tmuxMoveRow(screen, src, dst);
 +            dst = src;
 +        }
-+        tmuxMoveRow(screen, screen.cursor.page_pin.*, dst);
++        try tmuxMoveRow(screen, screen.cursor.page_pin.*, dst);
 +
 +        // The cursor row is the region's blank bottom row again.
 +        const p = screen.cursor.page_pin.*;
@@ -152,9 +152,9 @@ index ffe991801..efc284117 100644
 +
 +/// vtmux: move row `src` into row `dst` with its metadata: a swap in one
 +/// page, a copy across pages (`src` keeps a copy, which a later move or
-+/// the final clear replaces). A copy can replace `dst`'s page (to grow
-+/// it), which leaves pins into that page stale.
-+fn tmuxMoveRow(screen: *Screen, src: PageList.Pin, dst: PageList.Pin) void {
++/// the final clear replaces). A copy can replace or split `dst`'s page
++/// (to grow it), which leaves untracked pins into that page stale.
++fn tmuxMoveRow(screen: *Screen, src: PageList.Pin, dst: PageList.Pin) !void {
 +    const src_row = src.rowAndCell().row;
 +    if (src.node == dst.node) {
 +        const dst_row = dst.rowAndCell().row;
@@ -165,23 +165,24 @@ index ffe991801..efc284117 100644
 +        dst_row.dirty = true;
 +        src.node.page().assertIntegrity();
 +    } else {
-+        const node = screen.clonePartialRowGrowCapacity(
-+            dst.node,
-+            dst.y,
++        const pin = try screen.pages.trackPin(dst);
++        defer screen.pages.untrackPin(pin);
++        _ = screen.clonePartialRowGrowCapacity(
++            pin.node,
++            pin.y,
 +            src.node.page(),
 +            src_row,
 +            0,
 +            screen.pages.cols,
 +        );
-+        const page = node.page();
-+        page.rows.ptr(page.memory.ptr)[dst.y].dirty = true;
++        pin.rowAndCell().row.dirty = true;
 +    }
 +}
 +
  /// vtmux: without history (the alternate screen) tmux scrolls a region up
  /// with grid_move_lines (grid_view_scroll_region_up), which unwraps the
  /// line above the region; with history grid_scroll_history_region does
-@@ -16087,8 +16239,9 @@ test "Terminal: tmux wrap continuations follow moved rows (vtmux)" {
+@@ -16120,8 +16273,9 @@ test "Terminal: tmux wrap continuations follow moved rows (vtmux)" {
      }
  
      // SU in a region and LF at the bottom of a region that does not start
@@ -193,7 +194,7 @@ index ffe991801..efc284117 100644
      for ([_]bool{ false, true }) |lf| {
          var t = try init(io_impl, alloc, .{ .rows = 6, .cols = 10 });
          defer t.deinit(alloc);
-@@ -16120,6 +16273,128 @@ test "Terminal: tmux wrap continuations follow moved rows (vtmux)" {
+@@ -16153,6 +16307,128 @@ test "Terminal: tmux wrap continuations follow moved rows (vtmux)" {
      }
  }
  
@@ -322,7 +323,7 @@ index ffe991801..efc284117 100644
  test "Terminal: reflow keeps the line break after a blank continuation (vtmux)" {
      const alloc = testing.allocator;
      const io_impl = testing.io;
-@@ -21178,12 +21453,17 @@ test "Terminal: eraseDisplay complete ignores stale prompt on recycled row" {
+@@ -21326,12 +21602,17 @@ test "Terminal: eraseDisplay complete ignores stale prompt on recycled row" {
      try t.linefeed();
      t.setTopAndBottomMargin(0, 0);
  
@@ -341,3 +342,32 @@ index ffe991801..efc284117 100644
  }
  
  test "Terminal: eraseDisplay complete at prompt not on last row scrolls" {
+@@ -21732,6 +22013,11 @@ test "Terminal: row shift into a page with a full hyperlink set" {
+         // No scrollback and a screen taller than one page.
+         tall: bool = false,
+ 
++        // vtmux: patch 0026 scrolls a region below the top into history when
++        // scrollback is on; turn it off before the shift so this case still
++        // exercises PageList.eraseRowBounded.
++        no_scrollback_shift: bool = false,
++
+         // The active row that the shift discards, if it has links.
+         discard_y: ?size.CellCountInt = null,
+     };
+@@ -21740,7 +22026,7 @@ test "Terminal: row shift into a page with a full hyperlink set" {
+         .{ .seq = "\x1b[1;1H\x1b[M", .full = .above, .move = -1 },
+         // PageList.eraseRowBounded: scroll a region that starts on
+         // the second line.
+-        .{ .seq = "\x1b[2;24r\x1b[24;1H\n", .full = .above, .move = -1 },
++        .{ .seq = "\x1b[2;24r\x1b[24;1H\n", .full = .above, .move = -1, .no_scrollback_shift = true },
+         // PageList.eraseRow: scroll a screen that has no scrollback.
+         .{ .seq = "\x1b[S", .full = .above, .move = -1, .tall = true },
+         // Terminal.insertLines: insert a line at the top.
+@@ -21868,6 +22154,7 @@ test "Terminal: row shift into a page with a full hyperlink set" {
+         };
+ 
+         // A cursor style has to follow the cursor if its row changes page.
++        if (case.no_scrollback_shift) t.screens.active.no_scrollback = true;
+         s.nextSlice("\x1b[1m");
+         s.nextSlice(case.seq);
+         try testing.expect(t.screens.active.cursor.style.flags.bold);

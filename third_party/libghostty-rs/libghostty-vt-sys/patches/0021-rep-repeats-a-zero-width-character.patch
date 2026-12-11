@@ -1,8 +1,8 @@
 diff --git a/src/terminal/Terminal.zig b/src/terminal/Terminal.zig
-index 8c732aad4..69363b68c 100644
+index 511c9d3..878d704 100644
 --- a/src/terminal/Terminal.zig
 +++ b/src/terminal/Terminal.zig
-@@ -1932,6 +1932,13 @@ pub fn print(self: *Terminal, c: u21) !void {
+@@ -1936,6 +1936,13 @@ pub fn print(self: *Terminal, c: u21) !void {
          return;
      }
  
@@ -16,7 +16,7 @@ index 8c732aad4..69363b68c 100644
      // After doing any printing, wrapping, scrolling, etc. we want to ensure
      // that our screen remains in a consistent state.
      defer self.screens.active.assertIntegrity();
-@@ -2221,9 +2228,6 @@ pub fn print(self: *Terminal, c: u21) !void {
+@@ -2225,9 +2232,6 @@ pub fn print(self: *Terminal, c: u21) !void {
          return;
      }
  
@@ -26,7 +26,7 @@ index 8c732aad4..69363b68c 100644
      if (self.screens.active.cursor.pending_wrap) {
          if (self.modes.get(.wraparound)) {
              try self.printWrap();
-@@ -17168,6 +17172,26 @@ test "Terminal: printRepeat stops at the end of the line (vtmux)" {
+@@ -17201,6 +17205,26 @@ test "Terminal: printRepeat stops at the end of the line (vtmux)" {
      }
  }
  
@@ -54,7 +54,7 @@ index 8c732aad4..69363b68c 100644
      const alloc = testing.allocator;
      const io_impl = testing.io;
 diff --git a/src/terminal/snapshot/testdata/kitty-virtual-v1.hex b/src/terminal/snapshot/testdata/kitty-virtual-v1.hex
-index 0cd2ad312..36b8ae7bd 100644
+index 0cd2ad3..36b8ae7 100644
 --- a/src/terminal/snapshot/testdata/kitty-virtual-v1.hex
 +++ b/src/terminal/snapshot/testdata/kitty-virtual-v1.hex
 @@ -10,9 +10,9 @@

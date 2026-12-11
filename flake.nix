@@ -14,7 +14,7 @@
 
       # Must match GHOSTTY_VERSION and GHOSTTY_*_SHA256 in
       # third_party/libghostty-rs/libghostty-vt-sys/build.rs.
-      ghosttyVersion = "1.0.2";
+      ghosttyVersion = "1.1.0";
 
       vtmux-package =
         {
@@ -29,11 +29,11 @@
         let
           ghosttySourceTarball = fetchurl {
             url = "https://release.files.ghostty.org/libghostty-vt/${ghosttyVersion}/libghostty-vt-${ghosttyVersion}.tar.gz";
-            sha256 = "1dcafa8a3357f3a6bbf4f2696e61de611400c5469518716793dfffd35f008b3e";
+            sha256 = "e6bc7f1299b57c74c61fbf8d8a05cc102974d0a848731dae568bb7a362eee570";
           };
           ghosttyDepsTarball = fetchurl {
             url = "https://release.files.ghostty.org/libghostty-vt/${ghosttyVersion}/libghostty-vt-${ghosttyVersion}-deps.tar.gz";
-            sha256 = "c56156dbea82fdf71f13bf0d704cdf4393b6a04208d7f9691e0d7f60c7f9ca4d";
+            sha256 = "a4165a3ad16193a0740eb77d1b1379d43cfd90f42d42a89bf74ce21794eb5ac8";
           };
         in
         rustPlatform.buildRustPackage {

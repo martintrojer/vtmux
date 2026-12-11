@@ -1,8 +1,8 @@
 diff --git a/src/terminal/stream_terminal.zig b/src/terminal/stream_terminal.zig
-index d8be48cba..1a9020506 100644
+index f17b9bb..c49c8ed 100644
 --- a/src/terminal/stream_terminal.zig
 +++ b/src/terminal/stream_terminal.zig
-@@ -2064,10 +2064,12 @@ pub const Handler = struct {
+@@ -2142,10 +2142,12 @@ pub const Handler = struct {
  
              .enable_mode_3 => {},
  
@@ -19,7 +19,7 @@ index d8be48cba..1a9020506 100644
  
              // Handled above
              .synchronized_output => unreachable,
-@@ -2835,6 +2837,23 @@ test "basic print" {
+@@ -2913,6 +2915,23 @@ test "basic print" {
      try testing.expectEqualStrings("Hello", str);
  }
  

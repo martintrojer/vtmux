@@ -1,5 +1,5 @@
 diff --git a/src/terminal/c/vtmux_state.zig b/src/terminal/c/vtmux_state.zig
-index 7b0bacdf7..59997047a 100644
+index 7b0bacd..5999704 100644
 --- a/src/terminal/c/vtmux_state.zig
 +++ b/src/terminal/c/vtmux_state.zig
 @@ -1211,9 +1211,13 @@ fn installScreen(

@@ -1,8 +1,8 @@
 diff --git a/src/terminal/PageList.zig b/src/terminal/PageList.zig
-index 4f5f7ebf6..abb7c60cf 100644
+index d89ff1b..246f093 100644
 --- a/src/terminal/PageList.zig
 +++ b/src/terminal/PageList.zig
-@@ -1768,10 +1768,18 @@ const ReflowCursor = struct {
+@@ -1774,10 +1774,18 @@ const ReflowCursor = struct {
      /// cell's width and one more for each padding cell (grid_reflow,
      /// grid_reflow_split, grid_reflow_join: `gc.data.width`; a padding
      /// cell reads back as width 1, grid_get_cell1). So a tab of width w
@@ -23,7 +23,7 @@ index 4f5f7ebf6..abb7c60cf 100644
      /// This is the final row count of the reflowed pages.
      total_rows: usize,
  
-@@ -1820,6 +1828,7 @@ const ReflowCursor = struct {
+@@ -1826,6 +1834,7 @@ const ReflowCursor = struct {
              .new_rows = 0,
              .prev_wrap = false,
              .tab_extra = 0,
@@ -31,7 +31,7 @@ index 4f5f7ebf6..abb7c60cf 100644
  
              // Initially whatever size our input node is.
              .total_rows = node.rows(),
-@@ -1844,6 +1853,7 @@ const ReflowCursor = struct {
+@@ -1850,6 +1859,7 @@ const ReflowCursor = struct {
          // vtmux: read before anything below can reinitialize the cursor.
          const prev_wrap = self.prev_wrap;
          defer self.prev_wrap = src_row.wrap;
@@ -39,7 +39,7 @@ index 4f5f7ebf6..abb7c60cf 100644
  
          // vtmux: where the destination cursor is: 0 starts a line (deferred
          // line breaks and pending wrap reset the column), anything else
-@@ -1887,7 +1897,7 @@ const ReflowCursor = struct {
+@@ -1893,7 +1903,7 @@ const ReflowCursor = struct {
                  used
              else
                  @max(used, @min(cols_len, new_cols)));
@@ -48,7 +48,7 @@ index 4f5f7ebf6..abb7c60cf 100644
                  cols_len = @intCast(used);
  
              // If the row has a semantic prompt then the blank row is meaningful
-@@ -2034,18 +2044,42 @@ const ReflowCursor = struct {
+@@ -2040,18 +2050,42 @@ const ReflowCursor = struct {
                  }
              }
  
@@ -95,7 +95,7 @@ index 4f5f7ebf6..abb7c60cf 100644
                  @as(usize, self.x) + self.tab_extra + need > self.page.size.cols)
              {
                  self.pending_wrap = true;
-@@ -2063,7 +2097,8 @@ const ReflowCursor = struct {
+@@ -2069,7 +2103,8 @@ const ReflowCursor = struct {
              if (!row_has_pins) {
                  const max_run = @min(
                      cols_len - x,
@@ -105,7 +105,7 @@ index 4f5f7ebf6..abb7c60cf 100644
                  );
                  const window = cells[x..][0..max_run];
                  const run = bulkRunLength(window);
-@@ -2099,9 +2134,12 @@ const ReflowCursor = struct {
+@@ -2105,9 +2140,12 @@ const ReflowCursor = struct {
                  src_page,
              );
  
@@ -119,7 +119,7 @@ index 4f5f7ebf6..abb7c60cf 100644
              } else |_| {}
  
              // vtmux: the cells this row used are used in the new one.
-@@ -2117,6 +2155,17 @@ const ReflowCursor = struct {
+@@ -2123,6 +2161,17 @@ const ReflowCursor = struct {
                  }
              } else |_| {}
  
@@ -137,7 +137,7 @@ index 4f5f7ebf6..abb7c60cf 100644
              if (write_result) |result| switch (result) {
                  // Wrote the cell, move to the next.
                  .success => x += 1,
-@@ -2240,19 +2289,71 @@ const ReflowCursor = struct {
+@@ -2255,19 +2304,71 @@ const ReflowCursor = struct {
      }
  
      /// vtmux: the columns tmux's reflow counts for a cell (tab_extra): a
@@ -213,7 +213,7 @@ index 4f5f7ebf6..abb7c60cf 100644
      /// Compute and memoize the new-page capacity for the given source
      /// page. See the call site in reflowRow for details.
      fn computeAndMemoizeCap(
-@@ -2308,9 +2409,11 @@ const ReflowCursor = struct {
+@@ -2323,9 +2424,11 @@ const ReflowCursor = struct {
              // (see writeCell) so they are pure copies. The style
              // check is defensive so that a bg cell can never join or
              // extend a styled run.
@@ -226,7 +226,7 @@ index 4f5f7ebf6..abb7c60cf 100644
          };
      }
  
-@@ -2355,20 +2458,16 @@ const ReflowCursor = struct {
+@@ -2370,20 +2473,16 @@ const ReflowCursor = struct {
          if (cells.len == 0) return 0;
          const first = cells[0];
  
@@ -252,7 +252,7 @@ index 4f5f7ebf6..abb7c60cf 100644
  
          // Only text cells can contain a placeholder; for bg color
          // tags the content bits are a color, so we skip the check for
-@@ -2415,17 +2514,7 @@ const ReflowCursor = struct {
+@@ -2430,17 +2529,7 @@ const ReflowCursor = struct {
                      continue;
                  }
  
@@ -271,7 +271,7 @@ index 4f5f7ebf6..abb7c60cf 100644
  
                  break :outer;
              }
-@@ -3123,6 +3212,8 @@ const ReflowCursor = struct {
+@@ -3209,6 +3298,8 @@ const ReflowCursor = struct {
          // Remember our new row count so we can restore it
          // after reinitializing our cursor on the new page.
          const new_rows = self.new_rows;
@@ -280,7 +280,7 @@ index 4f5f7ebf6..abb7c60cf 100644
  
          const node = try list.createPage(.{ .cap = cap });
          errdefer comptime unreachable;
-@@ -3131,6 +3222,7 @@ const ReflowCursor = struct {
+@@ -3217,6 +3308,7 @@ const ReflowCursor = struct {
  
          self.* = .init(node);
          self.new_rows = new_rows;
@@ -288,7 +288,7 @@ index 4f5f7ebf6..abb7c60cf 100644
      }
  
      /// Performs `cursorScroll` or `cursorNewPage` as necessary
-@@ -20234,7 +20326,9 @@ test "PageList resize reflow less cols to wrap a wide char" {
+@@ -20428,7 +20520,9 @@ test "PageList resize reflow less cols to wrap a wide char" {
      // Resize
      try s.resize(.{ .cols = 2, .reflow = true });
      try testing.expectEqual(@as(usize, 2), s.cols);
@@ -299,7 +299,7 @@ index 4f5f7ebf6..abb7c60cf 100644
  
      {
          try testing.expect(s.pages.first == s.pages.last);
-@@ -20260,6 +20354,13 @@ test "PageList resize reflow less cols to wrap a wide char" {
+@@ -20454,6 +20548,13 @@ test "PageList resize reflow less cols to wrap a wide char" {
              const rac = page.getRowAndCell(1, 1);
              try testing.expectEqual(@as(u21, 0), rac.cell.content.codepoint.data);
              try testing.expectEqual(pagepkg.Cell.Wide.spacer_tail, rac.cell.wide);
@@ -313,7 +313,7 @@ index 4f5f7ebf6..abb7c60cf 100644
          }
      }
  }
-@@ -20296,19 +20397,19 @@ test "PageList resize reflow less cols wide char bulk run" {
+@@ -20490,19 +20591,19 @@ test "PageList resize reflow less cols wide char bulk run" {
          }
      }
  
@@ -338,7 +338,7 @@ index 4f5f7ebf6..abb7c60cf 100644
              {
                  const rac = page.getRowAndCell(x, y);
                  try testing.expectEqual(
-@@ -20330,7 +20431,7 @@ test "PageList resize reflow less cols wide char bulk run" {
+@@ -20524,7 +20625,7 @@ test "PageList resize reflow less cols wide char bulk run" {
              try testing.expect(!rac.row.wrap_continuation);
          }
          {
@@ -347,7 +347,7 @@ index 4f5f7ebf6..abb7c60cf 100644
              try testing.expect(!rac.row.wrap);
              try testing.expect(rac.row.wrap_continuation);
          }
-@@ -20367,20 +20468,22 @@ test "PageList resize reflow less cols wide char bulk run odd cols spacer head"
+@@ -20561,20 +20662,22 @@ test "PageList resize reflow less cols wide char bulk run odd cols spacer head"
          }
      }
  
@@ -376,7 +376,7 @@ index 4f5f7ebf6..abb7c60cf 100644
              {
                  const rac = page.getRowAndCell(x, y);
                  try testing.expectEqual(
-@@ -20399,13 +20502,14 @@ test "PageList resize reflow less cols wide char bulk run odd cols spacer head"
+@@ -20593,13 +20696,14 @@ test "PageList resize reflow less cols wide char bulk run odd cols spacer head"
          {
              const rac = page.getRowAndCell(4, 0);
              try testing.expectEqual(@as(u21, 0), rac.cell.content.codepoint.data);
@@ -394,7 +394,7 @@ index 4f5f7ebf6..abb7c60cf 100644
          }
      }
  }
-@@ -20444,8 +20548,9 @@ test "PageList resize reflow less cols wide char bulk run mixed narrow round tri
+@@ -20638,8 +20742,9 @@ test "PageList resize reflow less cols wide char bulk run mixed narrow round tri
          }
      }
  
@@ -406,7 +406,7 @@ index 4f5f7ebf6..abb7c60cf 100644
      try s.resize(.{ .cols = 6, .reflow = true });
      try testing.expectEqual(@as(usize, 6), s.cols);
      try testing.expectEqual(@as(usize, 2), s.totalRows());
-@@ -20453,12 +20558,13 @@ test "PageList resize reflow less cols wide char bulk run mixed narrow round tri
+@@ -20647,12 +20752,13 @@ test "PageList resize reflow less cols wide char bulk run mixed narrow round tri
      {
          try testing.expect(s.pages.first == s.pages.last);
          const page = s.pages.first.?.page();
@@ -422,7 +422,7 @@ index 4f5f7ebf6..abb7c60cf 100644
              const rac = page.getRowAndCell(x, 1);
              try testing.expectEqual(c.cp, rac.cell.content.codepoint.data);
              try testing.expectEqual(c.wide, rac.cell.wide);
-@@ -20467,21 +20573,28 @@ test "PageList resize reflow less cols wide char bulk run mixed narrow round tri
+@@ -20661,21 +20767,28 @@ test "PageList resize reflow less cols wide char bulk run mixed narrow round tri
          try testing.expect(page.getRowAndCell(0, 1).row.wrap_continuation);
      }
  
@@ -456,7 +456,7 @@ index 4f5f7ebf6..abb7c60cf 100644
      }
  }
  
-@@ -20529,16 +20642,17 @@ test "PageList resize reflow less cols wide char bulk run styled" {
+@@ -20723,16 +20836,17 @@ test "PageList resize reflow less cols wide char bulk run styled" {
      }
  
      // Resize
@@ -477,7 +477,7 @@ index 4f5f7ebf6..abb7c60cf 100644
                  const rac = page.getRowAndCell(x, y);
                  const style_id = rac.cell.style_id;
                  try testing.expect(style_id != 0);
-@@ -20599,9 +20713,10 @@ test "PageList resize reflow less cols wide char bulk run degenerate spacer tail
+@@ -20793,9 +20907,10 @@ test "PageList resize reflow less cols wide char bulk run degenerate spacer tail
      }
  
      // Resize
@@ -489,7 +489,7 @@ index 4f5f7ebf6..abb7c60cf 100644
  
      {
          try testing.expect(s.pages.first == s.pages.last);
-@@ -20621,7 +20736,7 @@ test "PageList resize reflow less cols wide char bulk run degenerate spacer tail
+@@ -20815,7 +20930,7 @@ test "PageList resize reflow less cols wide char bulk run degenerate spacer tail
              try testing.expectEqual(stylepkg.default_id, rac.cell.style_id);
          }
          {
@@ -498,7 +498,7 @@ index 4f5f7ebf6..abb7c60cf 100644
              try testing.expectEqual(@as(u21, 'x'), rac.cell.content.codepoint.data);
              try testing.expectEqual(pagepkg.Cell.Wide.narrow, rac.cell.wide);
          }
-@@ -20720,9 +20835,11 @@ test "PageList resize reflow less cols to wrap a multi-codepoint grapheme with a
+@@ -20914,9 +21029,11 @@ test "PageList resize reflow less cols to wrap a multi-codepoint grapheme with a
              try testing.expectEqual(pagepkg.Cell.Wide.spacer_tail, rac.cell.wide);
          }
          {
@@ -512,10 +512,10 @@ index 4f5f7ebf6..abb7c60cf 100644
  
          {
 diff --git a/src/terminal/Terminal.zig b/src/terminal/Terminal.zig
-index ae0a024a2..032f0dece 100644
+index ab9878d..4dad688 100644
 --- a/src/terminal/Terminal.zig
 +++ b/src/terminal/Terminal.zig
-@@ -16318,6 +16318,73 @@ test "Terminal: reflow joins a wrapped row by the cells it used (vtmux)" {
+@@ -16351,6 +16351,73 @@ test "Terminal: reflow joins a wrapped row by the cells it used (vtmux)" {
      }
  }
  

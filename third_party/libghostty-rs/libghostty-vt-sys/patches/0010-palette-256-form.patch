@@ -1,5 +1,5 @@
 diff --git a/include/ghostty/vt/screen.h b/include/ghostty/vt/screen.h
-index f31c1985d..d12f68588 100644
+index f31c198..d12f685 100644
 --- a/include/ghostty/vt/screen.h
 +++ b/include/ghostty/vt/screen.h
 @@ -247,6 +247,13 @@ typedef enum GHOSTTY_ENUM_TYPED {
@@ -17,7 +17,7 @@ index f31c1985d..d12f68588 100644
  } GhosttyCellData;
  
 diff --git a/include/ghostty/vt/style.h b/include/ghostty/vt/style.h
-index 42fdf567e..e44fdfe52 100644
+index 42fdf56..e44fdfe 100644
 --- a/include/ghostty/vt/style.h
 +++ b/include/ghostty/vt/style.h
 @@ -127,7 +127,8 @@ typedef struct {
@@ -49,10 +49,10 @@ index 42fdf567e..e44fdfe52 100644
  /**
   * The lowest bit of the underline style in GhosttyStyleFlags.
 diff --git a/src/terminal/Terminal.zig b/src/terminal/Terminal.zig
-index 510f2024a..3bbe699eb 100644
+index 444fc25..299ee02 100644
 --- a/src/terminal/Terminal.zig
 +++ b/src/terminal/Terminal.zig
-@@ -15704,6 +15704,34 @@ test "Terminal: eraseLine resets wrap" {
+@@ -15737,6 +15737,34 @@ test "Terminal: eraseLine resets wrap" {
      }
  }
  
@@ -88,7 +88,7 @@ index 510f2024a..3bbe699eb 100644
      const alloc = testing.allocator;
      const io_impl = testing.io;
 diff --git a/src/terminal/c/cell.zig b/src/terminal/c/cell.zig
-index eba7b5af0..38a9a43df 100644
+index eba7b5a..38a9a43 100644
 --- a/src/terminal/c/cell.zig
 +++ b/src/terminal/c/cell.zig
 @@ -94,6 +94,10 @@ pub const CellData = enum(c_int) {
@@ -119,7 +119,7 @@ index eba7b5af0..38a9a43df 100644
  
      return .success;
 diff --git a/src/terminal/c/style.zig b/src/terminal/c/style.zig
-index 8f7f357b8..2ff21357a 100644
+index 8f7f357..2ff2135 100644
 --- a/src/terminal/c/style.zig
 +++ b/src/terminal/c/style.zig
 @@ -90,7 +90,10 @@ comptime {
@@ -168,10 +168,10 @@ index 8f7f357b8..2ff21357a 100644
      s.flags.overline = true;
      try testing.expect(!style_is_default(&s));
 diff --git a/src/terminal/c/types.zig b/src/terminal/c/types.zig
-index cb662f3f8..40481f055 100644
+index 17970a1..44f2193 100644
 --- a/src/terminal/c/types.zig
 +++ b/src/terminal/c/types.zig
-@@ -1527,7 +1527,8 @@ test "manifest describes the frozen style layout" {
+@@ -1528,7 +1528,8 @@ test "manifest describes the frozen style layout" {
      try std.testing.expectEqualStrings("packed", flags_desc.get("kind").?.string);
      try std.testing.expectEqualStrings("u16", flags_desc.get("underlying").?.string);
      const flag_bits = flags_desc.get("bits").?.object;
@@ -181,7 +181,7 @@ index cb662f3f8..40481f055 100644
      const expected_flags = [_]struct { []const u8, i64, i64, []const u8 }{
          .{ "bold", 0, 1, "bool" },
          .{ "italic", 1, 1, "bool" },
-@@ -1538,6 +1539,8 @@ test "manifest describes the frozen style layout" {
+@@ -1539,6 +1540,8 @@ test "manifest describes the frozen style layout" {
          .{ "strikethrough", 6, 1, "bool" },
          .{ "overline", 7, 1, "bool" },
          .{ "underline", 8, 3, "GhosttySgrUnderline" },
@@ -191,10 +191,10 @@ index cb662f3f8..40481f055 100644
      for (expected_flags) |entry| {
          const name, const lsb, const width, const type_name = entry;
 diff --git a/src/terminal/formatter.zig b/src/terminal/formatter.zig
-index 3ba5173c8..8376f6c02 100644
+index 44c0869..89a9931 100644
 --- a/src/terminal/formatter.zig
 +++ b/src/terminal/formatter.zig
-@@ -5887,8 +5887,10 @@ test "Screen vt with style" {
+@@ -5927,8 +5927,10 @@ test "Screen vt with style" {
  
      s2.nextSlice(output);
  
@@ -207,7 +207,7 @@ index 3ba5173c8..8376f6c02 100644
  
      // Verify pin map
      try testing.expectEqual(output.len, pin_map.count());
-@@ -8029,18 +8031,28 @@ test "Terminal vt restores gaps and cells that only have a background" {
+@@ -8069,18 +8071,28 @@ test "Terminal vt restores gaps and cells that only have a background" {
                  b.cell.codepoint(),
              ),
              .bg_color_palette => try testing.expectEqual(
@@ -240,10 +240,10 @@ index 3ba5173c8..8376f6c02 100644
      const testing = std.testing;
      const alloc = testing.allocator;
 diff --git a/src/terminal/page.zig b/src/terminal/page.zig
-index 4cdaa2497..11b88ac8c 100644
+index a18a365..564b11c 100644
 --- a/src/terminal/page.zig
 +++ b/src/terminal/page.zig
-@@ -2490,7 +2490,10 @@ pub const Cell = packed struct(u64) {
+@@ -2565,7 +2565,10 @@ pub const Cell = packed struct(u64) {
          /// The content is an empty cell with a background color.
          color_palette: packed struct(u24) {
              data: u8,
@@ -256,7 +256,7 @@ index 4cdaa2497..11b88ac8c 100644
          color_rgb: RGB,
      } = .{ .codepoint = .{ .data = 0 } },
 diff --git a/src/terminal/style.zig b/src/terminal/style.zig
-index 5413dcd5f..0e1b420dc 100644
+index 5413dcd..0e1b420 100644
 --- a/src/terminal/style.zig
 +++ b/src/terminal/style.zig
 @@ -43,7 +43,12 @@ pub const Style = packed struct(u128) {

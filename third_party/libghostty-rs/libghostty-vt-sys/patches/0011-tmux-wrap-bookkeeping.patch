@@ -1,8 +1,8 @@
 diff --git a/src/terminal/Screen.zig b/src/terminal/Screen.zig
-index a6f846938..57af8ab7b 100644
+index acf9273..b4ab093 100644
 --- a/src/terminal/Screen.zig
 +++ b/src/terminal/Screen.zig
-@@ -1648,6 +1648,24 @@ pub inline fn cursorMarkDirty(self: *Screen) void {
+@@ -1681,6 +1681,24 @@ pub inline fn cursorMarkDirty(self: *Screen) void {
  /// since it's on Screen not Terminal. This needs to be addressed down the
  /// line. Not an extremely urgent issue since it's an edge case of an edge
  /// case, but not ideal.
@@ -28,10 +28,10 @@ index a6f846938..57af8ab7b 100644
      // Reset the cursor's pending wrap state
      self.cursor.pending_wrap = false;
 diff --git a/src/terminal/Terminal.zig b/src/terminal/Terminal.zig
-index 3bbe699eb..55a8d39dc 100644
+index 299ee02..4c4bd87 100644
 --- a/src/terminal/Terminal.zig
 +++ b/src/terminal/Terminal.zig
-@@ -3190,11 +3190,13 @@ pub fn index(self: *Terminal) !void {
+@@ -3202,11 +3202,13 @@ pub fn index(self: *Terminal) !void {
                  if (screen.kitty_images.placements.count() != 0) {
                      @branchHint(.unlikely);
                      try self.indexScrollWithImages(.window_shift);
@@ -45,7 +45,7 @@ index 3bbe699eb..55a8d39dc 100644
              return;
          }
  
-@@ -3213,6 +3215,7 @@ pub fn index(self: *Terminal) !void {
+@@ -3225,6 +3227,7 @@ pub fn index(self: *Terminal) !void {
              if (screen.kitty_images.placements.count() != 0) {
                  @branchHint(.unlikely);
                  try self.indexScrollWithImages(.in_place);
@@ -53,7 +53,7 @@ index 3bbe699eb..55a8d39dc 100644
                  return;
              }
          }
-@@ -3222,6 +3225,8 @@ pub fn index(self: *Terminal) !void {
+@@ -3234,6 +3237,8 @@ pub fn index(self: *Terminal) !void {
          try screen.cursorScrollRegionUp(
              self.scrolling_region.bottom - self.scrolling_region.top,
          );
@@ -62,7 +62,7 @@ index 3bbe699eb..55a8d39dc 100644
  
          return;
      }
-@@ -3480,7 +3485,7 @@ pub fn scrollDown(self: *Terminal, count: usize) void {
+@@ -3492,7 +3497,7 @@ pub fn scrollDown(self: *Terminal, count: usize) void {
  
      // Move to the top of the scroll region
      self.screens.active.cursorAbsolute(self.scrolling_region.left, self.scrolling_region.top);
@@ -71,7 +71,7 @@ index 3bbe699eb..55a8d39dc 100644
  }
  
  /// Removes amount lines from the top of the scroll region. The remaining lines
-@@ -3560,12 +3565,71 @@ pub fn scrollUp(self: *Terminal, count: usize) !void {
+@@ -3572,12 +3577,71 @@ pub fn scrollUp(self: *Terminal, count: usize) !void {
          // use the cursorScrollAbove function to create scrollback
          self.screens.active.cursorAbsolute(0, self.scrolling_region.bottom);
          for (0..adjusted_count) |_| try self.screens.active.cursorScrollAbove();
@@ -143,7 +143,7 @@ index 3bbe699eb..55a8d39dc 100644
  }
  
  /// Options for scrolling the viewport of the terminal grid.
-@@ -3827,6 +3891,12 @@ fn invalidateFullWidthRowRange(
+@@ -3839,6 +3903,12 @@ fn invalidateFullWidthRowRange(
  ///
  /// Moves the cursor to the left margin.
  pub fn insertLines(self: *Terminal, count: usize) void {
@@ -156,7 +156,7 @@ index 3bbe699eb..55a8d39dc 100644
      // Rare, but happens
      if (count == 0) return;
  
-@@ -3861,6 +3931,14 @@ pub fn insertLines(self: *Terminal, count: usize) void {
+@@ -3873,6 +3943,14 @@ pub fn insertLines(self: *Terminal, count: usize) void {
      // region. So we take whichever is smaller.
      const adjusted_count = @min(count, rem);
  
@@ -171,7 +171,7 @@ index 3bbe699eb..55a8d39dc 100644
      // Create a new tracked pin which we'll use to navigate the page list
      // so that if we need to adjust capacity it will be properly tracked.
      var cur_p = self.screens.active.pages.trackPin(
-@@ -3901,6 +3979,11 @@ pub fn insertLines(self: *Terminal, count: usize) void {
+@@ -3913,6 +3991,11 @@ pub fn insertLines(self: *Terminal, count: usize) void {
              self.rowWillBeShifted(cur_p.node.page(), cur_row);
              self.rowWillBeShifted(off_p.node.page(), off_row);
  
@@ -183,7 +183,7 @@ index 3bbe699eb..55a8d39dc 100644
              const src_p = off_p;
              const src_row = off_row;
              const dst_p = cur_p;
-@@ -3975,27 +4058,76 @@ pub fn insertLines(self: *Terminal, count: usize) void {
+@@ -3987,27 +4070,76 @@ pub fn insertLines(self: *Terminal, count: usize) void {
          if (cur_p.up(1)) |p| cur_p.* = p;
      }
  
@@ -274,7 +274,7 @@ index 3bbe699eb..55a8d39dc 100644
  /// Removes amount lines from the current cursor row down. The remaining lines
  /// to the bottom margin are shifted up and space from the bottom margin up is
  /// filled with empty lines.
-@@ -4081,6 +4213,11 @@ pub fn deleteLines(self: *Terminal, count: usize) void {
+@@ -4093,6 +4225,11 @@ pub fn deleteLines(self: *Terminal, count: usize) void {
              self.rowWillBeShifted(cur_p.node.page(), cur_row);
              self.rowWillBeShifted(off_p.node.page(), off_row);
  
@@ -286,7 +286,7 @@ index 3bbe699eb..55a8d39dc 100644
              const src_p = off_p;
              const src_row = off_row;
              const dst_p = cur_p;
-@@ -4155,23 +4292,15 @@ pub fn deleteLines(self: *Terminal, count: usize) void {
+@@ -4167,23 +4304,15 @@ pub fn deleteLines(self: *Terminal, count: usize) void {
          if (cur_p.down(1)) |p| cur_p.* = p;
      }
  
@@ -318,7 +318,7 @@ index 3bbe699eb..55a8d39dc 100644
      }
  }
  
-@@ -4487,21 +4616,37 @@ pub fn eraseLine(
+@@ -4499,21 +4628,37 @@ pub fn eraseLine(
          .right => right: {
              var x = self.screens.active.cursor.x;
  
@@ -359,7 +359,7 @@ index 3bbe699eb..55a8d39dc 100644
              // If our x is a wide char we need to delete the tail too.
              if (self.screens.active.cursor.page_cell.wide == .wide) {
                  x += 1;
-@@ -4516,6 +4661,9 @@ pub fn eraseLine(
+@@ -4528,6 +4673,9 @@ pub fn eraseLine(
              // continue onto the next row.
              self.screens.active.cursorResetWrap();
  
@@ -369,7 +369,7 @@ index 3bbe699eb..55a8d39dc 100644
              break :complete .{ 0, self.cols };
          },
  
-@@ -4678,6 +4826,10 @@ pub fn eraseDisplay(
+@@ -4700,6 +4848,10 @@ pub fn eraseDisplay(
                  protected,
              );
  
@@ -380,7 +380,7 @@ index 3bbe699eb..55a8d39dc 100644
              // Unsets pending wrap state
              self.screens.active.cursor.pending_wrap = false;
  
-@@ -4706,10 +4858,15 @@ pub fn eraseDisplay(
+@@ -4728,10 +4880,15 @@ pub fn eraseDisplay(
                      null,
                      protected,
                  );
@@ -398,7 +398,7 @@ index 3bbe699eb..55a8d39dc 100644
          },
  
          .above => {
-@@ -4723,6 +4880,10 @@ pub fn eraseDisplay(
+@@ -4745,6 +4902,10 @@ pub fn eraseDisplay(
                      .{ .active = .{ .y = self.screens.active.cursor.y - 1 } },
                      protected,
                  );
@@ -409,7 +409,7 @@ index 3bbe699eb..55a8d39dc 100644
              }
  
              // Unsets pending wrap state
-@@ -5933,6 +6094,10 @@ pub fn switchScreenMode(
+@@ -5966,6 +6127,10 @@ pub fn switchScreenMode(
          .@"1049" => if (enabled) self.saveCursor(),
      }
  
@@ -420,7 +420,7 @@ index 3bbe699eb..55a8d39dc 100644
      // Switch screens first to whatever we're going to.
      const to: ScreenSet.Key = if (enabled) .alternate else .primary;
      const old_ = try self.switchScreen(to);
-@@ -10371,9 +10536,12 @@ test "Terminal: insertLines resets wrap" {
+@@ -10404,9 +10569,12 @@ test "Terminal: insertLines resets wrap" {
      }
  
      {
@@ -434,7 +434,7 @@ index 3bbe699eb..55a8d39dc 100644
      }
  }
  
-@@ -13507,7 +13675,8 @@ test "Terminal: deleteLines resets wrap" {
+@@ -13540,7 +13708,8 @@ test "Terminal: deleteLines resets wrap" {
  
      t.setTopAndBottomMargin(1, 2);
      t.setCursorPos(1, 1);
@@ -444,7 +444,7 @@ index 3bbe699eb..55a8d39dc 100644
      try t.print('X');
  
      {
-@@ -15666,13 +15835,128 @@ test "Terminal: eraseLine resets pending wrap" {
+@@ -15699,13 +15868,128 @@ test "Terminal: eraseLine resets pending wrap" {
      for ("ABCDE") |c| try t.print(c);
      try testing.expect(t.screens.active.cursor.pending_wrap);
      t.eraseLine(.right, false);
@@ -575,7 +575,7 @@ index 3bbe699eb..55a8d39dc 100644
      }
  }
  
-@@ -19893,7 +20177,10 @@ test "Terminal: deleteLines count over region blanks row metadata" {
+@@ -20041,7 +20325,10 @@ test "Terminal: deleteLines count over region blanks row metadata" {
      ).?.row.semantic_prompt = .prompt;
  
      t.setCursorPos(2, 1);
@@ -587,7 +587,7 @@ index 3bbe699eb..55a8d39dc 100644
  
      for (1..5) |y| {
          const rac = t.screens.active.pages.getCell(
-@@ -20199,7 +20486,10 @@ test "Terminal: insertLines preserves wrap of rows shifted together" {
+@@ -20381,7 +20668,10 @@ test "Terminal: insertLines preserves wrap of rows shifted together" {
  
      const str = try t.plainStringUnwrapped(testing.allocator);
      defer testing.allocator.free(str);
@@ -599,7 +599,7 @@ index 3bbe699eb..55a8d39dc 100644
  }
  
  test "Terminal: deleteLines preserves wrap of rows shifted together" {
-@@ -20243,17 +20533,24 @@ test "Terminal: insertLines and deleteLines soft wrap state" {
+@@ -20425,17 +20715,24 @@ test "Terminal: insertLines and deleteLines soft wrap state" {
      }{
          .{ .ops = "", .rows = "wcwcwcwc" },
  
@@ -627,7 +627,7 @@ index 3bbe699eb..55a8d39dc 100644
  
          // Deleting one row of a pair leaves the other on its own.
          .{ .ops = "\x1b[3;1H\x1b[M", .rows = "wc.wcwc." },
-@@ -20263,16 +20560,16 @@ test "Terminal: insertLines and deleteLines soft wrap state" {
+@@ -20445,16 +20742,16 @@ test "Terminal: insertLines and deleteLines soft wrap state" {
  
          // A region with a pair on each side of both edges. The pairs
          // inside it move whole.
@@ -647,7 +647,7 @@ index 3bbe699eb..55a8d39dc 100644
          .{ .ops = "\x1b[2;5r\x1b[T", .rows = "...wc.wc" },
          .{ .ops = "\x1b[2;5r\x1b[2;1H\x1bM", .rows = "...wc.wc" },
  
-@@ -20375,28 +20672,33 @@ test "Terminal: insertLines and deleteLines keep soft wraps across a page bounda
+@@ -20557,29 +20854,34 @@ test "Terminal: insertLines and deleteLines keep soft wraps across a page bounda
      try testing.expect(t.screens.active.pages.pin(.{ .active = .{ .y = 3 } }).?.node !=
          t.screens.active.pages.pin(.{ .active = .{ .y = 4 } }).?.node);
  
@@ -687,11 +687,12 @@ index 3bbe699eb..55a8d39dc 100644
 +        try testing.expectEqual(y == 4, row.wrap_continuation);
      }
  }
+ 
 diff --git a/src/terminal/stream_terminal.zig b/src/terminal/stream_terminal.zig
-index eed9c74e6..634ab0716 100644
+index 9037df1..fb1433e 100644
 --- a/src/terminal/stream_terminal.zig
 +++ b/src/terminal/stream_terminal.zig
-@@ -691,7 +691,7 @@ pub const Handler = struct {
+@@ -703,7 +703,7 @@ pub const Handler = struct {
              .insert_blanks => self.terminal.insertBlanks(value),
              .insert_columns => self.terminal.insertColumns(value),
              .delete_columns => self.terminal.deleteColumns(value),

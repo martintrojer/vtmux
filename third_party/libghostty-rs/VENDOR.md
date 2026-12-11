@@ -22,15 +22,15 @@ per-file diff against upstream this file keeps.
 
 ## Where the Ghostty source comes from
 
-A libghostty-vt release, by tag (`vt-<version>`), never a commit: 1.0.2
-(tag `vt-1.0.2`, 2026-11-24). The sys crate's build script downloads, with
+A libghostty-vt release, by tag (`vt-<version>`), never a commit: 1.1.0
+(tag `vt-1.1.0`, 2026-12-10). The sys crate's build script downloads, with
 curl, the release's two files from
 `https://release.files.ghostty.org/libghostty-vt/<version>/`:
 
 | file | SHA-256 (`GHOSTTY_SOURCE_SHA256`, `GHOSTTY_DEPS_SHA256` in `build.rs`) |
 |---|---|
-| `libghostty-vt-1.0.2.tar.gz` (the library's source, `LIB_VERSION` 1.0.2) | `1dcafa8a3357f3a6bbf4f2696e61de611400c5469518716793dfffd35f008b3e` |
-| `libghostty-vt-1.0.2-deps.tar.gz` (every Zig package it needs, unpacked by package hash) | `c56156dbea82fdf71f13bf0d704cdf4393b6a04208d7f9691e0d7f60c7f9ca4d` |
+| `libghostty-vt-1.1.0.tar.gz` (the library's source, `LIB_VERSION` 1.1.0) | `e6bc7f1299b57c74c61fbf8d8a05cc102974d0a848731dae568bb7a362eee570` |
+| `libghostty-vt-1.1.0-deps.tar.gz` (every Zig package it needs, unpacked by package hash) | `a4165a3ad16193a0740eb77d1b1379d43cfd90f42d42a89bf74ce21794eb5ac8` |
 
 The checksums are the release's `SHA256SUMS` (signed with Ghostty's
 minisign key `RWQlAjJC23149WL2sEpT/l0QKy7hMIFhYdQOFy0Z7z7PbneUgvlsnYcV`);
@@ -74,7 +74,38 @@ Ghostty's grid behave as tmux's (wrap, cells used, reflow, tabs, clusters,
 the alternate screen), which a stock library does not. Live upgrade also
 reads its pages raw (`PATCH_STACK`), so it must be exactly this build.
 
-## The patches on libghostty-vt 1.0.2
+## The patches on libghostty-vt 1.1.0
+
+What 1.1.0 changed under the patches:
+
+- Reflow retry on a full page (`PageList.zig` `ReflowCursor.reflowRow`,
+  `moveLastRowToNewPage`): 1.1.0 releases partial grapheme/hyperlink
+  managed memory on a failed cell write before retrying on the new page,
+  and grows the new page in `moveLastRowToNewPage` if cloning the row
+  needs more room. Patch 0019 (`0019-reflow-retry-rewrites-the-whole-cell.patch`)
+  is dropped. 0015 carries `tab_extra` across `moveLastRowToNewPage`'s
+  re-initialisation block.
+- Cross-page row shifts (`Screen.clonePartialRowGrowCapacity`,
+  `Page.clonePartialRowFromMode`): 1.1.0 splits a destination page at
+  maximum capacity (and falls back to lossy copy) instead of panicking,
+  so `dst_y` can change across the call. 0026's `tmuxMoveRow` now tracks
+  `dst` with `trackPin` before marking it dirty; the new upstream test
+  "Terminal: row shift into a page with a full hyperlink set" disables
+  scrollback on its `PageList.eraseRowBounded` case so it still tests
+  that path rather than 0026's history scroll. 0034 and 0046 sit inside
+  `clonePartialRowFromMode`.
+- Kitty chunked load limits (`kitty/graphics_exec.zig`): 1.1.0 adds
+  `checkLoadLimit`, which abandons a chunked load immediately on the
+  `m=1` chunk that crosses `total_limit`. 0043 keeps vtmux's `vtmuxReserve`
+  and `vtmuxInit` (capping buffer capacity at `total_limit`, freeing data
+  on `m=1` unanswered, and answering `ENOMEM` once on `m=0`); the five
+  new upstream `kittygfx` chunked-limit tests now assert that behaviour.
+- C headers: purely additive — `GHOSTTY_KEY_ENCODER_OPT_WIN32_INPUT`,
+  `GhosttyKeyEventWin32` / `ghostty_key_event_{set,get}_win32`,
+  `GHOSTTY_MODE_WIN32_INPUT` (mode 9001, carried automatically by 0017's
+  mode table), `GHOSTTY_TERMINAL_DATA_MOUSE_SHIFT_CAPTURE` and
+  `GHOSTTY_TERMINAL_DATA_MODIFY_OTHER_KEYS_STATE_2`. Added to
+  `bindings.rs` by hand and verified with `tests/abi.rs`.
 
 Since 1.0.1 the release has two things vtmux needs, so no patch does them:
 
@@ -203,7 +234,7 @@ the changes outside them. Each patch has its note under its theme.
 | theme | patches | what and why | upstreamable |
 |---|---|---|---|
 | [Grid semantics](#grid-semantics) | 0011, 0013, 0014, 0016, 0025, 0026, 0028, 0029, 0031, 0034, 0037, 0045, 0046, 0047 | tmux's line model in Ghostty's grid: `GRID_LINE_WRAPPED` as grid.c `grid_clear_lines` and screen-write.c `screen_write_linefeed` keep it, `cellused` per line (grid.c `struct grid_line`), the cursor past the last column (screen-write.c `screen_write_cell`), DECAWM, `hscrolled`, a region scroll into history (grid-view.c `grid_view_scroll_region_up`), the alternate screen (screen.c `screen_alternate_on`), DECALN (`screen_write_alignmenttest`), the line flags (grid.c `grid_extended_cell`) and the cells a line keeps past a narrower width (`grid_reflow_move`). `capture-pane`, formats and copy mode read tmux's grid; scripts parse them. | no |
-| [Reflow](#reflow) | 0012, 0015, 0019, 0020, 0023, 0024, 0039 | A resize reflows lines as grid.c `grid_reflow` does: blank continuations stay lines (`grid_reflow_join`), a tab costs its width and its padding cells and a wide character splits from its padding (`grid_reflow_split`), a wrapped row joins by its used cells, the cursor at a line's end goes to the end of its cells (`grid_wrap_position`), line flags survive the bulk copy, and a cell that fails for lack of room is written again whole. | partly (0019, a bug fix) |
+| [Reflow](#reflow) | 0012, 0015, 0020, 0023, 0024, 0039 | A resize reflows lines as grid.c `grid_reflow` does: blank continuations stay lines (`grid_reflow_join`), a tab costs its width and its padding cells and a wide character splits from its padding (`grid_reflow_split`), a wrapped row joins by its used cells, the cursor at a line's end goes to the end of its cells (`grid_wrap_position`), and line flags survive the bulk copy. | no |
 | [Widths and clusters](#widths-and-clusters) | 0007, 0008, 0009, 0021, 0027, 0041 | tmux's character widths and clusters: width overrides (utf8.c `utf8_update_width_cache`, the `codepoint-widths` option), a zero-width character joined to the cell before as screen-write.c `screen_write_combine` does, C1 controls as zero-width (wcwidth -1), REP of the last character whatever its width (input.c `ictx->last`), tmux's clustering rules, and the process-wide options safe to set while another thread prints. | partly (0041; 0008 and 0009 as options) |
 | [Memory and pages](#memory-and-pages) | 0003, 0004, 0035, 0040 | Memory a pane does not use is not touched: a resize does not fault in blank rows, compression goes in bounded steps from vtmux's idle loop, a whole-page clone copies the page's memory, and a grid reference is checked against its page before a native read. vtmux keeps hundreds of idle panes and their history. | yes |
 | [State export, import and clones](#state-export-import-and-clones) | 0005, 0006, 0017, 0030, 0033, 0038 | A terminal's whole state out and into a fresh one, page by page (live upgrade, vtmux's D27), frozen copies of a screen (copy mode, synchronized output), the primary screen read in place under the alternate one (tmux keeps the primary grid there, screen.c `screen_alternate_on`), a cell's hyperlink id, and grid references that step row to row. | partly (0017, 0033) |
@@ -857,44 +888,6 @@ the changes outside them. Each patch has its note under its theme.
   their padding cell). Test: `Terminal: reflow measures a tab as tmux does
   (vtmux)`; `zig build test-lib-vt -Dtest-filter=PageList` (348 pass).
   Not an upstream candidate (tmux's model).
-
-- `patches/0019-reflow-retry-rewrites-the-whole-cell.patch` (`PageList.zig`
-  `ReflowCursor.reflowRow`): `writeCell` stores a cell's graphemes, then
-  its hyperlink, then its style. When the hyperlink (or style) is
-  OutOfSpace, `reflowRow` moves the row to a new page and writes the cell
-  again, but the moved row carried the graphemes already stored and the
-  retry stored them a second time: `setGraphemes`' `putNoClobber`
-  assertion in safe builds, a duplicate grapheme-map entry and a leaked
-  slice in fast ones (nothing a release build shows). The retry now clears
-  the half-written cell on the new page first. With 0018 the reflow
-  reaches this retry far more often: a page whose map is full now moves
-  its row instead of dropping the link. Narrowing gathers the short lines
-  of several source pages into one destination page, so live output dense
-  with OSC 8 links fills its hyperlink map or set. Found by worker-25's
-  import fuzz (2026-11-06) on live output: an 80x24 pane, 4000 lines of
-  per-cell `id=` links and graphemes, resized to 17 columns. Test:
-  `PageList resize reflow retries a cell with graphemes and a hyperlink on
-  a new page (vtmux)` (aborts in Debug and ReleaseSafe without the patch;
-  under 1 s in Debug); vtmux-vt
-  `reflow_keeps_every_link_past_a_full_hyperlink_map` (a dropped link in
-  the default build without 0018, an abort with 0018 alone under
-  `LIBGHOSTTY_VT_SYS_OPTIMIZE=ReleaseSafe`). Not fixed: the hyperlink and
-  style set adds in `writeCell` still grow once and assume room, which a
-  page whose capacity is not one of the doubling steps could defeat (no
-  vtmux path makes such a page that the fuzz found). Upstream: not fixed
-  as of ghostty `e95bed633` (2026-11-04, the newest commit a local clone
-  has; judged from the commit log only, as GitHub was unreachable), which
-  sizes the hyperlink map apart from the set (`d20d208c5`) but keeps the
-  retry. Upstream candidate, together with 0018; to be reported.
-  worker-25's reproduction itself (80x24, 4000 lines of 20 grapheme
-  cells each its own `id=` link, 1000 ids, resized to 17 columns) is
-  vtmux-vt `reflow_to_17_columns_keeps_per_cell_links_and_graphemes`: an
-  abort at `setGraphemes`' `putNoClobber` under ReleaseSafe without 0018
-  and 0019, every cell and link kept with them. The full `zig build
-  test-lib-vt -Demit-lib-vt=true -Dapp-runtime=none` (Debug) over
-  0001-0019: 7013 of 7091 pass, 76 skip, and `tabClear single` fails in
-  each test binary (the kitty temporary-file test of patch 0001's note
-  passes with the checkout outside `/tmp`).
 
 - `patches/0020-reflow-wrapped-row-by-cells-used.patch` (`PageList.zig`
   `ReflowCursor.reflowRow`): a wrapped row reflows by its used cells
@@ -1585,14 +1578,13 @@ over 2.5 min, so it is not kept). vtmux's own
   are the libghostty-vt release's two tarballs, checked by SHA-256 and
   built with `zig build --system` (above), where upstream cloned a commit
   with git and let Zig fetch; the Zig version is checked first.
-- `libghostty-vt-sys/build.rs`: `GHOSTTY_VERSION` = `1.0.2` (tag
-  `vt-1.0.2`, 2026-11-24), which contains `e257bb45`. Before it, 1.0.1
-  (2026-11-11) and `GHOSTTY_COMMIT` `3bd54e025cc3` (ghostty main,
-  2026-10-31).
+- `libghostty-vt-sys/build.rs`: `GHOSTTY_VERSION` = `1.1.0` (tag
+  `vt-1.1.0`, 2026-12-10), which contains `e257bb45`. Before it, 1.0.2
+  (2026-11-24), 1.0.1 (2026-11-11) and `GHOSTTY_COMMIT` `3bd54e025cc3`
+  (ghostty main, 2026-10-31).
 - `libghostty-vt-sys/src/bindings.rs`: generated from `3bd54e025`'s
-  headers with `gen-bindings`, then updated by hand for 1.0.1 (above,
-  *The patches on libghostty-vt 1.0.2*); 1.0.2's headers change no
-  declaration.
+  headers with `gen-bindings`, then updated by hand for 1.0.1 and 1.1.0
+  (above, *The patches on libghostty-vt 1.1.0*).
 - `libghostty-vt/src`: the 1.0 C API, kept behind the same Rust API:
   `Style` from `GhosttyStyleFlags`; `Formatter` sets its options with
   `ghostty_formatter_set` (`FormatterOptions` is a Rust struct now, its

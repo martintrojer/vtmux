@@ -1,8 +1,8 @@
 diff --git a/src/terminal/Terminal.zig b/src/terminal/Terminal.zig
-index a445a80b8..bbf03f15f 100644
+index 7b3c094..5887796 100644
 --- a/src/terminal/Terminal.zig
 +++ b/src/terminal/Terminal.zig
-@@ -5408,15 +5408,11 @@ pub fn eraseDisplay(
+@@ -5431,15 +5431,11 @@ pub fn eraseDisplay(
  ///
  /// Sets the cursor to the top left corner.
  pub fn decaln(self: *Terminal) !void {
@@ -23,7 +23,7 @@ index a445a80b8..bbf03f15f 100644
  
      // Reset margins, also sets cursor to top-left
      self.scrolling_region = .{
-@@ -5426,10 +5422,8 @@ pub fn decaln(self: *Terminal) !void {
+@@ -5449,10 +5445,8 @@ pub fn decaln(self: *Terminal) !void {
          .right = self.cols - 1,
      };
  
@@ -36,7 +36,7 @@ index a445a80b8..bbf03f15f 100644
      self.setCursorPos(1, 1);
  
      // Use clearRows instead of eraseDisplay because we must NOT respect
-@@ -5450,22 +5444,12 @@ pub fn decaln(self: *Terminal) !void {
+@@ -5473,22 +5467,12 @@ pub fn decaln(self: *Terminal) !void {
          @memset(cells, .{
              .content_tag = .codepoint,
              .content = .{ .codepoint = .{ .data = 'E' } },
@@ -60,7 +60,7 @@ index a445a80b8..bbf03f15f 100644
          // We messed with the page so assert its integrity here.
          page.assertIntegrity();
  
-@@ -14985,6 +14969,26 @@ test "Terminal: decaln reset margins" {
+@@ -15019,6 +15003,26 @@ test "Terminal: decaln reset margins" {
      }
  }
  

@@ -1,8 +1,8 @@
 diff --git a/src/terminal/PageList.zig b/src/terminal/PageList.zig
-index f9dba1506..d713a0980 100644
+index 2a10589..5a0e5c7 100644
 --- a/src/terminal/PageList.zig
 +++ b/src/terminal/PageList.zig
-@@ -1840,6 +1840,27 @@ const ReflowCursor = struct {
+@@ -1846,6 +1846,27 @@ const ReflowCursor = struct {
      /// dropped and made again where it falls now.
      src_in_tab: bool,
  
@@ -30,7 +30,7 @@ index f9dba1506..d713a0980 100644
      /// This is the final row count of the reflowed pages.
      total_rows: usize,
  
-@@ -1889,6 +1910,9 @@ const ReflowCursor = struct {
+@@ -1895,6 +1916,9 @@ const ReflowCursor = struct {
              .prev_wrap = false,
              .tab_extra = 0,
              .src_in_tab = false,
@@ -40,7 +40,7 @@ index f9dba1506..d713a0980 100644
  
              // Initially whatever size our input node is.
              .total_rows = node.rows(),
-@@ -1914,6 +1938,21 @@ const ReflowCursor = struct {
+@@ -1920,6 +1944,21 @@ const ReflowCursor = struct {
          const prev_wrap = self.prev_wrap;
          defer self.prev_wrap = src_row.wrap;
          if (!prev_wrap) self.src_in_tab = false;
@@ -62,7 +62,7 @@ index f9dba1506..d713a0980 100644
  
          // vtmux: where the destination cursor is: 0 starts a line (deferred
          // line breaks and pending wrap reset the column), anything else
-@@ -2016,6 +2055,12 @@ const ReflowCursor = struct {
+@@ -2022,6 +2061,12 @@ const ReflowCursor = struct {
  
                  if (cursor_pin != null and p == cursor_pin.?) continue;
  
@@ -75,7 +75,7 @@ index f9dba1506..d713a0980 100644
                  // If this pin is in the blanks on the right and past the end
                  // of the dst col width then we move it to the end of the dst
                  // col width instead.
-@@ -2074,6 +2119,17 @@ const ReflowCursor = struct {
+@@ -2080,6 +2125,17 @@ const ReflowCursor = struct {
              self.new_rows -= 1;
          }
  
@@ -93,7 +93,7 @@ index f9dba1506..d713a0980 100644
          // A destination row takes the prompt mark of the source row that
          // starts it. For example, widening from 4 to 8 columns joins a
          // prompt row with its wrapped continuation, and the joined row is
-@@ -2112,9 +2168,84 @@ const ReflowCursor = struct {
+@@ -2118,9 +2174,84 @@ const ReflowCursor = struct {
              }
          };
  
@@ -178,7 +178,7 @@ index f9dba1506..d713a0980 100644
                  self.page_row.wrap = true;
                  try self.cursorScrollOrNewPage(list, cap);
                  self.copyRowMetadata(src_row);
-@@ -2130,6 +2261,41 @@ const ReflowCursor = struct {
+@@ -2136,6 +2267,41 @@ const ReflowCursor = struct {
                  if (self.page_row.semantic_prompt == .prompt) {
                      self.page_row.semantic_prompt = .prompt_continuation;
                  }
@@ -220,7 +220,7 @@ index f9dba1506..d713a0980 100644
              }
  
              // vtmux: a wide character's padding that an earlier reflow
-@@ -2196,6 +2362,9 @@ const ReflowCursor = struct {
+@@ -2202,6 +2368,9 @@ const ReflowCursor = struct {
                      if (x < used) self.page_row.tmuxRaiseUsed(
                          @as(usize, run_x) + @min(run, used - x),
                      );
@@ -230,7 +230,7 @@ index f9dba1506..d713a0980 100644
                      x += run;
                      continue;
                  }
-@@ -2221,6 +2390,13 @@ const ReflowCursor = struct {
+@@ -2227,6 +2396,13 @@ const ReflowCursor = struct {
                  &cells[x],
                  src_page,
              );
@@ -244,7 +244,7 @@ index f9dba1506..d713a0980 100644
  
              // vtmux: a tab's first cell costs its width, a wide
              // character's one more for its padding (tab_extra).
-@@ -2251,6 +2427,14 @@ const ReflowCursor = struct {
+@@ -2257,6 +2433,14 @@ const ReflowCursor = struct {
                          self.page.size.cols)
                  {
                      try self.tmuxWidePadding(list, cap, src_row, write_x);
@@ -259,7 +259,7 @@ index f9dba1506..d713a0980 100644
                  }
              } else |_| {}
  
-@@ -2316,6 +2500,32 @@ const ReflowCursor = struct {
+@@ -2331,6 +2515,32 @@ const ReflowCursor = struct {
          if (!src_row.wrap) {
              self.new_rows += 1;
          }
@@ -292,7 +292,7 @@ index f9dba1506..d713a0980 100644
      }
  
      /// Reflow the provided row in to this cursor as one blank row that
-@@ -3302,6 +3512,9 @@ const ReflowCursor = struct {
+@@ -3388,6 +3598,9 @@ const ReflowCursor = struct {
          const new_rows = self.new_rows;
          // vtmux: and where the source line is (src_in_tab).
          const src_in_tab = self.src_in_tab;
@@ -302,7 +302,7 @@ index f9dba1506..d713a0980 100644
  
          const node = try list.createPage(.{ .cap = cap });
          errdefer comptime unreachable;
-@@ -3311,6 +3524,9 @@ const ReflowCursor = struct {
+@@ -3397,6 +3610,9 @@ const ReflowCursor = struct {
          self.* = .init(node);
          self.new_rows = new_rows;
          self.src_in_tab = src_in_tab;
@@ -312,7 +312,7 @@ index f9dba1506..d713a0980 100644
      }
  
      /// Performs `cursorScroll` or `cursorNewPage` as necessary
-@@ -4239,16 +4455,17 @@ pub fn scrollClear(self: *PageList) Allocator.Error!void {
+@@ -4348,16 +4564,17 @@ pub fn scrollClear(self: *PageList) Allocator.Error!void {
                  const rev_i = page.rows() - i - 1;
                  const row = rows[rev_i];
  
@@ -339,7 +339,7 @@ index f9dba1506..d713a0980 100644
  
                  n += 1;
                  if (n > self.rows) break :non_empty 0;
-@@ -17008,11 +17225,13 @@ test "PageList scrollClear skips blank rows and stops at a spacer" {
+@@ -17202,11 +17419,13 @@ test "PageList scrollClear skips blank rows and stops at a spacer" {
      page.getRow(5).blank = true;
      try page.verifyIntegrity(alloc);
  
@@ -357,10 +357,10 @@ index f9dba1506..d713a0980 100644
  
  test "PageList resize (no reflow) less rows trims blank lines" {
 diff --git a/src/terminal/Terminal.zig b/src/terminal/Terminal.zig
-index 601bc2ac2..a445a80b8 100644
+index 1f17c04..7b3c094 100644
 --- a/src/terminal/Terminal.zig
 +++ b/src/terminal/Terminal.zig
-@@ -3359,6 +3359,14 @@ pub fn index(self: *Terminal) !void {
+@@ -3371,6 +3371,14 @@ pub fn index(self: *Terminal) !void {
          screen.cursor.x >= self.scrolling_region.left and
          screen.cursor.x <= self.scrolling_region.right)
      {
@@ -375,7 +375,7 @@ index 601bc2ac2..a445a80b8 100644
          if (comptime build_options.kitty_graphics) {
              // Scrolling dirties the images because it updates their placements pins.
              screen.kitty_images.markDirty();
-@@ -3669,6 +3677,11 @@ pub fn setLeftAndRightMargin(self: *Terminal, left_req: usize, right_req: usize)
+@@ -3681,6 +3689,11 @@ pub fn setLeftAndRightMargin(self: *Terminal, left_req: usize, right_req: usize)
  
  /// Scroll the text down by one row.
  pub fn scrollDown(self: *Terminal, count: usize) void {
@@ -387,7 +387,7 @@ index 601bc2ac2..a445a80b8 100644
      // Preserve our x/y to restore.
      const old_x = self.screens.active.cursor.x;
      const old_y = self.screens.active.cursor.y;
-@@ -3709,6 +3722,11 @@ pub fn scrollDown(self: *Terminal, count: usize) void {
+@@ -3721,6 +3734,11 @@ pub fn scrollDown(self: *Terminal, count: usize) void {
  ///
  /// Does not change the (absolute) cursor position.
  pub fn scrollUp(self: *Terminal, count: usize) !void {
@@ -399,7 +399,7 @@ index 601bc2ac2..a445a80b8 100644
      // Preserve our x/y to restore.
      const old_x = self.screens.active.cursor.x;
      const old_y = self.screens.active.cursor.y;
-@@ -3780,6 +3798,7 @@ pub fn scrollUp(self: *Terminal, count: usize) !void {
+@@ -3792,6 +3810,7 @@ pub fn scrollUp(self: *Terminal, count: usize) !void {
          for (0..adjusted_count) |_| try self.screens.active.cursorScrollAbove();
  
          self.tmuxFixContinuationsBelowRegion();
@@ -407,7 +407,7 @@ index 601bc2ac2..a445a80b8 100644
          return;
      }
  
-@@ -3932,14 +3951,21 @@ fn tmuxMoveRow(screen: *Screen, src: PageList.Pin, dst: PageList.Pin) void {
+@@ -3945,14 +3964,21 @@ fn tmuxMoveRow(screen: *Screen, src: PageList.Pin, dst: PageList.Pin) !void {
      }
  }
  
@@ -433,7 +433,7 @@ index 601bc2ac2..a445a80b8 100644
      if (self.scrolling_region.top == 0) return;
      self.tmuxUnwrapAbove(self.scrolling_region.top);
  }
-@@ -3957,7 +3983,7 @@ fn tmuxUnwrapAboveRegionWithoutHistory(self: *Terminal) void {
+@@ -3970,7 +3996,7 @@ fn tmuxUnwrapAboveRegionWithoutHistory(self: *Terminal) void {
  /// screen does not reflow, so it skips this.
  fn tmuxFixRegionContinuations(self: *Terminal) void {
      const screen = self.screens.active;
@@ -442,7 +442,7 @@ index 601bc2ac2..a445a80b8 100644
      const bottom = screen.cursor.page_pin.*;
      if (bottom.up(self.scrolling_region.bottom - self.scrolling_region.top)) |top| {
          tmuxFixContinuationAt(top);
-@@ -4253,17 +4279,52 @@ pub fn insertLines(self: *Terminal, count: usize) void {
+@@ -4266,17 +4292,52 @@ pub fn insertLines(self: *Terminal, count: usize) void {
  /// vtmux: CSI L as tmux does it: `insertLines`, and the cursor stays where
  /// it was, a pending wrap included (screen_write_insertline does not move
  /// it; Ghostty's goes to the left margin, as xterm's does).
@@ -497,7 +497,7 @@ index 601bc2ac2..a445a80b8 100644
      // Rare, but happens
      if (count == 0) return;
  
-@@ -4432,7 +4493,7 @@ fn insertLinesRows(self: *Terminal, count: usize, sd: bool) void {
+@@ -4445,7 +4506,7 @@ fn insertLinesRows(self: *Terminal, count: usize, sd: bool) void {
      // cursor, even when ny - ny2 underflows (the u_int count wraps so
      // grid_check_y passes and no line is cleared).
      if (!left_right) {
@@ -506,7 +506,7 @@ index 601bc2ac2..a445a80b8 100644
              self.tmuxUnwrapRow(start_y + (rem - adjusted_count) - 1);
          }
          self.tmuxUnwrapAbove(start_y);
-@@ -4475,7 +4536,20 @@ fn tmuxFixContinuations(self: *Terminal, y: usize, n: usize) void {
+@@ -4488,7 +4549,20 @@ fn tmuxFixContinuations(self: *Terminal, y: usize, n: usize) void {
  /// above the cursor is unwrapped by grid_move_lines, and the last moved
  /// line by the grid_clear of the freed lines. SU, which Ghostty also does
  /// with deleteLines, unwraps neither in tmux.
@@ -527,7 +527,7 @@ index 601bc2ac2..a445a80b8 100644
      const y = self.screens.active.cursor.y;
      const left_right = self.scrolling_region.left > 0 or
          self.scrolling_region.right < self.cols - 1;
-@@ -5018,6 +5092,20 @@ pub fn eraseLine(
+@@ -5031,6 +5105,20 @@ pub fn eraseLine(
      const pending_wrap = self.screens.active.cursor.pending_wrap;
      defer self.screens.active.cursor.pending_wrap = pending_wrap;
  
@@ -548,7 +548,7 @@ index 601bc2ac2..a445a80b8 100644
      // Get our start/end positions depending on mode.
      const start, const end = switch (mode) {
          .right => right: {
-@@ -5116,6 +5204,21 @@ pub fn eraseLine(
+@@ -5129,6 +5217,21 @@ pub fn eraseLine(
      );
  }
  
@@ -570,7 +570,7 @@ index 601bc2ac2..a445a80b8 100644
  /// Erase the display (ED, `CSI Ps J`). The mode picks what is erased:
  ///
  ///   - `below`: from the cursor to the end of the screen.
-@@ -16934,6 +17037,200 @@ test "Terminal: reflow measures a tab as tmux does (vtmux)" {
+@@ -16968,6 +17071,200 @@ test "Terminal: reflow measures a tab as tmux does (vtmux)" {
      }
  }
  
@@ -771,7 +771,7 @@ index 601bc2ac2..a445a80b8 100644
  test "Terminal: reflow joins a wrapped row by the cells it used (vtmux)" {
      const alloc = testing.allocator;
      const io_impl = testing.io;
-@@ -19268,19 +19565,23 @@ test "Terminal: blank bit moves with rows" {
+@@ -19323,19 +19620,23 @@ test "Terminal: blank bit moves with rows" {
  test "Terminal: eraseLine on a blank row keeps it blank" {
      const alloc = testing.allocator;
  
@@ -802,7 +802,7 @@ index 601bc2ac2..a445a80b8 100644
  
          var t = try init(testing.io, alloc, .{ .rows = 3, .cols = 5 });
          defer t.deinit(alloc);
-@@ -19293,9 +19594,9 @@ test "Terminal: eraseLine on a blank row keeps it blank" {
+@@ -19348,9 +19649,9 @@ test "Terminal: eraseLine on a blank row keeps it blank" {
  
          t.eraseLine(mode, false);
          try testing.expect(testActiveRow(&t, 1).blank);
@@ -816,10 +816,10 @@ index 601bc2ac2..a445a80b8 100644
          try testing.expect(!t.isDirty(.{ .active = .{ .x = 0, .y = 2 } }));
          try t.screens.active.cursor.page_pin.node.page().verifyIntegrity(alloc);
 diff --git a/src/terminal/stream.zig b/src/terminal/stream.zig
-index 7efa76741..255386a1a 100644
+index 8bec59c..00f5ddb 100644
 --- a/src/terminal/stream.zig
 +++ b/src/terminal/stream.zig
-@@ -1965,7 +1965,7 @@ pub fn Stream(comptime H: type) type {
+@@ -1977,7 +1977,7 @@ pub fn Stream(comptime H: type) type {
                  'L' => switch (input.intermediates.len) {
                      0 => self.handler.vt(.insert_lines, switch (input.params.len) {
                          0 => 1,
@@ -828,7 +828,7 @@ index 7efa76741..255386a1a 100644
                          else => {
                              log.warn("invalid IL command: {f}", .{input});
                              return;
-@@ -1983,7 +1983,7 @@ pub fn Stream(comptime H: type) type {
+@@ -1995,7 +1995,7 @@ pub fn Stream(comptime H: type) type {
                  'M' => switch (input.intermediates.len) {
                      0 => self.handler.vt(.delete_lines, switch (input.params.len) {
                          0 => 1,
@@ -837,7 +837,7 @@ index 7efa76741..255386a1a 100644
                          else => {
                              log.warn("invalid DL command: {f}", .{input});
                              return;
-@@ -2000,7 +2000,7 @@ pub fn Stream(comptime H: type) type {
+@@ -2012,7 +2012,7 @@ pub fn Stream(comptime H: type) type {
                  'P' => switch (input.intermediates.len) {
                      0 => self.handler.vt(.delete_chars, switch (input.params.len) {
                          0 => 1,
@@ -846,7 +846,7 @@ index 7efa76741..255386a1a 100644
                          else => {
                              log.warn("invalid delete characters command: {f}", .{input});
                              return;
-@@ -2018,7 +2018,7 @@ pub fn Stream(comptime H: type) type {
+@@ -2030,7 +2030,7 @@ pub fn Stream(comptime H: type) type {
                  'S' => switch (input.intermediates.len) {
                      0 => self.handler.vt(.scroll_up, switch (input.params.len) {
                          0 => 1,
@@ -855,7 +855,7 @@ index 7efa76741..255386a1a 100644
                          else => {
                              log.warn("invalid scroll up command: {f}", .{input});
                              return;
-@@ -2035,7 +2035,7 @@ pub fn Stream(comptime H: type) type {
+@@ -2047,7 +2047,7 @@ pub fn Stream(comptime H: type) type {
                  'T' => switch (input.intermediates.len) {
                      0 => self.handler.vt(.scroll_down, switch (input.params.len) {
                          0 => 1,
@@ -864,7 +864,7 @@ index 7efa76741..255386a1a 100644
                          else => {
                              log.warn("invalid scroll down command: {f}", .{input});
                              return;
-@@ -2116,7 +2116,7 @@ pub fn Stream(comptime H: type) type {
+@@ -2128,7 +2128,7 @@ pub fn Stream(comptime H: type) type {
                  'Z' => switch (input.intermediates.len) {
                      0 => self.handler.vt(.horizontal_tab_back, switch (input.params.len) {
                          0 => 1,
@@ -873,7 +873,7 @@ index 7efa76741..255386a1a 100644
                          else => {
                              log.warn("invalid horizontal tab back command: {f}", .{input});
                              return;
-@@ -5007,6 +5007,49 @@ test "stream: insert characters explicit zero clamps to 1" {
+@@ -5114,6 +5114,49 @@ test "stream: insert characters explicit zero clamps to 1" {
      try testing.expectEqual(@as(usize, 1), s.handler.value.?);
  }
  

@@ -1,5 +1,5 @@
 diff --git a/include/ghostty/vt/screen.h b/include/ghostty/vt/screen.h
-index 6dffd7444..f31c1985d 100644
+index 6dffd74..f31c198 100644
 --- a/include/ghostty/vt/screen.h
 +++ b/include/ghostty/vt/screen.h
 @@ -238,6 +238,15 @@ typedef enum GHOSTTY_ENUM_TYPED {
@@ -19,10 +19,10 @@ index 6dffd7444..f31c1985d 100644
  } GhosttyCellData;
  
 diff --git a/src/terminal/Terminal.zig b/src/terminal/Terminal.zig
-index 286227347..305361d13 100644
+index 695504f..ded15f7 100644
 --- a/src/terminal/Terminal.zig
 +++ b/src/terminal/Terminal.zig
-@@ -985,6 +985,7 @@ const PrintSliceSimpleMask = pagepkg.Mask(Cell, &.{
+@@ -989,6 +989,7 @@ const PrintSliceSimpleMask = pagepkg.Mask(Cell, &.{
      "style_id",
      "wide",
      "hyperlink",
@@ -30,7 +30,7 @@ index 286227347..305361d13 100644
  }, 4);
  
  /// The row-filling portion of the printSlice fast path, specialized by
-@@ -1348,6 +1349,7 @@ fn printSliceFill(
+@@ -1352,6 +1353,7 @@ fn printSliceFill(
                  const cell = &cells[k + offset];
                  if (cell.wide != .narrow or
                      cell.hasGrapheme() or
@@ -38,7 +38,7 @@ index 286227347..305361d13 100644
                      cell.hyperlink) break :fill;
              }
              for (0..general_count) |offset| {
-@@ -2313,6 +2315,9 @@ fn writeCell(
+@@ -2317,6 +2319,9 @@ fn writeCell(
  
      const cell = self.screens.active.cursor.page_cell;
  
@@ -48,7 +48,7 @@ index 286227347..305361d13 100644
      // If the wide property of this cell is the same, then we don't
      // need to do the special handling here because the structure will
      // be the same. If it is NOT the same, then we may need to clear some
-@@ -2955,7 +2960,12 @@ pub fn cursorIsAtPrompt(self: *Terminal) bool {
+@@ -2967,7 +2972,12 @@ pub fn cursorIsAtPrompt(self: *Terminal) bool {
  
  /// Horizontal tab moves the cursor to the next tabstop, clearing
  /// the screen to the left the tabstop.
@@ -61,7 +61,7 @@ index 286227347..305361d13 100644
      while (self.screens.active.cursor.x < self.scrolling_region.right) {
          // Move the cursor right
          self.screens.active.cursorRight(1);
-@@ -2963,8 +2973,74 @@ pub fn horizontalTab(self: *Terminal) void {
+@@ -2975,8 +2985,74 @@ pub fn horizontalTab(self: *Terminal) void {
          // If the last cursor position was a tabstop we return. We do
          // "last cursor position" because we want a space to be written
          // at the tabstop unless we're at the end (the while condition).
@@ -138,7 +138,7 @@ index 286227347..305361d13 100644
  }
  
  // Same as horizontalTab but moves to the previous tabstop instead of the next.
-@@ -16039,6 +16115,10 @@ test "Terminal: tabClear single" {
+@@ -16072,6 +16148,10 @@ test "Terminal: tabClear single" {
      defer t.deinit(alloc);
  
      t.horizontalTab();
@@ -150,7 +150,7 @@ index 286227347..305361d13 100644
      try testing.expect(!t.isDirty(.{ .active = .{ .x = 0, .y = 0 } }));
      t.setCursorPos(1, 1);
 diff --git a/src/terminal/c/cell.zig b/src/terminal/c/cell.zig
-index 3d2618099..eba7b5af0 100644
+index 3d26180..eba7b5a 100644
 --- a/src/terminal/c/cell.zig
 +++ b/src/terminal/c/cell.zig
 @@ -89,6 +89,11 @@ pub const CellData = enum(c_int) {
@@ -182,10 +182,10 @@ index 3d2618099..eba7b5af0 100644
      }
  
 diff --git a/src/terminal/page.zig b/src/terminal/page.zig
-index f72606e19..4cdaa2497 100644
+index 282cd1c..a18a365 100644
 --- a/src/terminal/page.zig
 +++ b/src/terminal/page.zig
-@@ -2518,7 +2518,15 @@ pub const Cell = packed struct(u64) {
+@@ -2593,7 +2593,15 @@ pub const Cell = packed struct(u64) {
      /// boundary points for content.
      semantic_content: SemanticContent = .output,
  
@@ -202,7 +202,7 @@ index f72606e19..4cdaa2497 100644
  
      pub const ContentTag = enum(u2) {
          /// A single codepoint, could be zero to be empty cell.
-@@ -2557,6 +2565,12 @@ pub const Cell = packed struct(u64) {
+@@ -2632,6 +2640,12 @@ pub const Cell = packed struct(u64) {
          spacer_head = 3,
      };
  
@@ -215,7 +215,7 @@ index f72606e19..4cdaa2497 100644
      pub const SemanticContent = enum(u2) {
          /// Regular output content, such as command output.
          output = 0,
-@@ -2612,6 +2626,7 @@ pub const Cell = packed struct(u64) {
+@@ -2687,6 +2701,7 @@ pub const Cell = packed struct(u64) {
          .style_id = .{ .type_name = "GhosttyStyleId" },
          .wide = .{ .type_name = "GhosttyCellWide" },
          .semantic_content = .{ .type_name = "GhosttyCellSemanticContent" },
@@ -224,7 +224,7 @@ index f72606e19..4cdaa2497 100644
      } });
  
 diff --git a/src/terminal/snapshot/grid.zig b/src/terminal/snapshot/grid.zig
-index e2923849c..291f940d8 100644
+index 1bbb107..53552b8 100644
 --- a/src/terminal/snapshot/grid.zig
 +++ b/src/terminal/snapshot/grid.zig
 @@ -385,7 +385,8 @@ const native_matches_wire = native: {

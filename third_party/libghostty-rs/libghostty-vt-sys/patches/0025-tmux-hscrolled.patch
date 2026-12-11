@@ -1,5 +1,5 @@
 diff --git a/include/ghostty/vt/vtmux_state.h b/include/ghostty/vt/vtmux_state.h
-index adcc99d2d..ef8792824 100644
+index adcc99d..ef87928 100644
 --- a/include/ghostty/vt/vtmux_state.h
 +++ b/include/ghostty/vt/vtmux_state.h
 @@ -318,6 +318,23 @@ GHOSTTY_API void ghostty_vtmux_importer_free(GhosttyVtmuxImporter importer);
@@ -27,10 +27,10 @@ index adcc99d2d..ef8792824 100644
  }
  #endif
 diff --git a/src/lib_vt.zig b/src/lib_vt.zig
-index ba32443b2..21950ba6d 100644
+index a5cbc95..2305334 100644
 --- a/src/lib_vt.zig
 +++ b/src/lib_vt.zig
-@@ -366,6 +366,8 @@ comptime {
+@@ -368,6 +368,8 @@ comptime {
          @export(&c.vtmux_importer_finish, .{ .name = "ghostty_vtmux_importer_finish" });
          @export(&c.vtmux_importer_free, .{ .name = "ghostty_vtmux_importer_free" });
          @export(&c.vtmux_set_active_screen, .{ .name = "ghostty_vtmux_set_active_screen" });
@@ -40,7 +40,7 @@ index ba32443b2..21950ba6d 100644
          @export(&c.snapshot_encode_buf, .{ .name = "ghostty_snapshot_encode_buf" });
          @export(&c.snapshot_encode_alloc, .{ .name = "ghostty_snapshot_encode_alloc" });
 diff --git a/src/terminal/PageList.zig b/src/terminal/PageList.zig
-index abb7c60cf..f9dba1506 100644
+index 246f093..2a10589 100644
 --- a/src/terminal/PageList.zig
 +++ b/src/terminal/PageList.zig
 @@ -466,6 +466,12 @@ grow_hint_next: usize = 0,
@@ -56,7 +56,7 @@ index abb7c60cf..f9dba1506 100644
  /// The total number of rows represented by this PageList. This is used
  /// specifically for scrollbar information so we can have the total size.
  total_rows: usize,
-@@ -1387,6 +1393,55 @@ pub const Resize = struct {
+@@ -1388,6 +1394,55 @@ pub const Resize = struct {
      };
  };
  
@@ -112,7 +112,7 @@ index abb7c60cf..f9dba1506 100644
  /// Resize
  /// TODO: docs
  pub fn resize(self: *PageList, opts: Resize) Allocator.Error!void {
-@@ -1620,6 +1675,11 @@ fn resizeCols(
+@@ -1621,6 +1676,11 @@ fn resizeCols(
  
      // Reflow all our rows.
      {
@@ -124,7 +124,7 @@ index abb7c60cf..f9dba1506 100644
          var reflow_cursor: ReflowCursor = .init(first_rewritten_node);
  
          // Check each row against `blank.start` before reflowing it,
-@@ -1925,6 +1985,16 @@ const ReflowCursor = struct {
+@@ -1931,6 +1991,16 @@ const ReflowCursor = struct {
              }
          }
  
@@ -141,7 +141,7 @@ index abb7c60cf..f9dba1506 100644
          // Handle tracked pin adjustments. We also note whether any
          // tracked pin is on this row at all so that the per-cell loop
          // below can skip pin scans entirely for the overwhelmingly
-@@ -2024,6 +2094,24 @@ const ReflowCursor = struct {
+@@ -2030,6 +2100,24 @@ const ReflowCursor = struct {
              self.copyRowMetadata(src_row);
          }
  
@@ -166,7 +166,7 @@ index abb7c60cf..f9dba1506 100644
          var x: usize = 0;
          while (x < cols_len) {
              if (self.pending_wrap) {
-@@ -3384,6 +3472,10 @@ fn resizeWithoutReflow(self: *PageList, opts: Resize) Allocator.Error!void {
+@@ -3470,6 +3558,10 @@ fn resizeWithoutReflow(self: *PageList, opts: Resize) Allocator.Error!void {
                  // Account for our trimmed rows in the total row cache
                  self.total_rows -= trimmed;
  
@@ -177,7 +177,7 @@ index abb7c60cf..f9dba1506 100644
                  // If we didn't trim enough, just modify our row count and this
                  // will create additional history.
                  self.rows = rows;
-@@ -3403,6 +3495,24 @@ fn resizeWithoutReflow(self: *PageList, opts: Resize) Allocator.Error!void {
+@@ -3489,6 +3581,24 @@ fn resizeWithoutReflow(self: *PageList, opts: Resize) Allocator.Error!void {
                  self.pauseIntegrityChecks(true);
                  defer self.pauseIntegrityChecks(false);
  
@@ -203,10 +203,10 @@ index abb7c60cf..f9dba1506 100644
                  // we want to try to preserve the y value of the old cursor.
                  // In other words, we don't want to "pull down" scrollback.
 diff --git a/src/terminal/Terminal.zig b/src/terminal/Terminal.zig
-index 032f0dece..ffe991801 100644
+index 4dad688..054c270 100644
 --- a/src/terminal/Terminal.zig
 +++ b/src/terminal/Terminal.zig
-@@ -16385,6 +16385,87 @@ test "Terminal: reflow measures a wide character as tmux does (vtmux)" {
+@@ -16418,6 +16418,87 @@ test "Terminal: reflow measures a wide character as tmux does (vtmux)" {
      }
  }
  
@@ -295,10 +295,10 @@ index 032f0dece..ffe991801 100644
      const alloc = testing.allocator;
      const io_impl = testing.io;
 diff --git a/src/terminal/c/main.zig b/src/terminal/c/main.zig
-index 1e5375117..2b74a76b0 100644
+index dc11fbe..ba23e2d 100644
 --- a/src/terminal/c/main.zig
 +++ b/src/terminal/c/main.zig
-@@ -256,6 +256,8 @@ pub const vtmux_importer_page = vtmux_state.importer_page;
+@@ -258,6 +258,8 @@ pub const vtmux_importer_page = vtmux_state.importer_page;
  pub const vtmux_importer_finish = vtmux_state.importer_finish;
  pub const vtmux_importer_free = vtmux_state.importer_free;
  pub const vtmux_set_active_screen = vtmux_state.set_active_screen;
@@ -308,7 +308,7 @@ index 1e5375117..2b74a76b0 100644
  pub const snapshot_decoder_get = snapshot.decoder_get;
  pub const snapshot_decoder_get_multi = snapshot.decoder_get_multi;
 diff --git a/src/terminal/c/vtmux_state.zig b/src/terminal/c/vtmux_state.zig
-index 76bbdda58..c603a0fc3 100644
+index 76bbdda..c603a0f 100644
 --- a/src/terminal/c/vtmux_state.zig
 +++ b/src/terminal/c/vtmux_state.zig
 @@ -1470,6 +1470,35 @@ pub fn set_active_screen(

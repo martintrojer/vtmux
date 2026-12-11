@@ -1,8 +1,8 @@
 diff --git a/src/terminal/PageList.zig b/src/terminal/PageList.zig
-index 2a7569eb5..d804cfc0d 100644
+index 4c3f3dd..1f503cc 100644
 --- a/src/terminal/PageList.zig
 +++ b/src/terminal/PageList.zig
-@@ -1675,14 +1675,16 @@ fn resizeCols(
+@@ -1676,14 +1676,16 @@ fn resizeCols(
      // Create the first node that contains our reflow.
      const first_rewritten_node = node: {
          const page = self.pages.first.?.page();
@@ -21,7 +21,7 @@ index 2a7569eb5..d804cfc0d 100644
  
              // We're growing columns so we can only get less rows so use
              // the lesser of our capacity and size so we minimize wasted
-@@ -1693,6 +1695,7 @@ fn resizeCols(
+@@ -1694,6 +1696,7 @@ fn resizeCols(
  
          const node = try self.createPage(.{ .cap = cap });
          node.page().size.rows = 1;
@@ -29,7 +29,7 @@ index 2a7569eb5..d804cfc0d 100644
          break :node node;
      };
  
-@@ -1987,7 +1990,13 @@ const ReflowCursor = struct {
+@@ -1993,7 +1996,13 @@ const ReflowCursor = struct {
          const src_page: *Page = row.node.page();
          const src_row = row.rowAndCell().row;
          const src_y = row.y;
@@ -44,7 +44,7 @@ index 2a7569eb5..d804cfc0d 100644
  
          // vtmux: read before anything below can reinitialize the cursor.
          const prev_wrap = self.prev_wrap;
-@@ -2003,7 +2012,7 @@ const ReflowCursor = struct {
+@@ -2009,7 +2018,7 @@ const ReflowCursor = struct {
          // start of this row (a padding cell dropped below) is counted in
          // tab_extra but is not on the row.
          if (prev_wrap and !self.pending_wrap and self.new_rows == 0 and self.x > 0) {
@@ -53,7 +53,7 @@ index 2a7569eb5..d804cfc0d 100644
                  !self.src_in_tab;
              if (@as(usize, self.x) + self.tab_extra - @intFromBool(padding_here) >=
                  self.page.size.cols) self.pending_wrap = true;
-@@ -2031,17 +2040,33 @@ const ReflowCursor = struct {
+@@ -2037,17 +2046,33 @@ const ReflowCursor = struct {
          // fit, tmux's dead-pane linefeed), which joins nothing to the line
          // after it (grid_reflow_join). Upstream kept every cell of a
          // wrapped row.
@@ -89,7 +89,7 @@ index 2a7569eb5..d804cfc0d 100644
  
              // vtmux: see `used` above. A line that fits by its cells but
              // not by tmux's measure (tab_extra) is split, so it takes only
-@@ -2073,9 +2098,10 @@ const ReflowCursor = struct {
+@@ -2079,9 +2104,10 @@ const ReflowCursor = struct {
              self.page_row.wrap = true;
              self.new_rows += 1;
              if (src_row.semantic_prompt == .none) {
@@ -102,7 +102,7 @@ index 2a7569eb5..d804cfc0d 100644
              }
          }
  
-@@ -2560,6 +2586,16 @@ const ReflowCursor = struct {
+@@ -2575,6 +2601,16 @@ const ReflowCursor = struct {
              }
          }
  
@@ -119,7 +119,7 @@ index 2a7569eb5..d804cfc0d 100644
          // If the source row isn't wrapped then we should scroll afterwards.
          if (!src_row.wrap) {
              self.new_rows += 1;
-@@ -2722,13 +2758,15 @@ const ReflowCursor = struct {
+@@ -2737,13 +2773,15 @@ const ReflowCursor = struct {
          self: *ReflowCursor,
          src_page: *const Page,
      ) Capacity {
@@ -137,7 +137,7 @@ index 2a7569eb5..d804cfc0d 100644
              // We're already a non-standard page. We don't want to
              // inherit a massive set of rows, so cap it at our std size.
              cap.rows = @min(src_page.size.rows, std_capacity.rows);
-@@ -3593,6 +3631,8 @@ const ReflowCursor = struct {
+@@ -3679,6 +3717,8 @@ const ReflowCursor = struct {
          const node = try list.createPage(.{ .cap = cap });
          errdefer comptime unreachable;
          node.page().size.rows = 1;
@@ -146,7 +146,7 @@ index 2a7569eb5..d804cfc0d 100644
          list.pages.insertAfter(self.node, node);
  
          self.* = .init(node);
-@@ -3667,6 +3707,33 @@ const ReflowCursor = struct {
+@@ -3753,6 +3793,33 @@ const ReflowCursor = struct {
      }
  };
  
@@ -180,7 +180,7 @@ index 2a7569eb5..d804cfc0d 100644
  /// vtmux: whether tmux holds a cell in its extended form
  /// (grid_need_extended_cell; Row.tmux_extended): a wide character or its
  /// padding, a non-ASCII character, more than one codepoint, a tab, a link,
-@@ -3927,6 +3994,14 @@ fn resizeWithoutReflowGrowCols(
+@@ -4013,6 +4080,14 @@ fn resizeWithoutReflowGrowCols(
              if (cells[old_cols - 1].wide == .spacer_head) break :fast;
          }
  
@@ -196,10 +196,10 @@ index 2a7569eb5..d804cfc0d 100644
          return;
      }
 diff --git a/src/terminal/Terminal.zig b/src/terminal/Terminal.zig
-index 7dd175a93..24bd4f942 100644
+index ff98f9d..cb4b592 100644
 --- a/src/terminal/Terminal.zig
 +++ b/src/terminal/Terminal.zig
-@@ -5076,6 +5076,15 @@ pub fn deleteChars(self: *Terminal, count_req: usize) void {
+@@ -5089,6 +5089,15 @@ pub fn deleteChars(self: *Terminal, count_req: usize) void {
      // Our row's soft-wrap is always reset.
      self.screens.active.cursorResetWrap();
  
@@ -215,7 +215,7 @@ index 7dd175a93..24bd4f942 100644
      // Our row is always dirty
      self.screens.active.cursorMarkDirty();
  }
-@@ -5579,18 +5588,25 @@ pub fn decaln(self: *Terminal) !void {
+@@ -5602,18 +5611,25 @@ pub fn decaln(self: *Terminal) !void {
      // so origin mode changes nothing here).
      self.setCursorPos(1, 1);
  
@@ -249,7 +249,7 @@ index 7dd175a93..24bd4f942 100644
          const cells_multi: [*]Cell = row.cells.ptr(page.memory);
          const cells = cells_multi[0..page.size.cols];
          row.blank = false;
-@@ -17731,6 +17747,144 @@ test "Terminal: reflow leaves a cursor at the line's end past it (vtmux)" {
+@@ -17765,6 +17781,144 @@ test "Terminal: reflow leaves a cursor at the line's end past it (vtmux)" {
      }
  }
  
@@ -395,7 +395,7 @@ index 7dd175a93..24bd4f942 100644
      const alloc = testing.allocator;
      const io_impl = testing.io;
 diff --git a/src/terminal/c/vtmux_state.zig b/src/terminal/c/vtmux_state.zig
-index 88ec0e30a..9b70a5407 100644
+index 88ec0e3..9b70a54 100644
 --- a/src/terminal/c/vtmux_state.zig
 +++ b/src/terminal/c/vtmux_state.zig
 @@ -322,6 +322,11 @@ fn rowFlags(row: *const Row) u8 {
@@ -559,10 +559,10 @@ index 88ec0e30a..9b70a5407 100644
      const testing = std.testing;
      var b: terminal_c.Terminal = null;
 diff --git a/src/terminal/page.zig b/src/terminal/page.zig
-index 165eae15b..faf84b67d 100644
+index 0e8db30..c6dfafa 100644
 --- a/src/terminal/page.zig
 +++ b/src/terminal/page.zig
-@@ -956,6 +956,8 @@ pub const Page = struct {
+@@ -1017,6 +1017,8 @@ pub const Page = struct {
                  // vtmux: the row holds cells of both (Row.tmux_extended).
                  copy.tmux_extended = copy.tmux_extended or dst_row.tmux_extended;
                  copy.tmux_hyperlink = copy.tmux_hyperlink or dst_row.tmux_hyperlink;
@@ -571,7 +571,7 @@ index 165eae15b..faf84b67d 100644
              }
  
              // Our cell offset remains the same
-@@ -1110,6 +1112,49 @@ pub const Page = struct {
+@@ -1185,6 +1187,49 @@ pub const Page = struct {
                  last.wide = .narrow;
              }
          }
@@ -621,7 +621,7 @@ index 165eae15b..faf84b67d 100644
      }
  
      /// Get a single row. y must be valid.
-@@ -2393,7 +2438,17 @@ pub const Row = packed struct(u64) {
+@@ -2468,7 +2513,17 @@ pub const Row = packed struct(u64) {
      tmux_extended: bool = false,
      tmux_hyperlink: bool = false,
  
@@ -640,7 +640,7 @@ index 165eae15b..faf84b67d 100644
  
      /// The semantic prompt state of the row. See `semantic_prompt`.
      pub const SemanticPrompt = enum(u2) {
-@@ -2515,6 +2570,7 @@ pub const Row = packed struct(u64) {
+@@ -2590,6 +2645,7 @@ pub const Row = packed struct(u64) {
          self.tmux_used = 0;
          self.tmux_extended = false;
          self.tmux_hyperlink = false;

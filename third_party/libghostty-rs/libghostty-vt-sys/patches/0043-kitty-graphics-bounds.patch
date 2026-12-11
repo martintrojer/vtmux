@@ -1,5 +1,5 @@
 diff --git a/include/ghostty/vt/vtmux_state.h b/include/ghostty/vt/vtmux_state.h
-index aeceac3f4..cc363d667 100644
+index aeceac3..cc363d6 100644
 --- a/include/ghostty/vt/vtmux_state.h
 +++ b/include/ghostty/vt/vtmux_state.h
 @@ -392,6 +392,16 @@ GHOSTTY_API GhosttyResult ghostty_vtmux_set_kitty_limit(GhosttyTerminal terminal
@@ -20,10 +20,10 @@ index aeceac3f4..cc363d667 100644
   * area's top (negative: in history), visible or not (vtmux patch 0042).
   * GHOSTTY_NO_VALUE for a virtual placement. */
 diff --git a/src/lib_vt.zig b/src/lib_vt.zig
-index 26e1e17ca..84c585393 100644
+index c330d6c..b6f4773 100644
 --- a/src/lib_vt.zig
 +++ b/src/lib_vt.zig
-@@ -379,6 +379,8 @@ comptime {
+@@ -381,6 +381,8 @@ comptime {
          @export(&c.vtmux_importer_primary_size, .{ .name = "ghostty_vtmux_importer_primary_size" });
          @export(&c.vtmux_kitty_storage, .{ .name = "ghostty_vtmux_kitty_storage" });
          @export(&c.vtmux_set_kitty_limit, .{ .name = "ghostty_vtmux_set_kitty_limit" });
@@ -33,10 +33,10 @@ index 26e1e17ca..84c585393 100644
          @export(&c.snapshot_encode, .{ .name = "ghostty_snapshot_encode" });
          @export(&c.snapshot_encode_buf, .{ .name = "ghostty_snapshot_encode_buf" });
 diff --git a/src/terminal/c/main.zig b/src/terminal/c/main.zig
-index 1e0ff58e3..13d5409b0 100644
+index 9223324..c59e40e 100644
 --- a/src/terminal/c/main.zig
 +++ b/src/terminal/c/main.zig
-@@ -268,6 +268,8 @@ pub const vtmux_primary_size = vtmux_state.primary_size;
+@@ -270,6 +270,8 @@ pub const vtmux_primary_size = vtmux_state.primary_size;
  pub const vtmux_importer_primary_size = vtmux_state.importer_primary_size;
  pub const vtmux_kitty_storage = vtmux_state.kitty_storage;
  pub const vtmux_set_kitty_limit = vtmux_state.set_kitty_limit;
@@ -46,7 +46,7 @@ index 1e0ff58e3..13d5409b0 100644
  pub const snapshot_decoder_set = snapshot.decoder_set;
  pub const snapshot_decoder_get = snapshot.decoder_get;
 diff --git a/src/terminal/c/vtmux_state.zig b/src/terminal/c/vtmux_state.zig
-index 250d54a99..88ec0e30a 100644
+index 250d54a..88ec0e3 100644
 --- a/src/terminal/c/vtmux_state.zig
 +++ b/src/terminal/c/vtmux_state.zig
 @@ -1654,6 +1654,45 @@ pub fn set_kitty_limit(
@@ -96,27 +96,28 @@ index 250d54a99..88ec0e30a 100644
      const testing = std.testing;
      var a: terminal_c.Terminal = null;
 diff --git a/src/terminal/kitty/graphics_exec.zig b/src/terminal/kitty/graphics_exec.zig
-index ef1c40457..e538f9095 100644
+index f008d33..dc5156b 100644
 --- a/src/terminal/kitty/graphics_exec.zig
 +++ b/src/terminal/kitty/graphics_exec.zig
-@@ -476,6 +476,16 @@ fn transmitAnimationFrame(
+@@ -476,10 +476,16 @@ fn transmitAnimationFrame(
          // Not the first frame, so continue loading similar to transmit
          // but this is for a subsequent frame.
          var result = loading.response;
+-        checkLoadLimit(io, alloc, terminal, cmd.data) catch |err| {
 +        const reserved = vtmuxReserve(
 +            storage,
 +            alloc,
 +            cmd.data.len,
 +            cmd.transmission().?.more_chunks,
 +        ) catch |err| {
-+            encodeError(&result, err);
-+            return result;
-+        };
+             encodeError(&result, err);
+             return result;
+         };
 +        if (reserved == .over) return .{};
          loading.addData(alloc, cmd.data) catch |err| {
              encodeError(&result, err);
              return result;
-@@ -525,12 +535,7 @@ fn transmitAnimationFrame(
+@@ -529,12 +535,7 @@ fn transmitAnimationFrame(
      };
      result.id = img.id;
  
@@ -130,7 +131,32 @@ index ef1c40457..e538f9095 100644
          encodeError(&result, err);
          return result;
      };
-@@ -1081,6 +1086,72 @@ fn abandonLoad(
+@@ -1069,24 +1070,6 @@ fn abandonLoad(
+     if (replaced) |id| deleteReplacedImage(io, alloc, terminal, id);
+ }
+ 
+-/// Abandon the load in progress if adding `data` would take it past the
+-/// storage limit. The limit is otherwise only checked when the image is
+-/// complete, so a chunked transmission that never sends its final chunk
+-/// could hold up to max_size bytes regardless of the limit. The first
+-/// chunk is checked where the load starts.
+-fn checkLoadLimit(
+-    io: std.Io,
+-    alloc: Allocator,
+-    terminal: *Terminal,
+-    data: []const u8,
+-) error{OutOfMemory}!void {
+-    const storage = &terminal.screens.active.kitty_images;
+-    const loading = storage.loading orelse return;
+-    if (loading.data.items.len + data.len <= storage.total_limit) return;
+-    abandonLoad(io, alloc, terminal);
+-    return error.OutOfMemory;
+-}
+-
+ /// Load the image that `cmd` transmits and add it to storage. A chunked
+ /// transmission (m=1) is only added to storage on its final chunk
+ /// (m=0). Until then, the result has `more` set.
+@@ -1108,6 +1091,72 @@ fn checkLoadLimit(
  /// If the transmission fails or is abandoned (see abandonLoad), the old
  /// image is still deleted, so every way a transmission ends leaves the
  /// same images behind as deleting the old image at the start would.
@@ -203,7 +229,14 @@ index ef1c40457..e538f9095 100644
  fn loadAndAddImage(
      io: std.Io,
      alloc: Allocator,
-@@ -1099,12 +1170,18 @@ fn loadAndAddImage(
+@@ -1121,19 +1170,23 @@ fn loadAndAddImage(
+     const t = cmd.transmission().?;
+     const storage = &terminal.screens.active.kitty_images;
+ 
+-    try checkLoadLimit(io, alloc, terminal, cmd.data);
+-
+     // Determine our image. This also handles chunking and early exit.
+     var loading: LoadingImage = if (storage.loading) |loading| loading: {
          // If this chunk is rejected, the image being replaced is deleted.
          // The load itself stays in progress, so a later chunk can still
          // complete it.
@@ -223,7 +256,7 @@ index ef1c40457..e538f9095 100644
          try loading.addData(alloc, cmd.data);
  
          // If we have more then we're done
-@@ -1127,7 +1204,7 @@ fn loadAndAddImage(
+@@ -1156,7 +1209,7 @@ fn loadAndAddImage(
              deleteReplacedImage(io, alloc, terminal, t.image_id);
          };
  
@@ -232,8 +265,99 @@ index ef1c40457..e538f9095 100644
      };
  
      // We only want to deinit on error. If we're chunking, then we don't
+@@ -1648,9 +1701,16 @@ test "kittygfx chunked load past the storage limit is abandoned" {
+     try testing.expectEqual(@as(usize, 6), storage.loading.?.data.items.len);
+ 
+     // The third chunk would make 9 bytes, past the 8 byte limit.
++    // vtmux patch 0043: m=1 drops the load's data unanswered; m=0 fails.
+     {
+         const cmd = try command.Parser.parseString(alloc, "m=1;AAAA");
+         defer cmd.deinit(alloc);
++        try testing.expect(execute(io, alloc, &t, &cmd) == null);
++    }
++    try testing.expectEqual(@as(usize, 0), storage.loading.?.data.items.len);
++    {
++        const cmd = try command.Parser.parseString(alloc, "m=0;");
++        defer cmd.deinit(alloc);
+         const resp = execute(io, alloc, &t, &cmd).?;
+         try testing.expect(!resp.ok());
+     }
+@@ -1685,9 +1745,16 @@ test "kittygfx chunked animation frame past the storage limit is abandoned" {
+         try testing.expect(execute(io, alloc, &t, &cmd) == null);
+     }
+     try testing.expect(storage.loading != null);
++    // vtmux patch 0043: m=1 drops the load's data unanswered; m=0 fails.
+     {
+         const cmd = try command.Parser.parseString(alloc, "m=1;AAAAAAAAAAAA");
+         defer cmd.deinit(alloc);
++        try testing.expect(execute(io, alloc, &t, &cmd) == null);
++    }
++    try testing.expectEqual(@as(usize, 0), storage.loading.?.data.items.len);
++    {
++        const cmd = try command.Parser.parseString(alloc, "m=0;");
++        defer cmd.deinit(alloc);
+         const resp = execute(io, alloc, &t, &cmd).?;
+         try testing.expect(!resp.ok());
+     }
+@@ -1705,12 +1772,19 @@ test "kittygfx first chunk past the storage limit is rejected" {
+     t.setKittyGraphicsSizeLimit(alloc, 8);
+     const storage = &t.screens.active.kitty_images;
+ 
++    // vtmux patch 0043: first m=1 chunk past the limit holds nothing; m=0 fails.
+     {
+         const cmd = try command.Parser.parseString(
+             alloc,
+             "a=t,f=24,s=1,v=3,i=1,m=1;AAAAAAAAAAAA",
+         );
+         defer cmd.deinit(alloc);
++        try testing.expect(execute(io, alloc, &t, &cmd) == null);
++    }
++    try testing.expectEqual(@as(usize, 0), storage.loading.?.data.items.len);
++    {
++        const cmd = try command.Parser.parseString(alloc, "m=0;");
++        defer cmd.deinit(alloc);
+         const resp = execute(io, alloc, &t, &cmd).?;
+         try testing.expect(!resp.ok());
+         try testing.expectEqualStrings("ENOMEM: out of memory", resp.message);
+@@ -1737,12 +1811,19 @@ test "kittygfx first animation frame chunk past the storage limit is rejected" {
+         defer cmd.deinit(alloc);
+         try testing.expect(execute(io, alloc, &t, &cmd).?.ok());
+     }
++    // vtmux patch 0043: first m=1 chunk past the limit holds nothing; m=0 fails.
+     {
+         const cmd = try command.Parser.parseString(
+             alloc,
+             "a=f,f=24,s=1,v=1,i=1,m=1;AAAAAAAAAAAA",
+         );
+         defer cmd.deinit(alloc);
++        try testing.expect(execute(io, alloc, &t, &cmd) == null);
++    }
++    try testing.expectEqual(@as(usize, 0), storage.loading.?.data.items.len);
++    {
++        const cmd = try command.Parser.parseString(alloc, "m=0;");
++        defer cmd.deinit(alloc);
+         const resp = execute(io, alloc, &t, &cmd).?;
+         try testing.expect(!resp.ok());
+         try testing.expectEqualStrings("ENOMEM: out of memory", resp.message);
+@@ -1778,9 +1859,16 @@ test "kittygfx replacing chunked load past the storage limit is abandoned" {
+         try testing.expect(execute(io, alloc, &t, &cmd) == null);
+     }
+     try testing.expect(storage.imageById(1) != null);
++    // vtmux patch 0043: m=1 drops the load's data unanswered; m=0 fails and deletes the replaced image.
+     {
+         const cmd = try command.Parser.parseString(alloc, "m=1;AAAAAAAA");
+         defer cmd.deinit(alloc);
++        try testing.expect(execute(io, alloc, &t, &cmd) == null);
++    }
++    try testing.expectEqual(@as(usize, 0), storage.loading.?.data.items.len);
++    {
++        const cmd = try command.Parser.parseString(alloc, "m=0;");
++        defer cmd.deinit(alloc);
+         const resp = execute(io, alloc, &t, &cmd).?;
+         try testing.expect(!resp.ok());
+         try testing.expectEqualStrings("ENOMEM: out of memory", resp.message);
 diff --git a/src/terminal/kitty/graphics_image.zig b/src/terminal/kitty/graphics_image.zig
-index 6d515c339..baca9d56d 100644
+index d25afa6..63e76f9 100644
 --- a/src/terminal/kitty/graphics_image.zig
 +++ b/src/terminal/kitty/graphics_image.zig
 @@ -44,6 +44,10 @@ pub const LoadingImage = struct {

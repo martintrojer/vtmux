@@ -1,8 +1,8 @@
 diff --git a/src/terminal/PageList.zig b/src/terminal/PageList.zig
-index c29748539..4f5f7ebf6 100644
+index f15c095..d89ff1b 100644
 --- a/src/terminal/PageList.zig
 +++ b/src/terminal/PageList.zig
-@@ -1859,17 +1859,15 @@ const ReflowCursor = struct {
+@@ -1865,17 +1865,15 @@ const ReflowCursor = struct {
          // (grid_reflow_split) or joined to the one before it
          // (grid_reflow_join) takes only its cellused cells.
          //
@@ -29,7 +29,7 @@ index c29748539..4f5f7ebf6 100644
  
          // Calculate the columns in this row. First up we trim non-semantic
          // rightmost blanks.
-@@ -1967,7 +1965,12 @@ const ReflowCursor = struct {
+@@ -1973,7 +1971,12 @@ const ReflowCursor = struct {
  
          // Defer processing of blank rows so that blank rows
          // at the end of the page list are never written.
@@ -44,10 +44,10 @@ index c29748539..4f5f7ebf6 100644
              return;
          }
 diff --git a/src/terminal/Terminal.zig b/src/terminal/Terminal.zig
-index 291db522a..8c732aad4 100644
+index ac9b410..511c9d3 100644
 --- a/src/terminal/Terminal.zig
 +++ b/src/terminal/Terminal.zig
-@@ -16272,6 +16272,48 @@ test "Terminal: reflow measures a tab as tmux does (vtmux)" {
+@@ -16305,6 +16305,48 @@ test "Terminal: reflow measures a tab as tmux does (vtmux)" {
      }
  }
  

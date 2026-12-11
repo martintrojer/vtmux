@@ -1,8 +1,8 @@
 diff --git a/src/terminal/Screen.zig b/src/terminal/Screen.zig
-index a18c39c01..7783e5ac4 100644
+index 0dda1e0..1669783 100644
 --- a/src/terminal/Screen.zig
 +++ b/src/terminal/Screen.zig
-@@ -2211,6 +2211,31 @@ pub inline fn resize(
+@@ -2246,6 +2246,31 @@ pub inline fn resize(
          self.cursor.hyperlink = null;
      }
  
@@ -35,10 +35,10 @@ index a18c39c01..7783e5ac4 100644
      try tw.check(.pages);
      try self.pages.resize(.{
 diff --git a/src/terminal/Terminal.zig b/src/terminal/Terminal.zig
-index 69363b68c..ae0a024a2 100644
+index 878d704..ab9878d 100644
 --- a/src/terminal/Terminal.zig
 +++ b/src/terminal/Terminal.zig
-@@ -16318,6 +16318,50 @@ test "Terminal: reflow joins a wrapped row by the cells it used (vtmux)" {
+@@ -16351,6 +16351,50 @@ test "Terminal: reflow joins a wrapped row by the cells it used (vtmux)" {
      }
  }
  

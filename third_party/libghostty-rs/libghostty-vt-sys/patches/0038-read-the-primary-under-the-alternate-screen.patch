@@ -1,8 +1,8 @@
 diff --git a/include/ghostty/vt/terminal.h b/include/ghostty/vt/terminal.h
-index ef68a1ac1..9c77e7b68 100644
+index d451649..2953b80 100644
 --- a/include/ghostty/vt/terminal.h
 +++ b/include/ghostty/vt/terminal.h
-@@ -3147,6 +3147,41 @@ GHOSTTY_API void ghostty_terminal_free(GhosttyTerminal terminal);
+@@ -3181,6 +3181,41 @@ GHOSTTY_API void ghostty_terminal_free(GhosttyTerminal terminal);
  GHOSTTY_API GhosttyResult ghostty_terminal_clone_screen(GhosttyTerminal terminal,
                                                          GhosttyTerminal* out_terminal);
  
@@ -45,10 +45,10 @@ index ef68a1ac1..9c77e7b68 100644
   * Perform a full reset of the terminal (RIS).
   *
 diff --git a/src/lib_vt.zig b/src/lib_vt.zig
-index ef8d60844..44fe92e04 100644
+index d233bf1..303b37a 100644
 --- a/src/lib_vt.zig
 +++ b/src/lib_vt.zig
-@@ -314,6 +314,9 @@ comptime {
+@@ -316,6 +316,9 @@ comptime {
          @export(&c.terminal_new, .{ .name = "ghostty_terminal_new" });
          @export(&c.terminal_free, .{ .name = "ghostty_terminal_free" });
          @export(&c.terminal_clone_screen, .{ .name = "ghostty_terminal_clone_screen" });
@@ -59,10 +59,10 @@ index ef8d60844..44fe92e04 100644
          @export(&c.terminal_resize, .{ .name = "ghostty_terminal_resize" });
          @export(&c.terminal_set, .{ .name = "ghostty_terminal_set" });
 diff --git a/src/terminal/c/main.zig b/src/terminal/c/main.zig
-index a2e056e25..0561edf61 100644
+index 8b574a0..e91aedd 100644
 --- a/src/terminal/c/main.zig
 +++ b/src/terminal/c/main.zig
-@@ -196,6 +196,9 @@ pub const sys_set = sys.set;
+@@ -198,6 +198,9 @@ pub const sys_set = sys.set;
  pub const terminal_new = terminal.new;
  pub const terminal_free = terminal.free;
  pub const terminal_clone_screen = terminal.clone_screen;
@@ -73,10 +73,10 @@ index a2e056e25..0561edf61 100644
  pub const terminal_resize = terminal.resize;
  pub const terminal_set = terminal.set;
 diff --git a/src/terminal/c/terminal.zig b/src/terminal/c/terminal.zig
-index 53d666e31..f58307de9 100644
+index 94c6aec..e126026 100644
 --- a/src/terminal/c/terminal.zig
 +++ b/src/terminal/c/terminal.zig
-@@ -1083,10 +1083,48 @@ pub fn clone_screen(
+@@ -1084,10 +1084,48 @@ pub fn clone_screen(
  
  fn clone_screen_(terminal_: Terminal) NewError!Terminal {
      const src = (terminal_ orelse return error.InvalidValue).terminal;
@@ -127,7 +127,7 @@ index 53d666e31..f58307de9 100644
          screen.io,
          screen.alloc,
          .{ .screen = .{} },
-@@ -2219,6 +2257,47 @@ pub fn grid_ref(
+@@ -2230,6 +2268,47 @@ pub fn grid_ref(
      return .success;
  }
  
@@ -175,9 +175,9 @@ index 53d666e31..f58307de9 100644
  pub fn grid_ref_track(
      terminal_: Terminal,
      pt: point.Point.C,
-@@ -8212,3 +8291,83 @@ test "get mouse_shape" {
-     try testing.expectEqual(Result.success, get(t, .mouse_shape, @ptrCast(&shape)));
-     try testing.expectEqual(mouse.Shape.wait, shape);
+@@ -8288,3 +8367,83 @@ test "get mouse_shift_capture" {
+         try testing.expectEqual(case[1], capture);
+     }
  }
 +
 +test "vtmux_screen_grid_ref reads the primary history under the alternate screen (vtmux)" {

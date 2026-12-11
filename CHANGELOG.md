@@ -8,6 +8,10 @@ vtmux's version is the tmux release it is tested against: `3.8-rc1` is the first
 
 - **Nix flake (`flake.nix`).** Packages `vtmux`, `vtmux-as-tmux` and `vtmux-debug` for Linux and macOS, plus `overlays.default`, `devShells.default` and `.github/workflows/nix.yml`. Builds offline inside the Nix sandbox using `fetchurl` for the pinned `libghostty-vt` source and deps tarballs.
 
+### Changed
+
+- The engine is the libghostty-vt 1.1.0 release (tag `vt-1.1.0`); patch 0019 (reflow retry clearing partial managed memory on a failed cell write) is dropped because 1.1.0 fixes it upstream, leaving 42 vtmux patches.
+
 ## 3.8-rc3
 
 ### Added

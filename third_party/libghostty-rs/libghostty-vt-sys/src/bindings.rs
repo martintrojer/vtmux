@@ -3625,6 +3625,10 @@ pub mod TerminalData {
     pub const MOUSE_SHAPE: Type = 41;
     #[doc = " How much memory the terminal holds. See GhosttyTerminalMemoryUsage\n for what each field means.\n\n Set the struct's `size` field before the call, for example with\n GHOSTTY_INIT_SIZED(). If `size` is too small, this returns\n GHOSTTY_INVALID_VALUE and leaves the struct unchanged.\n\n This never decompresses scrollback, but it does look at every page, so\n avoid reading it after every write.\n\n Output type: GhosttyTerminalMemoryUsage *"]
     pub const MEMORY_USAGE: Type = 42;
+    #[doc = " Whether the program wants mouse events with shift held, as set by XTSHIFTESCAPE (CSI > Ps s).\n\n Output type: bool *"]
+    pub const MOUSE_SHIFT_CAPTURE: Type = 43;
+    #[doc = " Whether the program has turned on xterm's modifyOtherKeys state 2.\n\n Output type: bool *"]
+    pub const MODIFY_OTHER_KEYS_STATE_2: Type = 44;
     #[doc = " How much memory the terminal holds. See GhosttyTerminalMemoryUsage\n for what each field means.\n\n Set the struct's `size` field before the call, for example with\n GHOSTTY_INIT_SIZED(). If `size` is too small, this returns\n GHOSTTY_INVALID_VALUE and leaves the struct unchanged.\n\n This never decompresses scrollback, but it does look at every page, so\n avoid reading it after every write.\n\n Output type: GhosttyTerminalMemoryUsage *"]
     pub const MAX_VALUE: Type = 2147483647;
 }
@@ -4983,6 +4987,39 @@ unsafe extern "C" {
     #[doc = " Get the unshifted Unicode codepoint.\n\n"]
     pub fn ghostty_key_event_get_unshifted_codepoint(event: KeyEvent) -> u32;
 }
+#[doc = " The key data from a Windows key event."]
+#[repr(C)]
+#[derive(Debug, Default, Copy, Clone)]
+pub struct KeyEventWin32 {
+    pub virtual_key: u16,
+    pub scan_code: u16,
+    pub extended: bool,
+    pub has_unicode_char: bool,
+    pub unicode_char: u16,
+}
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of KeyEventWin32"][::std::mem::size_of::<KeyEventWin32>() - 8usize];
+    ["Alignment of KeyEventWin32"][::std::mem::align_of::<KeyEventWin32>() - 2usize];
+    ["Offset of field: KeyEventWin32::virtual_key"]
+        [::std::mem::offset_of!(KeyEventWin32, virtual_key) - 0usize];
+    ["Offset of field: KeyEventWin32::scan_code"]
+        [::std::mem::offset_of!(KeyEventWin32, scan_code) - 2usize];
+    ["Offset of field: KeyEventWin32::extended"]
+        [::std::mem::offset_of!(KeyEventWin32, extended) - 4usize];
+    ["Offset of field: KeyEventWin32::has_unicode_char"]
+        [::std::mem::offset_of!(KeyEventWin32, has_unicode_char) - 5usize];
+    ["Offset of field: KeyEventWin32::unicode_char"]
+        [::std::mem::offset_of!(KeyEventWin32, unicode_char) - 6usize];
+};
+unsafe extern "C" {
+    #[doc = " Set the key as a Windows keyboard reported it."]
+    pub fn ghostty_key_event_set_win32(event: KeyEvent, win32: KeyEventWin32) -> Result::Type;
+}
+unsafe extern "C" {
+    #[doc = " Get the key as a Windows keyboard reported it."]
+    pub fn ghostty_key_event_get_win32(event: KeyEvent) -> KeyEventWin32;
+}
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]
 pub struct KeyEncoderImpl {
@@ -5026,6 +5063,8 @@ pub mod KeyEncoderOption {
     pub const MACOS_OPTION_AS_ALT: Type = 7;
     #[doc = " Backarrow key mode (value: bool)\n See https://vt100.net/dec/ek-vt3xx-tp-002.pdf page 170\n If `false` (the default), `backspace` emits 0x7f\n If `true`, `backspace` emits 0x08"]
     pub const BACKARROW_KEY_MODE: Type = 8;
+    #[doc = " win32-input-mode (value: bool, default: false)"]
+    pub const WIN32_INPUT: Type = 9;
     #[doc = " Backarrow key mode (value: bool)\n See https://vt100.net/dec/ek-vt3xx-tp-002.pdf page 170\n If `false` (the default), `backspace` emits 0x7f\n If `true`, `backspace` emits 0x08"]
     pub const MAX_VALUE: Type = 2147483647;
 }

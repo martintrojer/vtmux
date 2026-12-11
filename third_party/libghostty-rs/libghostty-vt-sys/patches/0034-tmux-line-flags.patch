@@ -1,5 +1,5 @@
 diff --git a/include/ghostty/vt/screen.h b/include/ghostty/vt/screen.h
-index d12f68588..3603e2690 100644
+index d12f685..3603e26 100644
 --- a/include/ghostty/vt/screen.h
 +++ b/include/ghostty/vt/screen.h
 @@ -344,6 +344,14 @@ typedef enum GHOSTTY_ENUM_TYPED {
@@ -18,7 +18,7 @@ index d12f68588..3603e2690 100644
  } GhosttyRowData;
  
 diff --git a/include/ghostty/vt/vtmux_state.h b/include/ghostty/vt/vtmux_state.h
-index 46cf8be97..c7fdfc83b 100644
+index 46cf8be..c7fdfc8 100644
 --- a/include/ghostty/vt/vtmux_state.h
 +++ b/include/ghostty/vt/vtmux_state.h
 @@ -38,6 +38,10 @@ extern "C" {
@@ -33,10 +33,10 @@ index 46cf8be97..c7fdfc83b 100644
  /**
   * One row. Its cells are `cells[cell_start .. cell_start + cell_count]`
 diff --git a/src/terminal/PageList.zig b/src/terminal/PageList.zig
-index d713a0980..84a4a853f 100644
+index 5a0e5c7..e62d583 100644
 --- a/src/terminal/PageList.zig
 +++ b/src/terminal/PageList.zig
-@@ -2149,6 +2149,15 @@ const ReflowCursor = struct {
+@@ -2155,6 +2155,15 @@ const ReflowCursor = struct {
          {
              self.copyRowMetadata(src_row);
          }
@@ -52,7 +52,7 @@ index d713a0980..84a4a853f 100644
  
          // vtmux: the destination rows this row's cells start (tmux_hscrolled).
          const tmux_rows_start = self.total_rows;
-@@ -3012,11 +3021,17 @@ const ReflowCursor = struct {
+@@ -3027,11 +3036,17 @@ const ReflowCursor = struct {
                      // These are guaranteed to have no style or grapheme
                      // data associated with them so we can fast path them.
                      self.page_cell.* = cell.*;
@@ -70,7 +70,7 @@ index d713a0980..84a4a853f 100644
              // These will create issues by trying to clone managed memory that
              // isn't set if the current dst row needs to be moved to a new page.
              // They'll be fixed once we do properly copy the relevant memory.
-@@ -3593,6 +3608,24 @@ const ReflowCursor = struct {
+@@ -3679,6 +3694,24 @@ const ReflowCursor = struct {
      }
  };
  
@@ -96,10 +96,10 @@ index d713a0980..84a4a853f 100644
      // We only set the new minimums if we're not reflowing. If we are
      // reflowing, then the outer resize call handles this for us.
 diff --git a/src/terminal/Screen.zig b/src/terminal/Screen.zig
-index 7783e5ac4..473d71263 100644
+index 1669783..fb01020 100644
 --- a/src/terminal/Screen.zig
 +++ b/src/terminal/Screen.zig
-@@ -1005,7 +1005,7 @@ pub fn cursorDownScroll(self: *Screen) !void {
+@@ -1037,7 +1037,7 @@ pub fn cursorDownScroll(self: *Screen) !void {
              // The row is a fresh blank row now and must not retain
              // metadata (wrap state, semantic prompt) from the
              // discarded content.
@@ -108,7 +108,7 @@ index 7783e5ac4..473d71263 100644
  
              self.cursorMarkDirty();
          } else {
-@@ -1281,7 +1281,7 @@ fn cursorScrollAboveRotate(
+@@ -1314,7 +1314,7 @@ fn cursorScrollAboveRotate(
      // The recycled storage becomes the new blank cursor row and must
      // not retain metadata (wrap state, semantic prompt) from the row
      // whose content was moved to the next page.
@@ -117,7 +117,7 @@ index 7783e5ac4..473d71263 100644
  
      // Mark the whole page as dirty.
      //
-@@ -1362,7 +1362,11 @@ pub fn cursorScrollRegionUp(self: *Screen, limit: usize) !void {
+@@ -1395,7 +1395,11 @@ pub fn cursorScrollRegionUp(self: *Screen, limit: usize) !void {
          // below and must not retain metadata (wrap state, semantic
          // prompt) from the discarded content. This is Row.reset.
          assert(!row.managedMemory());
@@ -130,7 +130,7 @@ index 7783e5ac4..473d71263 100644
      };
  
      // Rotate the region rows so the now-blank top row moves to the
-@@ -1465,6 +1469,9 @@ fn cursorRowFillBackground(self: *Screen) void {
+@@ -1498,6 +1502,9 @@ fn cursorRowFillBackground(self: *Screen) void {
      if (blank.isZero()) return;
      const page: *Page = self.cursor.page_pin.node.page();
      page.clearCells(self.cursor.page_row, 0, page.size.cols, blank);
@@ -140,7 +140,7 @@ index 7783e5ac4..473d71263 100644
  }
  
  /// Move the cursor down if we're not at the bottom of the screen. Otherwise
-@@ -1900,6 +1907,9 @@ pub fn clearRows(
+@@ -1933,6 +1940,9 @@ pub fn clearRows(
                      .blank = row.blank,
                      .dirty = true,
                  };
@@ -150,7 +150,7 @@ index 7783e5ac4..473d71263 100644
              }
          }
      }
-@@ -1920,7 +1930,11 @@ pub fn clearCells(
+@@ -1953,7 +1963,11 @@ pub fn clearCells(
          assert(@intFromPtr(&cells[0]) >= @intFromPtr(&row_cells[0]));
      }
      const left = (@intFromPtr(cells.ptr) - @intFromPtr(row_cells.ptr)) / @sizeOf(Cell);
@@ -163,7 +163,7 @@ index 7783e5ac4..473d71263 100644
  }
  
  /// Clear cells but only if they are not protected.
-@@ -2083,6 +2097,14 @@ pub fn splitCellBoundary(
+@@ -2116,6 +2130,14 @@ pub fn splitCellBoundary(
      }
  }
  
@@ -179,10 +179,10 @@ index 7783e5ac4..473d71263 100644
  /// require preserving the bg color.
  pub inline fn blankCell(self: *const Screen) Cell {
 diff --git a/src/terminal/Terminal.zig b/src/terminal/Terminal.zig
-index bbf03f15f..62ccc4ad7 100644
+index 5887796..f6354ea 100644
 --- a/src/terminal/Terminal.zig
 +++ b/src/terminal/Terminal.zig
-@@ -1039,6 +1039,12 @@ const PrintSliceSimpleMask = pagepkg.Mask(Cell, &.{
+@@ -1043,6 +1043,12 @@ const PrintSliceSimpleMask = pagepkg.Mask(Cell, &.{
      "tab",
  }, 4);
  
@@ -195,7 +195,7 @@ index bbf03f15f..62ccc4ad7 100644
  /// The row-filling portion of the printSlice fast path, specialized by
  /// width class and by whether the cells written are linked to the
  /// cursor's hyperlink. The first codepoint must already be validated by
-@@ -1069,6 +1075,9 @@ fn printSliceFill(
+@@ -1073,6 +1079,9 @@ fn printSliceFill(
      // can batch. For codepoints after the first, the previous codepoint
      // in the run is always written as a fresh, single-codepoint cell,
      // so the grapheme break check against it is exact.
@@ -205,7 +205,7 @@ index bbf03f15f..62ccc4ad7 100644
      const run_len: usize = if (comptime Cp == u8) ascii: {
          // Printable ASCII is always narrow and eligible: one run with
          // nothing to scan.
-@@ -1109,13 +1118,22 @@ fn printSliceFill(
+@@ -1113,13 +1122,22 @@ fn printSliceFill(
          while (idx < cps.len) : (idx += 1) {
              const cp = cps[idx];
              if (comptime width == .narrow) {
@@ -231,7 +231,7 @@ index bbf03f15f..62ccc4ad7 100644
                      break :run idx;
                  }
                  var state: uucode.grapheme.BreakState = .default;
-@@ -1123,7 +1141,10 @@ fn printSliceFill(
+@@ -1127,7 +1145,10 @@ fn printSliceFill(
                      unicode.table.get(@intCast(cps[idx - 1])).grapheme_break,
                      unicode.table.get(@intCast(cp)).grapheme_break,
                      &state,
@@ -243,7 +243,7 @@ index bbf03f15f..62ccc4ad7 100644
              }
              break :run idx;
          }
-@@ -1444,6 +1465,10 @@ fn printSliceFill(
+@@ -1448,6 +1469,10 @@ fn printSliceFill(
              cursor.page_row.markWritten();
              // vtmux: tmux's cellused (grid_set_cells).
              cursor.page_row.tmuxRaiseUsed(@as(usize, cursor.x) + k);
@@ -254,7 +254,7 @@ index bbf03f15f..62ccc4ad7 100644
              if (style_id != style.default_id) cursor.page_row.styled = true;
  
              // Every cell written has the hyperlink flag from the
-@@ -2279,6 +2304,9 @@ pub fn print(self: *Terminal, c: u21) !void {
+@@ -2283,6 +2308,9 @@ pub fn print(self: *Terminal, c: u21) !void {
                  prev.cell.codepoint(),
              });
              self.screens.active.cursorMarkDirty();
@@ -264,7 +264,7 @@ index bbf03f15f..62ccc4ad7 100644
              try self.screens.active.appendGrapheme(prev.cell, c);
              return;
          }
-@@ -2343,6 +2371,8 @@ pub fn print(self: *Terminal, c: u21) !void {
+@@ -2347,6 +2375,8 @@ pub fn print(self: *Terminal, c: u21) !void {
              if (!emoji) return;
          }
  
@@ -273,7 +273,7 @@ index bbf03f15f..62ccc4ad7 100644
          try self.screens.active.appendGrapheme(prev, c);
          return;
      }
-@@ -2445,6 +2475,11 @@ fn printCell(
+@@ -2449,6 +2479,11 @@ fn printCell(
      wide: Cell.Wide,
      set: charsets.Charset,
  ) void {
@@ -285,7 +285,7 @@ index bbf03f15f..62ccc4ad7 100644
      const c: u21 = c: {
          // TODO: non-utf8 handling, gr
  
-@@ -2467,6 +2502,31 @@ fn printCell(
+@@ -2471,6 +2506,31 @@ fn printCell(
      @call(.always_inline, writeCell, .{ self, c, wide });
  }
  
@@ -317,7 +317,7 @@ index bbf03f15f..62ccc4ad7 100644
  /// Writes c into the cell under the cursor as it is, without a charset.
  fn writeCell(
      self: *Terminal,
-@@ -2511,6 +2571,7 @@ fn writeCell(
+@@ -2515,6 +2575,7 @@ fn writeCell(
                      self.screens.active.cursor.page_row,
                      spacer_cell[0..1],
                  );
@@ -325,7 +325,7 @@ index bbf03f15f..62ccc4ad7 100644
  
                  // If we're near the left edge, a wide char may have
                  // wrapped from the previous row, leaving a spacer_head
-@@ -2537,6 +2598,7 @@ fn writeCell(
+@@ -2541,6 +2602,7 @@ fn writeCell(
                      self.screens.active.cursor.page_row,
                      wide_cell[0..1],
                  );
@@ -333,7 +333,7 @@ index bbf03f15f..62ccc4ad7 100644
                  // If we're near the left edge, a wide char may have
                  // wrapped from the previous row, leaving a spacer_head
                  // at the end of that row. Clear it so the previous row
-@@ -2587,6 +2649,15 @@ fn writeCell(
+@@ -2591,6 +2653,15 @@ fn writeCell(
          .semantic_content = self.screens.active.cursor.semantic_content,
      };
  
@@ -349,7 +349,7 @@ index bbf03f15f..62ccc4ad7 100644
      if (style_changed) {
          var page = self.screens.active.cursor.page_pin.node.page();
  
-@@ -3233,8 +3304,10 @@ fn markTab(self: *Terminal, from: usize, to: usize) void {
+@@ -3245,8 +3316,10 @@ fn markTab(self: *Terminal, from: usize, to: usize) void {
  
      row[from].tab = @intCast(width);
      for (from + 1..to) |x| row[x].tab = Cell.tab_continuation;
@@ -361,7 +361,7 @@ index bbf03f15f..62ccc4ad7 100644
      self.screens.active.cursorMarkDirty();
  }
  
-@@ -3901,7 +3974,7 @@ fn tmuxScrollRegionUpIntoHistory(self: *Terminal) !void {
+@@ -3913,7 +3986,7 @@ fn tmuxScrollRegionUpIntoHistory(self: *Terminal) !void {
          const page = p.node.page();
          const row = p.rowAndCell().row;
          screen.clearCells(page, row, page.getCells(row));
@@ -370,7 +370,7 @@ index bbf03f15f..62ccc4ad7 100644
          const rac = p.rowAndCell();
          screen.cursor.page_row = rac.row;
          screen.cursor.page_cell = rac.cell;
-@@ -4474,7 +4547,7 @@ fn insertLinesRowsTmux(self: *Terminal, count: usize, sd: bool, region_clear: bo
+@@ -4487,7 +4560,7 @@ fn insertLinesRowsTmux(self: *Terminal, count: usize, sd: bool, region_clear: bo
              // storage it recycles. With left/right margins the row
              // keeps content outside the margins so the metadata is
              // preserved, matching the shift case above.
@@ -379,7 +379,7 @@ index bbf03f15f..62ccc4ad7 100644
          }
  
          // Mark the row as dirty
-@@ -4727,7 +4800,7 @@ pub fn deleteLines(self: *Terminal, count: usize) void {
+@@ -4740,7 +4813,7 @@ pub fn deleteLines(self: *Terminal, count: usize) void {
              // storage it recycles. With left/right margins the row
              // keeps content outside the margins so the metadata is
              // preserved, matching the shift case above.
@@ -388,7 +388,7 @@ index bbf03f15f..62ccc4ad7 100644
          }
  
          // Mark the row as dirty
-@@ -5051,7 +5124,7 @@ pub fn eraseChars(self: *Terminal, count_req: usize) void {
+@@ -5064,7 +5137,7 @@ pub fn eraseChars(self: *Terminal, count_req: usize) void {
      // vtmux: ECH over the whole line is tmux's grid_clear_lines: the line
      // is emptied (cellused 0) and the line above unwrapped.
      if (self.screens.active.cursor.x == 0 and count >= self.cols) {
@@ -397,7 +397,7 @@ index bbf03f15f..62ccc4ad7 100644
          self.tmuxUnwrapAbove(self.screens.active.cursor.y);
      }
  
-@@ -5121,7 +5194,7 @@ pub fn eraseLine(
+@@ -5134,7 +5207,7 @@ pub fn eraseLine(
              if (x == 0) {
                  self.screens.active.cursorResetWrap();
                  self.tmuxUnwrapAbove(self.screens.active.cursor.y);
@@ -406,7 +406,7 @@ index bbf03f15f..62ccc4ad7 100644
              }
  
              // If our X is a wide spacer tail then we need to erase the
-@@ -5141,7 +5214,7 @@ pub fn eraseLine(
+@@ -5154,7 +5227,7 @@ pub fn eraseLine(
              if (x >= self.cols - 1) {
                  self.screens.active.cursorResetWrap();
                  self.tmuxUnwrapAbove(self.screens.active.cursor.y);
@@ -415,7 +415,7 @@ index bbf03f15f..62ccc4ad7 100644
              }
  
              // If our x is a wide char we need to delete the tail too.
-@@ -5161,7 +5234,7 @@ pub fn eraseLine(
+@@ -5174,7 +5247,7 @@ pub fn eraseLine(
              // vtmux: tmux's grid_clear_lines also unwraps the line above,
              // and empties the line (cellused 0).
              self.tmuxUnwrapAbove(self.screens.active.cursor.y);
@@ -424,7 +424,7 @@ index bbf03f15f..62ccc4ad7 100644
  
              break :complete .{ 0, self.cols };
          },
-@@ -7495,9 +7568,11 @@ test "Terminal: print over wide char at 0,0" {
+@@ -7529,9 +7602,11 @@ test "Terminal: print over wide char at 0,0" {
          try testing.expectEqual(Cell.Wide.narrow, cell.wide);
      }
      {
@@ -437,7 +437,7 @@ index bbf03f15f..62ccc4ad7 100644
          try testing.expectEqual(Cell.Wide.narrow, cell.wide);
      }
  
-@@ -7553,9 +7628,10 @@ test "Terminal: print over wide spacer tail" {
+@@ -7587,9 +7662,10 @@ test "Terminal: print over wide spacer tail" {
      try t.print('X');
  
      {
@@ -449,7 +449,7 @@ index bbf03f15f..62ccc4ad7 100644
          try testing.expectEqual(Cell.Wide.narrow, cell.wide);
      }
      {
-@@ -9161,9 +9237,11 @@ test "Terminal: overwrite multicodepoint grapheme clears grapheme data" {
+@@ -9195,9 +9271,11 @@ test "Terminal: overwrite multicodepoint grapheme clears grapheme data" {
      try testing.expectEqual(@as(usize, 0), page.graphemeCount());
  
      {
@@ -462,7 +462,7 @@ index bbf03f15f..62ccc4ad7 100644
      }
  }
  
-@@ -17603,6 +17681,141 @@ test "Terminal: cells used follow tmux's cellused (vtmux)" {
+@@ -17637,6 +17715,141 @@ test "Terminal: cells used follow tmux's cellused (vtmux)" {
      try testing.expectEqual(@as(size.CellCountInt, 0), used(&t, 2));
  }
  
@@ -605,7 +605,7 @@ index bbf03f15f..62ccc4ad7 100644
      const alloc = testing.allocator;
      const io_impl = testing.io;
 diff --git a/src/terminal/c/row.zig b/src/terminal/c/row.zig
-index c56498b4d..471b2e0e6 100644
+index c56498b..471b2e0 100644
 --- a/src/terminal/c/row.zig
 +++ b/src/terminal/c/row.zig
 @@ -51,6 +51,12 @@ pub const RowData = enum(c_int) {
@@ -641,7 +641,7 @@ index c56498b4d..471b2e0e6 100644
      }
  
 diff --git a/src/terminal/c/vtmux_state.zig b/src/terminal/c/vtmux_state.zig
-index 59997047a..b989b243f 100644
+index 5999704..b989b24 100644
 --- a/src/terminal/c/vtmux_state.zig
 +++ b/src/terminal/c/vtmux_state.zig
 @@ -316,6 +316,8 @@ fn rowFlags(row: *const Row) u8 {
@@ -679,10 +679,10 @@ index 59997047a..b989b243f 100644
  
  test "vtmux state: malformed pages and states are refused" {
 diff --git a/src/terminal/page.zig b/src/terminal/page.zig
-index 47483bef3..165eae15b 100644
+index 686130b..0e8db30 100644
 --- a/src/terminal/page.zig
 +++ b/src/terminal/page.zig
-@@ -952,6 +952,10 @@ pub const Page = struct {
+@@ -1013,6 +1013,10 @@ pub const Page = struct {
                  copy.semantic_prompt = dst_row.semantic_prompt.combine(
                      src_row.semantic_prompt,
                  );
@@ -693,7 +693,7 @@ index 47483bef3..165eae15b 100644
              }
  
              // Our cell offset remains the same
-@@ -1163,6 +1167,10 @@ pub const Page = struct {
+@@ -1238,6 +1242,10 @@ pub const Page = struct {
  
          // The source cells may have content.
          dst_row.blank = false;
@@ -704,7 +704,7 @@ index 47483bef3..165eae15b 100644
  
          // A partial move keeps the destination's other cells, so the row
          // needs a mark that covers both.
-@@ -2371,7 +2379,21 @@ pub const Row = packed struct(u64) {
+@@ -2446,7 +2454,21 @@ pub const Row = packed struct(u64) {
      /// from somewhere that does not keep it measures by its text.
      tmux_used: size.CellCountInt = 0,
  
@@ -727,7 +727,7 @@ index 47483bef3..165eae15b 100644
  
      /// The semantic prompt state of the row. See `semantic_prompt`.
      pub const SemanticPrompt = enum(u2) {
-@@ -2480,6 +2502,21 @@ pub const Row = packed struct(u64) {
+@@ -2555,6 +2577,21 @@ pub const Row = packed struct(u64) {
  
      /// vtmux: cells up to `end` (exclusive) have been written
      /// (grid_set_cell's `cellused` update).

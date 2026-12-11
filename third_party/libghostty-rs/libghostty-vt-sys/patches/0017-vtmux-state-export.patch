@@ -1,5 +1,5 @@
 diff --git a/include/ghostty/vt.h b/include/ghostty/vt.h
-index f83662bdf..b22c786bf 100644
+index f83662b..b22c786 100644
 --- a/include/ghostty/vt.h
 +++ b/include/ghostty/vt.h
 @@ -193,6 +193,7 @@ extern "C" {
@@ -12,7 +12,7 @@ index f83662bdf..b22c786bf 100644
  #ifdef __cplusplus
 diff --git a/include/ghostty/vt/vtmux_state.h b/include/ghostty/vt/vtmux_state.h
 new file mode 100644
-index 000000000..adcc99d2d
+index 0000000..adcc99d
 --- /dev/null
 +++ b/include/ghostty/vt/vtmux_state.h
 @@ -0,0 +1,325 @@
@@ -342,10 +342,10 @@ index 000000000..adcc99d2d
 +
 +#endif /* GHOSTTY_VT_VTMUX_STATE_H */
 diff --git a/src/lib_vt.zig b/src/lib_vt.zig
-index 3705ec601..ba32443b2 100644
+index dddea6e..a5cbc95 100644
 --- a/src/lib_vt.zig
 +++ b/src/lib_vt.zig
-@@ -358,6 +358,14 @@ comptime {
+@@ -360,6 +360,14 @@ comptime {
          @export(&c.terminal_grid_ref, .{ .name = "ghostty_terminal_grid_ref" });
          @export(&c.terminal_point_from_grid_ref, .{ .name = "ghostty_terminal_point_from_grid_ref" });
          @export(&c.terminal_grid_ref_track, .{ .name = "ghostty_terminal_grid_ref_track" });
@@ -361,7 +361,7 @@ index 3705ec601..ba32443b2 100644
          @export(&c.snapshot_encode_buf, .{ .name = "ghostty_snapshot_encode_buf" });
          @export(&c.snapshot_encode_alloc, .{ .name = "ghostty_snapshot_encode_alloc" });
 diff --git a/src/terminal/c/main.zig b/src/terminal/c/main.zig
-index 9f25a9cc9..1e5375117 100644
+index aee2da4..dc11fbe 100644
 --- a/src/terminal/c/main.zig
 +++ b/src/terminal/c/main.zig
 @@ -51,6 +51,7 @@ pub const style = @import("style.zig");
@@ -372,7 +372,7 @@ index 9f25a9cc9..1e5375117 100644
  
  // The full C API, unexported.
  pub const build_info = buildpkg.get;
-@@ -247,6 +248,14 @@ pub const snapshot_encode_alloc = snapshot.encode_alloc;
+@@ -249,6 +250,14 @@ pub const snapshot_encode_alloc = snapshot.encode_alloc;
  pub const snapshot_decoder_new = snapshot.decoder_new;
  pub const snapshot_decoder_new_buf = snapshot.decoder_new_buf;
  pub const snapshot_decoder_free = snapshot.decoder_free;
@@ -387,7 +387,7 @@ index 9f25a9cc9..1e5375117 100644
  pub const snapshot_decoder_set = snapshot.decoder_set;
  pub const snapshot_decoder_get = snapshot.decoder_get;
  pub const snapshot_decoder_get_multi = snapshot.decoder_get_multi;
-@@ -304,6 +313,7 @@ test {
+@@ -306,6 +315,7 @@ test {
      _ = style;
      _ = sys;
      _ = terminal;
@@ -397,7 +397,7 @@ index 9f25a9cc9..1e5375117 100644
      _ = unicode;
 diff --git a/src/terminal/c/vtmux_state.zig b/src/terminal/c/vtmux_state.zig
 new file mode 100644
-index 000000000..76bbdda58
+index 0000000..76bbdda
 --- /dev/null
 +++ b/src/terminal/c/vtmux_state.zig
 @@ -0,0 +1,1692 @@

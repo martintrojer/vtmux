@@ -1,5 +1,5 @@
 diff --git a/src/terminal/kitty/graphics_exec.zig b/src/terminal/kitty/graphics_exec.zig
-index e538f9095..13d91bb1c 100644
+index dc5156b..1d26934 100644
 --- a/src/terminal/kitty/graphics_exec.zig
 +++ b/src/terminal/kitty/graphics_exec.zig
 @@ -184,6 +184,8 @@ fn query(
@@ -11,7 +11,7 @@ index e538f9095..13d91bb1c 100644
  
      var img = loading.complete(alloc) catch |err| {
          encodeError(&result, err);
-@@ -1136,12 +1138,17 @@ fn vtmuxInit(
+@@ -1141,12 +1143,17 @@ fn vtmuxInit(
      cmd: *const Command,
  ) !LoadingImage {
      const t = cmd.transmission().?;
@@ -32,7 +32,7 @@ index e538f9095..13d91bb1c 100644
          try loading.data.ensureTotalCapacityPrecise(alloc, cmd.data.len);
          try loading.addData(alloc, cmd.data);
 diff --git a/src/terminal/kitty/graphics_image.zig b/src/terminal/kitty/graphics_image.zig
-index baca9d56d..31afc62a6 100644
+index 63e76f9..26ec7d1 100644
 --- a/src/terminal/kitty/graphics_image.zig
 +++ b/src/terminal/kitty/graphics_image.zig
 @@ -48,6 +48,12 @@ pub const LoadingImage = struct {

@@ -1,8 +1,8 @@
 diff --git a/src/terminal/Terminal.zig b/src/terminal/Terminal.zig
-index f66449c4c..53b5f6c04 100644
+index 23027b8..4c65ae8 100644
 --- a/src/terminal/Terminal.zig
 +++ b/src/terminal/Terminal.zig
-@@ -2150,10 +2150,10 @@ pub fn print(self: *Terminal, c: u21) !void {
+@@ -2154,10 +2154,10 @@ pub fn print(self: *Terminal, c: u21) !void {
      // Attach zero-width characters to our cell as grapheme data.
      if (width == 0) {
          @branchHint(.unlikely);

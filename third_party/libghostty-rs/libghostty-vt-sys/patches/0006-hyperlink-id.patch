@@ -1,5 +1,5 @@
 diff --git a/include/ghostty/vt/grid_ref.h b/include/ghostty/vt/grid_ref.h
-index 31ebb81eb..7d9558b0a 100644
+index 31ebb81..7d9558b 100644
 --- a/include/ghostty/vt/grid_ref.h
 +++ b/include/ghostty/vt/grid_ref.h
 @@ -243,6 +243,26 @@ GHOSTTY_API GhosttyResult ghostty_grid_ref_hyperlink_uri(
@@ -30,10 +30,10 @@ index 31ebb81eb..7d9558b0a 100644
   * Get the style of the cell at the grid reference's position.
   *
 diff --git a/src/lib_vt.zig b/src/lib_vt.zig
-index 8a462a1f8..e33c371ef 100644
+index 26e1aad..efb8082 100644
 --- a/src/lib_vt.zig
 +++ b/src/lib_vt.zig
-@@ -391,6 +391,7 @@ comptime {
+@@ -393,6 +393,7 @@ comptime {
          @export(&c.grid_ref_graphemes, .{ .name = "ghostty_grid_ref_graphemes" });
          @export(&c.grid_ref_row_cells, .{ .name = "ghostty_grid_ref_row_cells" });
          @export(&c.grid_ref_hyperlink_uri, .{ .name = "ghostty_grid_ref_hyperlink_uri" });
@@ -42,7 +42,7 @@ index 8a462a1f8..e33c371ef 100644
          @export(&c.tracked_grid_ref_free, .{ .name = "ghostty_tracked_grid_ref_free" });
          @export(&c.tracked_grid_ref_has_value, .{ .name = "ghostty_tracked_grid_ref_has_value" });
 diff --git a/src/terminal/c/grid_ref.zig b/src/terminal/c/grid_ref.zig
-index ebb74faf6..85c9c7ac5 100644
+index ebb74fa..85c9c7a 100644
 --- a/src/terminal/c/grid_ref.zig
 +++ b/src/terminal/c/grid_ref.zig
 @@ -168,6 +168,44 @@ pub fn grid_ref_hyperlink_uri(
@@ -91,10 +91,10 @@ index ebb74faf6..85c9c7ac5 100644
      ref_: ?*const CGridRef,
      out: ?*style_c.Style,
 diff --git a/src/terminal/c/main.zig b/src/terminal/c/main.zig
-index 57fca67e5..53a0ea929 100644
+index 7acd7bb..57a3e44 100644
 --- a/src/terminal/c/main.zig
 +++ b/src/terminal/c/main.zig
-@@ -265,6 +265,7 @@ pub const grid_ref_row = grid_ref.grid_ref_row;
+@@ -267,6 +267,7 @@ pub const grid_ref_row = grid_ref.grid_ref_row;
  pub const grid_ref_graphemes = grid_ref.grid_ref_graphemes;
  pub const grid_ref_row_cells = grid_ref.grid_ref_row_cells;
  pub const grid_ref_hyperlink_uri = grid_ref.grid_ref_hyperlink_uri;

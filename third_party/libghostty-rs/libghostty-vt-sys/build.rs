@@ -4,7 +4,7 @@ use std::process::Command;
 
 /// vtmux: the libghostty-vt release this crate builds (a `vt-<version>`
 /// tag of Ghostty; VENDOR.md says how to move to the next one).
-const GHOSTTY_VERSION: &str = "1.0.2";
+const GHOSTTY_VERSION: &str = "1.1.0";
 
 /// vtmux: where the release files are downloaded from, unless
 /// `GHOSTTY_RELEASE_URL` names a mirror of the directory, or
@@ -16,13 +16,13 @@ const GHOSTTY_RELEASES: &str = "https://release.files.ghostty.org/libghostty-vt"
 /// `SHA256SUMS`, which its minisign key signs), checked before anything is
 /// extracted. Bump with `GHOSTTY_VERSION`.
 const GHOSTTY_SOURCE_SHA256: &str =
-    "1dcafa8a3357f3a6bbf4f2696e61de611400c5469518716793dfffd35f008b3e";
+    "e6bc7f1299b57c74c61fbf8d8a05cc102974d0a848731dae568bb7a362eee570";
 
 /// vtmux: SHA-256 of `libghostty-vt-<version>-deps.tar.gz`, every Zig
 /// package the library needs, unpacked by package hash: `zig build
 /// --system` reads it, so Zig fetches nothing.
 const GHOSTTY_DEPS_SHA256: &str =
-    "c56156dbea82fdf71f13bf0d704cdf4393b6a04208d7f9691e0d7f60c7f9ca4d";
+    "a4165a3ad16193a0740eb77d1b1379d43cfd90f42d42a89bf74ce21794eb5ac8";
 
 /// vtmux: the Zig the release's `build.zig.zon` asks for
 /// (`minimum_zig_version`; Zig breaks its build API between minor versions,

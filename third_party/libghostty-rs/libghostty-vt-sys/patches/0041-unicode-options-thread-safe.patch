@@ -1,5 +1,5 @@
 diff --git a/include/ghostty/vt/unicode.h b/include/ghostty/vt/unicode.h
-index 56e6785f4..e3f04f345 100644
+index 56e6785..e3f04f3 100644
 --- a/include/ghostty/vt/unicode.h
 +++ b/include/ghostty/vt/unicode.h
 @@ -171,8 +171,9 @@ typedef struct {
@@ -26,10 +26,10 @@ index 56e6785f4..e3f04f345 100644
  GHOSTTY_API void ghostty_unicode_set_tmux_clusters(bool enabled, bool vs16_wide);
  
 diff --git a/src/terminal/Terminal.zig b/src/terminal/Terminal.zig
-index 8ada53651..7dd175a93 100644
+index 1b3319b..ff98f9d 100644
 --- a/src/terminal/Terminal.zig
 +++ b/src/terminal/Terminal.zig
-@@ -798,13 +798,17 @@ fn printSliceFast(
+@@ -802,13 +802,17 @@ fn printSliceFast(
      // immediately eligible for the narrow fill with no further
      // checks.
      const cp0 = cps[0];
@@ -49,7 +49,7 @@ index 8ada53651..7dd175a93 100644
          if (cp0 == 0x3164) return 0;
          if (cp0 < 0xA0 or cp0 > 0xFF) break :tmux;
          if (screen.cursor.pending_wrap) return 0;
-@@ -869,7 +873,7 @@ fn printSliceFast(
+@@ -873,7 +877,7 @@ fn printSliceFast(
          if (prev.hasGrapheme()) return 0;
  
          // vtmux: with tmux's clustering, its rules decide.
@@ -58,7 +58,7 @@ index 8ada53651..7dd175a93 100644
              if (unicode.tmuxMayJoin(prev.content.codepoint.data, @intCast(cp0))) return 0;
              break :gate;
          }
-@@ -890,7 +894,7 @@ fn printSliceFast(
+@@ -894,7 +898,7 @@ fn printSliceFast(
      // specialized at comptime by width class, so this switch selects
      // between the two instantiations rather than passing the width
      // through as an argument.
@@ -67,7 +67,7 @@ index 8ada53651..7dd175a93 100644
          1 => self.printSliceFill(
              .narrow,
              linked,
-@@ -930,13 +934,17 @@ const PrintSliceWidth = enum(u1) {
+@@ -934,13 +938,17 @@ const PrintSliceWidth = enum(u1) {
  
  /// Whether a codepoint above 0xFF is eligible for the batched print
  /// fast path with the given width class.
@@ -87,7 +87,7 @@ index 8ada53651..7dd175a93 100644
          .narrow => 1,
          .wide => 2,
      });
-@@ -1059,6 +1067,10 @@ fn printSliceFill(
+@@ -1063,6 +1071,10 @@ fn printSliceFill(
      allow_unicode: bool,
  ) !usize {
      const screen: *Screen = self.screens.active;
@@ -98,7 +98,7 @@ index 8ada53651..7dd175a93 100644
      const charset_table: ?[]const u16 = switch (screen.charset.charsets.get(screen.charset.gl)) {
          .utf8, .ascii => null,
          else => |set| charsets.table(set),
-@@ -1099,7 +1111,9 @@ fn printSliceFill(
+@@ -1103,7 +1115,9 @@ fn printSliceFill(
              if (simd.lanes(u32)) |lanes| {
                  const V = @Vector(lanes, u32);
                  const lo: V = @splat(0x10);
@@ -109,7 +109,7 @@ index 8ada53651..7dd175a93 100644
                  while (idx + lanes <= cps.len) {
                      const v: V = cps[idx..][0..lanes].*;
                      // vtmux: stop at 0x80; the scalar loop below takes
-@@ -1118,18 +1132,22 @@ fn printSliceFill(
+@@ -1122,18 +1136,22 @@ fn printSliceFill(
          while (idx < cps.len) : (idx += 1) {
              const cp = cps[idx];
              if (comptime width == .narrow) {
@@ -135,7 +135,7 @@ index 8ada53651..7dd175a93 100644
                      if (!unicode.tmuxMayJoin(@intCast(cps[idx - 1]), @intCast(cp))) {
                          run_ascii = false;
                          continue;
-@@ -2011,12 +2029,18 @@ const TmuxCombine = enum {
+@@ -2015,12 +2033,18 @@ const TmuxCombine = enum {
      joined_wide,
  };
  
@@ -157,7 +157,7 @@ index 8ada53651..7dd175a93 100644
      const alone: TmuxCombine = if (zero_width) .dropped else .own;
  
      const base: u21 = prev.content.codepoint.data;
-@@ -2098,9 +2122,14 @@ pub fn print(self: *Terminal, c: u21) !void {
+@@ -2102,9 +2126,14 @@ pub fn print(self: *Terminal, c: u21) !void {
      else
          self.scrolling_region.right + 1;
  
@@ -173,7 +173,7 @@ index 8ada53651..7dd175a93 100644
  
      // Perform grapheme clustering if grapheme support is enabled (mode 2027).
      // This is MUCH slower than the normal path so the conditional below is
-@@ -2108,7 +2137,7 @@ pub fn print(self: *Terminal, c: u21) !void {
+@@ -2112,7 +2141,7 @@ pub fn print(self: *Terminal, c: u21) !void {
      // as quickly as possible.
      // vtmux: with tmux's clustering, 0x80-0xFF can join a cell too (one
      // that ends with a ZWJ).
@@ -182,7 +182,7 @@ index 8ada53651..7dd175a93 100644
          self.modes.get(.grapheme_cluster) and
          self.screens.active.cursor.x > 0)
      grapheme: {
-@@ -2156,8 +2185,8 @@ pub fn print(self: *Terminal, c: u21) !void {
+@@ -2160,8 +2189,8 @@ pub fn print(self: *Terminal, c: u21) !void {
          // cell becomes two columns. A cell in the last column stays one
          // column: tmux makes it two with its padding past the edge
          // (screen_write_combine), where Ghostty has no cell.
@@ -193,7 +193,7 @@ index 8ada53651..7dd175a93 100644
                  .own => break :grapheme,
                  .dropped => return,
                  .joined => .no_change,
-@@ -2336,7 +2365,7 @@ pub fn print(self: *Terminal, c: u21) !void {
+@@ -2340,7 +2369,7 @@ pub fn print(self: *Terminal, c: u21) !void {
      const width: usize = if (c >= 0x80 and c <= 0x9F)
          0
      else
@@ -203,7 +203,7 @@ index 8ada53651..7dd175a93 100644
      // Note: it is possible to have a width of "3" and a width of "-1" from
      // uucode.x's wcwidth. We should look into those cases and handle them
 diff --git a/src/terminal/c/unicode.zig b/src/terminal/c/unicode.zig
-index e3de5f403..91bbc15fc 100644
+index e3de5f4..91bbc15 100644
 --- a/src/terminal/c/unicode.zig
 +++ b/src/terminal/c/unicode.zig
 @@ -36,7 +36,7 @@ test "set_width_overrides" {
@@ -225,16 +225,16 @@ index e3de5f403..91bbc15fc 100644
  
  /// vtmux: tmux's clustering for mode 2027 (see `unicode.setTmuxClusters`).
 diff --git a/src/unicode/main.zig b/src/unicode/main.zig
-index 49f7ed6e2..5bcde1bff 100644
+index 02e115e..c504640 100644
 --- a/src/unicode/main.zig
 +++ b/src/unicode/main.zig
 @@ -1,3 +1,5 @@
 +const std = @import("std");
 +
  pub const lut = @import("lut.zig");
+ pub const utf8 = @import("utf8.zig");
  
- const grapheme = @import("grapheme.zig");
-@@ -36,26 +38,82 @@ pub const WidthRange = extern struct {
+@@ -37,26 +39,82 @@ pub const WidthRange = extern struct {
      width: u8,
  };
  
@@ -328,7 +328,7 @@ index 49f7ed6e2..5bcde1bff 100644
          if (cp < r.first) {
              hi = mid;
          } else if (cp > r.last) {
-@@ -68,38 +126,72 @@ fn widthOverrideSlow(cp: u21) ?u2 {
+@@ -69,38 +127,72 @@ fn widthOverrideSlow(cp: u21) ?u2 {
  }
  
  /// vtmux: replace the width overrides with a copy of `ranges` (sorted by

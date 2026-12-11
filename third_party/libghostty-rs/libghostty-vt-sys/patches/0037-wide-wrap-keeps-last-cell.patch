@@ -1,8 +1,8 @@
 diff --git a/src/terminal/Terminal.zig b/src/terminal/Terminal.zig
-index 62ccc4ad7..5d15720d8 100644
+index f6354ea..bc095c4 100644
 --- a/src/terminal/Terminal.zig
 +++ b/src/terminal/Terminal.zig
-@@ -1222,10 +1222,20 @@ fn printSliceFill(
+@@ -1226,10 +1226,20 @@ fn printSliceFill(
                  // map is full, print() grows the page for it.
                  if (linked and page.hyperlinkCellsFree() == 0) break;
  
@@ -24,7 +24,7 @@ index 62ccc4ad7..5d15720d8 100644
                  }
                  cursor.page_row.markWritten();
                  if (style_id != style.default_id) cursor.page_row.styled = true;
-@@ -1661,14 +1671,19 @@ fn printSliceMixed(
+@@ -1665,14 +1675,19 @@ fn printSliceMixed(
              // that the cell is simple, in our style or the default one.
              .wide_at_edge => {
                  var spacer = template;
@@ -47,7 +47,7 @@ index 62ccc4ad7..5d15720d8 100644
                      cursor.page_row,
                      cursor.page_cell[0..1],
                      link_id,
-@@ -2431,7 +2446,43 @@ pub fn print(self: *Terminal, c: u21) !void {
+@@ -2435,7 +2450,43 @@ pub fn print(self: *Terminal, c: u21) !void {
                      // a page resize during printCell then it'll fail
                      // integrity checks.
                      self.screens.active.cursor.page_row.wrap = true;
@@ -92,7 +92,7 @@ index 62ccc4ad7..5d15720d8 100644
                  } else {
                      self.writeCell(0, .narrow);
                  }
-@@ -7519,6 +7570,110 @@ test "Terminal: print wide char at edge creates spacer head" {
+@@ -7553,6 +7604,110 @@ test "Terminal: print wide char at edge creates spacer head" {
      try testing.expect(t.isDirty(.{ .screen = .{ .x = 0, .y = 1 } }));
  }
  
@@ -203,7 +203,7 @@ index 62ccc4ad7..5d15720d8 100644
  test "Terminal: print wide char with 1-column width" {
      const alloc = testing.allocator;
      const io_impl = testing.io;
-@@ -10113,11 +10268,11 @@ test "Terminal: print wide char at right edge with hyperlink" {
+@@ -10147,11 +10302,11 @@ test "Terminal: print wide char at right edge with hyperlink" {
      try testing.expectEqual(@as(usize, 1), t.screens.active.cursor.y);
      try testing.expectEqual(@as(usize, 2), t.screens.active.cursor.x);
  

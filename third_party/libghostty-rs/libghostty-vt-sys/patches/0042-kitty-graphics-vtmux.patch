@@ -1,5 +1,5 @@
 diff --git a/include/ghostty/vt/vtmux_state.h b/include/ghostty/vt/vtmux_state.h
-index c7fdfc83b..aeceac3f4 100644
+index c7fdfc8..aeceac3 100644
 --- a/include/ghostty/vt/vtmux_state.h
 +++ b/include/ghostty/vt/vtmux_state.h
 @@ -25,6 +25,7 @@
@@ -40,10 +40,10 @@ index c7fdfc83b..aeceac3f4 100644
  }
  #endif
 diff --git a/src/lib_vt.zig b/src/lib_vt.zig
-index 44fe92e04..26e1e17ca 100644
+index 303b37a..c330d6c 100644
 --- a/src/lib_vt.zig
 +++ b/src/lib_vt.zig
-@@ -377,6 +377,9 @@ comptime {
+@@ -379,6 +379,9 @@ comptime {
          @export(&c.vtmux_set_alternate_saved, .{ .name = "ghostty_vtmux_set_alternate_saved" });
          @export(&c.vtmux_primary_size, .{ .name = "ghostty_vtmux_primary_size" });
          @export(&c.vtmux_importer_primary_size, .{ .name = "ghostty_vtmux_importer_primary_size" });
@@ -54,7 +54,7 @@ index 44fe92e04..26e1e17ca 100644
          @export(&c.snapshot_encode_buf, .{ .name = "ghostty_snapshot_encode_buf" });
          @export(&c.snapshot_encode_alloc, .{ .name = "ghostty_snapshot_encode_alloc" });
 diff --git a/src/terminal/c/kitty_graphics.zig b/src/terminal/c/kitty_graphics.zig
-index ae9741526..99788e750 100644
+index ae97415..99788e7 100644
 --- a/src/terminal/c/kitty_graphics.zig
 +++ b/src/terminal/c/kitty_graphics.zig
 @@ -563,6 +563,53 @@ pub fn placement_viewport_pos(
@@ -112,10 +112,10 @@ index ae9741526..99788e750 100644
      iter_: PlacementIterator,
      image_: ImageHandle,
 diff --git a/src/terminal/c/main.zig b/src/terminal/c/main.zig
-index 0561edf61..1e0ff58e3 100644
+index e91aedd..9223324 100644
 --- a/src/terminal/c/main.zig
 +++ b/src/terminal/c/main.zig
-@@ -266,6 +266,9 @@ pub const vtmux_alternate_saved = vtmux_state.alternate_saved;
+@@ -268,6 +268,9 @@ pub const vtmux_alternate_saved = vtmux_state.alternate_saved;
  pub const vtmux_set_alternate_saved = vtmux_state.set_alternate_saved;
  pub const vtmux_primary_size = vtmux_state.primary_size;
  pub const vtmux_importer_primary_size = vtmux_state.importer_primary_size;
@@ -126,7 +126,7 @@ index 0561edf61..1e0ff58e3 100644
  pub const snapshot_decoder_get = snapshot.decoder_get;
  pub const snapshot_decoder_get_multi = snapshot.decoder_get_multi;
 diff --git a/src/terminal/c/vtmux_state.zig b/src/terminal/c/vtmux_state.zig
-index b989b243f..250d54a99 100644
+index b989b24..250d54a 100644
 --- a/src/terminal/c/vtmux_state.zig
 +++ b/src/terminal/c/vtmux_state.zig
 @@ -14,6 +14,7 @@ const lib = @import("../lib.zig");
