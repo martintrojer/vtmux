@@ -9,7 +9,7 @@ tmux 3.8a, reimplemented in Rust on [libghostty-vt](https://github.com/ghostty-o
 vtmux is tmux 3.8a to everything that talks to it: the same commands, options, formats, hooks, key tables, control mode and error messages, byte for byte where scripts can see them.
 
 - **tmux's own test suite:** 179 of its 182 regress tests pass; 2 flaky tests are scored separately and 1 is an expected failure (recorded).
-- **A behaviour oracle:** 465 scenarios recorded from real tmux 3.8a (screens, output, formats, control-mode streams) are checked against vtmux, with explicit divergences recorded in [compat/DIVERGENCES.md](https://github.com/martintrojer/vtmux/blob/main/compat/DIVERGENCES.md); 459 of them also replay with live upgrades inserted between steps.
+- **A behaviour oracle:** 467 scenarios recorded from real tmux 3.8a (screens, output, formats, control-mode streams) are checked against vtmux, with explicit divergences recorded in [compat/DIVERGENCES.md](https://github.com/martintrojer/vtmux/blob/main/compat/DIVERGENCES.md); 459 of them also replay with live upgrades inserted between steps.
 - **Your terminal:** Ghostty, WezTerm, foot, kitty, Alacritty, rio, xterm and some 2,600 other terminals from ncurses' database work out of the box, with the same features and colours tmux gives them, even on a host that has no terminfo entry for yours.
 - **Your setup:** a real `.tmux.conf` with TPM plugins gives the same options, key bindings, hooks and screens as tmux 3.8a on macOS and Linux.
 - **Restores across reboots:** tmux-resurrect and tmux-continuum work as with tmux, and a save made under either restores under the other.

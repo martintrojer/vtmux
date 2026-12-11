@@ -201,10 +201,11 @@ fn guarded(rebuild: impl FnOnce() -> io::Result<Server>) -> Result<Server, Strin
 fn writer_meta(bytes: &[u8], snapshot_fd: RawFd) -> Option<snap::Meta> {
     let version = snap::version(bytes).ok()?;
     let body = bytes.get(snap::HEADER_LEN..)?;
-    let len = u64::from_le_bytes(bytes[12..20].try_into().ok()?);
-    if !(snap::MIN_VERSION..=snap::FORMAT_VERSION).contains(&version) || len != body.len() as u64 {
+    let len = usize::try_from(u64::from_le_bytes(bytes[12..20].try_into().ok()?)).ok()?;
+    if !(snap::MIN_VERSION..=snap::FORMAT_VERSION).contains(&version) {
         return None;
     }
+    let body = body.get(..len)?;
     let cx = snap::wire::Ctx::for_input(version, body.len());
     let mut r = snap::wire::Reader::new(body);
     let mut meta = snap::Meta::default();

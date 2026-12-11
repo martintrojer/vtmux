@@ -4719,10 +4719,7 @@ impl Server {
                 cy.min(screen.rows.saturating_sub(1)),
             ));
         }
-        let nocursor = self
-            .clients
-            .get(&id)
-            .is_some_and(|c| c.status.nocursor());
+        let nocursor = self.clients.get(&id).is_some_and(|c| c.status.nocursor());
         screen.cursor_visible = content.cursor_visible && !nocursor;
     }
 

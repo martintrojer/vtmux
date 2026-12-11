@@ -21,8 +21,8 @@ Mechanically. The gate (`scripts/check.sh`) runs all of this:
 | Check | What it does | Today |
 |---|---|---|
 | tmux's own test suite | the `regress/` tests from the 3.8a tag, against vtmux (patched only as `compat/patches/` records) | 179 of 182 pass, 2 flaky ones are scored separately, 1 expected failure is recorded with its reason (it greps tmux's debug log) |
-| Behaviour oracle | scenarios recorded once from real tmux 3.8a (CLI output, control-mode streams, screens compared as grids), replayed against vtmux | 465 scenarios; any mismatch fails the gate |
-| Live upgrade | the same replay with vtmux upgrading itself in place after every third step, and after every step for a short list of scenarios (in `scripts/check.sh`) | 459 of 465 run with upgrades; 6 skipped, each with the reason written down |
+| Behaviour oracle | scenarios recorded once from real tmux 3.8a (CLI output, control-mode streams, screens compared as grids), replayed against vtmux | 467 scenarios; any mismatch fails the gate |
+| Live upgrade | the same replay with vtmux upgrading itself in place after every third step, and after every step for a short list of scenarios (in `scripts/check.sh`) | 459 of 467 run with upgrades; 6 skipped, each with the reason written down |
 | Divergences | every intended difference from tmux, with evidence, in [compat/DIVERGENCES.md](../compat/DIVERGENCES.md) | 81 entries: 22 tmux bugs not copied, 28 not done yet, 6 opt-in extensions, 11 other deliberate differences, 14 closed (vtmux matches tmux) |
 | Lints and unit tests | `cargo fmt`, `clippy` pedantic with warnings as errors, the workspace's tests | about 1,600 `#[test]`s |
 | CI | the whole gate | Linux on every push; macOS on main, pull requests and weekly |
@@ -36,7 +36,7 @@ From a checkout, after `mise trust && mise install`:
 ```sh
 mise exec -- cargo xtask ref-tmux        # build the reference tmux 3.8a
 mise exec -- cargo xtask regress         # tmux's own tests against vtmux
-mise exec -- cargo xtask oracle replay   # the 465 scenarios
+mise exec -- cargo xtask oracle replay   # the 467 scenarios
 mise exec -- cargo xtask oracle replay --upgrade-every 3
 mise exec -- bash scripts/check.sh       # the whole gate, as CI runs it
 ```
