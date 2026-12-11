@@ -10,6 +10,7 @@ even when false, so `am` and `bce` always are) and records:
   names    the `tty_term_codes` names the entry has (`#{I/c:name}`)
   off      the flags among them that are false
   colours  `colors`
+  ncv      `ncv` (`no_color_video`)
   strings  the values of STRINGS, the capabilities vtmux writes or decodes,
            with padding removed as `tty_term_strip` does
 Each terminal is read in a child process (curses' setupterm runs once).
@@ -166,7 +167,7 @@ def main():
         note = None
         if name in carried:
             c = carried[name]
-            names_, off, colours = c['names'], c['off'], c['colours']
+            names_, off, colours, ncv = c['names'], c['off'], c['colours'], c.get('ncv')
             strings = [tuple(kv) for kv in c['strings']]
         else:
             caps = read_all[name]
@@ -176,11 +177,12 @@ def main():
             names_ = [c for c in order if c in caps]
             off = [c for c in names_ if caps[c][0] == 'f' and caps[c][1] == 0]
             colours = caps['colors'][1] if 'colors' in caps else None
+            ncv = caps['ncv'][1] if 'ncv' in caps else None
             strings = [(c, strip(caps[c][1])) for c in STRINGS if c in caps]
         if any(ord(ch) >= 0x80 for _, v in strings for ch in v):
             eight_bit.append(name)
             continue
-        entries.append((name, names_, off, colours, strings, note))
+        entries.append((name, names_, off, colours, ncv, strings, note))
 
     consts = []
     # The table is big, so it is stored small: `names` is a bit set over ALL, and
@@ -193,7 +195,7 @@ def main():
     print('%d terminals; left out: %d with 8-bit bytes in a kept string, %d generic, %d hardcopy'
           % (len(entries), len(eight_bit), len(generic), len(hardcopy)), file=sys.stderr)
     rows = []
-    for name, names_, off, colours, strings, note in entries:
+    for name, names_, off, colours, ncv, strings, note in entries:
         bits = [0] * words
         for c in names_:
             bits[index[c] // 64] |= 1 << (index[c] % 64)
@@ -215,8 +217,9 @@ def main():
         s_ = listed[key]
         o = '&[%s]' % ', '.join('"%s"' % c for c in off)
         doc = '    // %s\n' % note if note else ''
-        rows.append('%s    ("%s", Entry { names: %s, off: %s, colours: %s, strings: %s }),\n' % (
-            doc, name, n, o, 'None' if colours is None else 'Some({:_})'.format(colours), s_))
+        rows.append('%s    ("%s", Entry { names: %s, off: %s, colours: %s, ncv: %s, strings: %s }),\n' % (
+            doc, name, n, o, 'None' if colours is None else 'Some({:_})'.format(colours),
+            'None' if ncv is None else 'Some({:_})'.format(ncv), s_))
     assert len(pool) < 1 << 16
     consts.append('#[rustfmt::skip]\npub(super) const POOL: &[(Cap, &str)] = &[%s];\n' % ', '.join(
         '("%s", %s)' % (k, rust_str(v)) for k, v in pool))
@@ -242,6 +245,8 @@ pub(super) struct Entry {
     pub(super) off: &'static [Cap],
     /// `colors`.
     pub(super) colours: Option<u32>,
+    /// `ncv` (`no_color_video`).
+    pub(super) ncv: Option<u32>,
     /// The strings vtmux writes or decodes, padding removed (`tty_term_strip`):
     /// indices into `POOL`.
     pub(super) strings: &'static [u16],

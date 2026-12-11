@@ -111,6 +111,9 @@ pub struct Attrs {
     pub underline_palette: bool,
     /// `Smol`.
     pub overline: bool,
+    /// `ncv` (`no_color_video`): bitmask of attributes stripped when fg or
+    /// bg is not default (`tty_check_ncv`, tty.c).
+    pub ncv: u32,
 }
 impl Attrs {
     /// What xterm-256color has.
@@ -129,6 +132,7 @@ impl Attrs {
         underline_rgb: false,
         underline_palette: false,
         overline: false,
+        ncv: 0,
     };
 
     #[must_use]
@@ -159,6 +163,7 @@ impl Attrs {
             underline_rgb: term.has_name("Setulc"),
             underline_palette: term.has_name("Setulc1"),
             overline: term.has_name("Smol"),
+            ncv: term.ncv(),
         }
     }
 }
@@ -1131,6 +1136,16 @@ fn set_attrs(out: &mut String, current: &mut Style, wanted: Style, caps: Caps) {
     };
     let (fg, bright) = colour::tty::check_fg(core_colour(wanted.fg), core_colour(wanted.bg), depth);
     let bg = colour::tty::check_bg(core_colour(wanted.bg), depth);
+    // tty_check_ncv (tty.c): strip attributes incompatible with colour when
+    // either foreground or background is not the default colour.
+    let a = caps.attrs;
+    let ncv = if matches!(fg, Colour::Default | Colour::Terminal)
+        && matches!(bg, Colour::Default | Colour::Terminal)
+    {
+        0
+    } else {
+        a.ncv
+    };
     // tty_colours_fg/bg: a colour below 16 goes through `setaf`/`setab`,
     // which writes nothing on a terminal without it; under
     // `TERM_256COLOURS` aixterm and palette colours are written directly.
@@ -1142,32 +1157,35 @@ fn set_attrs(out: &mut String, current: &mut Style, wanted: Style, caps: Caps) {
     let (fg, bg) = (written(fg, caps.setaf), written(bg, caps.setab));
     // tty_attributes (tty.c:2727-2758): each with the terminal's
     // capability, nothing without it; italics by tty_set_italics.
-    let a = caps.attrs;
     let italics = if a.italics && !a.italics_as_standout {
         Some(3)
     } else {
         a.standout
     };
+    let underline = if ncv & 2 != 0 {
+        Underline::None
+    } else {
+        wanted.underline
+    };
     // A double, curly, dotted or dashed underline is `Smulx` with its
     // number; a terminal without it gets a plain one (D-058), where tmux
     // writes nothing (tty.c:2735-2743).
-    let styled = match wanted.underline {
+    let styled = match underline {
         Underline::Double => 2,
         Underline::Curly => 3,
         Underline::Dotted => 4,
         Underline::Dashed => 5,
         Underline::None | Underline::Single => 0,
     };
-    let plain_underline =
-        wanted.underline == Underline::Single || (styled != 0 && !a.underline_styles);
+    let plain_underline = underline == Underline::Single || (styled != 0 && !a.underline_styles);
     for (on, code) in [
-        ((wanted.bold || bright) && a.bold, Some(1)),
-        (wanted.faint && a.dim, Some(2)),
-        (wanted.italic, italics),
+        ((wanted.bold || bright) && ncv & 32 == 0 && a.bold, Some(1)),
+        (wanted.faint && ncv & 16 == 0 && a.dim, Some(2)),
+        (wanted.italic && ncv & 32768 == 0, italics),
         (plain_underline && a.underline, Some(4)),
-        (wanted.blink && a.blink, Some(5)),
-        (inverse, a.reverse),
-        (wanted.invisible && a.invisible, Some(8)),
+        (wanted.blink && ncv & 8 == 0 && a.blink, Some(5)),
+        (inverse && ncv & 4 == 0, a.reverse),
+        (wanted.invisible && ncv & 64 == 0 && a.invisible, Some(8)),
         (wanted.strikethrough && a.strikethrough, Some(9)),
         (wanted.overline && a.overline, Some(53)),
     ] {
@@ -1615,6 +1633,115 @@ mod tests {
         let vt100 = frame_of("vt100", false);
         let want = ["\x1b[1m", "", "\x1b[7m", "\x1b[5m", "\x1b[7m", "", ""];
         assert!(vt100.contains(&run(want)), "{vt100:?}");
+    }
+
+    /// `tty_check_ncv` (tty.c): when `ncv` is set and either foreground or
+    /// background is not the default colour, the matching attributes are
+    /// stripped; when both are default, all attributes are preserved.
+    #[test]
+    fn ncv_strips_attributes_only_with_non_default_colour() {
+        let all_ncv = 2 | 4 | 8 | 16 | 32 | 64 | 32768;
+        let frame = |seq: &[u8], attrs: Attrs| {
+            let mut pane = vtmux_vt::PaneTerm::new(10, 1, 0);
+            pane.feed(seq);
+            let caps = Caps {
+                attrs,
+                ..test_caps()
+            };
+            String::from_utf8(Compositor::default().frame(vtmux_vt::snapshot(&pane), caps)).unwrap()
+        };
+        let rich_attrs = Attrs {
+            underline_styles: true,
+            overline: true,
+            ncv: all_ncv,
+            ..Attrs::XTERM
+        };
+        // Default fg and bg: every attribute is preserved even with all ncv bits set.
+        let default_col = frame(b"\x1b[1;2;3;4;5;7;8;9;53mA\x1b[0;4:3mB", rich_attrs);
+        for code in [
+            "\x1b[1m",
+            "\x1b[2m",
+            "\x1b[3m",
+            "\x1b[4m",
+            "\x1b[5m",
+            "\x1b[7m",
+            "\x1b[8m",
+            "\x1b[9m",
+            "\x1b[53m",
+            "\x1b[4:3m",
+        ] {
+            assert!(
+                default_col.contains(code),
+                "default colour should keep {code:?}: {default_col:?}"
+            );
+        }
+        // Non-default fg: all ncv-masked attributes (including styled underline) are stripped;
+        // strikethrough and overline remain.
+        let red_fg = frame(b"\x1b[31;1;2;3;4;5;7;8;9;53mA\x1b[0;31;4:3mB", rich_attrs);
+        for stripped in [
+            "\x1b[1m",
+            "\x1b[2m",
+            "\x1b[3m",
+            "\x1b[4m",
+            "\x1b[5m",
+            "\x1b[7m",
+            "\x1b[8m",
+            "\x1b[4:3m",
+        ] {
+            assert!(
+                !red_fg.contains(stripped),
+                "non-default fg should strip {stripped:?}: {red_fg:?}"
+            );
+        }
+        assert!(red_fg.contains("\x1b[9m"), "{red_fg:?}");
+        assert!(red_fg.contains("\x1b[53m"), "{red_fg:?}");
+        assert!(red_fg.contains("\x1b[31m"), "{red_fg:?}");
+        // Non-default bg (with default fg): also strips ncv-masked attributes.
+        let blue_bg = frame(b"\x1b[44;1;2;3;4;5;7;8mA", rich_attrs);
+        for stripped in [
+            "\x1b[1m", "\x1b[2m", "\x1b[3m", "\x1b[4m", "\x1b[5m", "\x1b[7m", "\x1b[8m",
+        ] {
+            assert!(
+                !blue_bg.contains(stripped),
+                "non-default bg should strip {stripped:?}: {blue_bg:?}"
+            );
+        }
+        assert!(blue_bg.contains("\x1b[44m"), "{blue_bg:?}");
+        // End-to-end with `linux` (ncv=18: underline=2 | dim=16):
+        // with fg=red, underline and dim are stripped while bold and reverse stay.
+        let linux_term = Term::open("linux", &[], None, &[], &[]).unwrap();
+        let linux_caps = Caps::from_term(&linux_term);
+        assert_eq!(linux_caps.attrs.ncv, 18);
+        let mut pane = vtmux_vt::PaneTerm::new(4, 1, 0);
+        pane.feed(b"\x1b[31;1;2;4;7mX");
+        let linux_frame =
+            String::from_utf8(Compositor::default().frame(vtmux_vt::snapshot(&pane), linux_caps))
+                .unwrap();
+        assert!(linux_frame.contains("\x1b[1m"), "{linux_frame:?}");
+        assert!(linux_frame.contains("\x1b[7m"), "{linux_frame:?}");
+        assert!(linux_frame.contains("\x1b[31m"), "{linux_frame:?}");
+        assert!(!linux_frame.contains("\x1b[2m"), "{linux_frame:?}");
+        assert!(!linux_frame.contains("\x1b[4m"), "{linux_frame:?}");
+        // Aixterm bright fg downgraded to bold on an 8-colour terminal is also
+        // stripped when ncv bit 32 (bold) is set.
+        let mut pane = vtmux_vt::PaneTerm::new(2, 1, 0);
+        pane.feed(b"\x1b[91mX");
+        let caps8 = Caps {
+            palette_colours: 8,
+            attrs: Attrs {
+                ncv: 32,
+                ..Attrs::XTERM
+            },
+            ..test_caps()
+        };
+        let bright_stripped =
+            String::from_utf8(Compositor::default().frame(vtmux_vt::snapshot(&pane), caps8))
+                .unwrap();
+        assert!(
+            !bright_stripped.contains("\x1b[1m"),
+            "ncv=32 should strip bright-from-aixterm bold: {bright_stripped:?}"
+        );
+        assert!(bright_stripped.contains("\x1b[31m"), "{bright_stripped:?}");
     }
 
     /// A changed run is written as its text: the cursor is moved once, not

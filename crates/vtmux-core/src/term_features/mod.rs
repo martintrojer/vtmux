@@ -354,6 +354,7 @@ fn entry(name: &str) -> Option<(&'static terminfo::Entry, Option<u32>, bool)> {
         names: terminfo::NO_NAMES,
         off: &[],
         colours: None,
+        ncv: None,
         strings: &[],
     };
     // Sorted by name (checked in `table_tests`).
@@ -415,6 +416,8 @@ pub struct Term {
     off: std::collections::BTreeSet<&'static str>,
     /// `colors`.
     colours: Option<u32>,
+    /// `ncv` (`no_color_video`).
+    ncv: Option<u32>,
     /// The values of the string capabilities vtmux writes or decodes.
     values: std::collections::BTreeMap<&'static str, String>,
     /// `TERM_VT100LIKE`.
@@ -465,6 +468,7 @@ impl Term {
             other: entry.names().filter(|n| !modelled(n)).collect(),
             off: entry.off.iter().copied().collect(),
             colours,
+            ncv: entry.ncv,
             values: entry.strings().map(|(n, v)| (n, v.to_owned())).collect(),
             vt100_like: false,
             utf8: false,
@@ -820,6 +824,12 @@ impl Term {
         }
     }
 
+    /// `tty_term_number(term, TTYC_NCV)` (`no_color_video`): 0 when absent.
+    #[must_use]
+    pub fn ncv(&self) -> u32 {
+        self.ncv.unwrap_or(0)
+    }
+
     /// `tty_apply_features`: whether any feature was newly applied.
     fn apply_features(&mut self) -> bool {
         let wanted = self.features.enabled & !self.features.disabled;
@@ -939,6 +949,8 @@ impl Term {
             self.off.remove(name);
             if name == "colors" {
                 self.colours = None;
+            } else if name == "ncv" {
+                self.ncv = None;
             }
             return;
         }
@@ -959,6 +971,8 @@ impl Term {
                 };
                 if name == "colors" {
                     self.colours = Some(n);
+                } else if name == "ncv" {
+                    self.ncv = Some(n);
                 }
             }
             terminfo::Kind::Flag => {
@@ -1453,6 +1467,30 @@ mod table_tests {
         // Not CSI and no XT: not VT100-like, so no bpaste, focus or title.
         let odd = open("xterm-256color", &["xterm*:XT@:clear=\\Ec"]).unwrap();
         assert!(!odd.vt100_like() && !odd.features().has(Feature::BracketedPaste));
+    }
+
+    /// `ncv` (`no_color_video`, tty-term.c `TTYC_NCV`): comes from the
+    /// terminfo entry, is 0 when absent, and follows `terminal-overrides`.
+    #[test]
+    fn ncv_follows_entry_and_overrides() {
+        let linux = open("linux", &[]).unwrap();
+        assert_eq!(linux.ncv(), 18);
+        assert!(linux.has_name("ncv"));
+        let ansi = open("ansi", &[]).unwrap();
+        assert_eq!(ansi.ncv(), 3);
+        assert!(ansi.has_name("ncv"));
+        let xterm = open("xterm-256color", &[]).unwrap();
+        assert_eq!(xterm.ncv(), 0);
+        assert!(!xterm.has_name("ncv"));
+        let set = open("xterm-256color", &["xterm*:ncv=32770"]).unwrap();
+        assert_eq!(set.ncv(), 32770);
+        assert!(set.has_name("ncv"));
+        let removed = open("linux", &["linux*:ncv@"]).unwrap();
+        assert_eq!(removed.ncv(), 0);
+        assert!(!removed.has_name("ncv"));
+        let invalid = open("linux", &["linux*:ncv=abc:ncv=-1"]).unwrap();
+        assert_eq!(invalid.ncv(), 18);
+        assert!(invalid.has_name("ncv"));
     }
 
     /// `tty_default_code_keys`: the console's F1-F5, rxvt's Home and End,
