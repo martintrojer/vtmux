@@ -853,9 +853,9 @@ mod tests {
             .colour(vtmux_core::colour::Colour::parse("darkgoldenrod").unwrap());
         let gray5 = crate::render::compose::Theme::default()
             .colour(vtmux_core::colour::Colour::parse("gray5").unwrap());
-        let gray95 = crate::render::compose::Theme::default()
+        let light_fg = crate::render::compose::Theme::default()
             .colour(vtmux_core::colour::Colour::parse("gray95").unwrap());
-        assert_ne!(gray5, gray95);
+        assert_ne!(gray5, light_fg);
 
         // Normal entry: actually zooms the 2-pane window.
         enter_for(&mut server, p, &["-d", "0"]).unwrap();
@@ -887,7 +887,7 @@ mod tests {
         let snap_light = render_pane(&server, s, p, test_caps(256, true));
         let selected_light = snap_light.cell(0, 0).unwrap().style;
         assert_eq!(selected_light.bg, gold);
-        assert_eq!(selected_light.fg, gray95);
+        assert_eq!(selected_light.fg, light_fg);
 
         // 8-colour client: falls back to `Palette(3)` / `Palette(0)`.
         let snap_8 = render_pane(&server, s, p, test_caps(8, false));
