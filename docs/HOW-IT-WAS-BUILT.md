@@ -57,7 +57,7 @@ mise exec -- bash scripts/check.sh       # the whole gate, as CI runs it
 - No external human audit, of security or of the code.
 - No distro packages: install with mise, the release tarballs or `cargo install`.
 - No macOS performance numbers yet; the published ones are from Linux.
-- It's a beta. The author runs it as his tmux every day.
+- The author runs it as his tmux every day.
 
 ## Who maintains it
 

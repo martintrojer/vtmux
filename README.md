@@ -2,16 +2,16 @@
 
 **Drop-in tmux replacement. Modern stack. Better rendering. Live upgrades.**
 
-tmux 3.8, reimplemented in Rust on [libghostty-vt](https://github.com/ghostty-org/ghostty). Same CLI, config, formats, hooks and control mode, so your `.tmux.conf`, plugins and scripts work unchanged.
+tmux 3.8a, reimplemented in Rust on [libghostty-vt](https://github.com/ghostty-org/ghostty). Same CLI, config, formats, hooks and control mode, so your `.tmux.conf`, plugins and scripts work unchanged.
 
 ## Compliance
 
-vtmux is tmux 3.8 to everything that talks to it: the same commands, options, formats, hooks, key tables, control mode and error messages, byte for byte where scripts can see them.
+vtmux is tmux 3.8a to everything that talks to it: the same commands, options, formats, hooks, key tables, control mode and error messages, byte for byte where scripts can see them.
 
-- **tmux's own test suite:** 173 of its 174 regress tests pass (1 expected failure, recorded).
-- **A behaviour oracle:** 449 scenarios recorded from real tmux 3.8 (screens, output, formats, control-mode streams) replay identically, all but six also with a live upgrade inserted between steps.
+- **tmux's own test suite:** 179 of its 182 regress tests pass (3 expected failures, recorded; 2 fail identically on upstream tmux 3.8a).
+- **A behaviour oracle:** 465 scenarios recorded from real tmux 3.8a (screens, output, formats, control-mode streams) replay identically, including with live upgrades inserted between steps.
 - **Your terminal:** Ghostty, WezTerm, foot, kitty, Alacritty, rio, xterm and some 2,600 other terminals from ncurses' database work out of the box, with the same features and colours tmux gives them, even on a host that has no terminfo entry for yours.
-- **Your setup:** a real `.tmux.conf` with TPM plugins gives the same options, key bindings, hooks and screens as tmux 3.8 on macOS and Linux.
+- **Your setup:** a real `.tmux.conf` with TPM plugins gives the same options, key bindings, hooks and screens as tmux 3.8a on macOS and Linux.
 - **Restores across reboots:** tmux-resurrect and tmux-continuum work as with tmux, and a save made under either restores under the other.
 - **Where it differs on purpose:** real tmux bugs (data loss, hangs) are fixed and listed in [compat/DIVERGENCES.md](https://github.com/martintrojer/vtmux/blob/main/compat/DIVERGENCES.md); everything else vtmux adds is opt-in.
 
@@ -38,13 +38,13 @@ ln -sf "$(mise which vtmux)" ~/.local/bin/tmux   # if you linked it as tmux
 tmux vtmux-upgrade -b "$(mise which vtmux)"
 ```
 
-Without `-b` it takes the path the server started from, or, when the client's protocol differs from the server's, the client's own binary. Exit status: 0 upgraded, 1 not (the server runs on as it was), 2 upgraded without a part that did not read (stderr says which). The new binary must prove it read the server's state before it takes over, so `-b` naming anything else (a typo'd `/bin/echo`, a script) is refused with 1. Downgrading to an earlier beta works too.
+Without `-b` it takes the path the server started from, or, when the client's protocol differs from the server's, the client's own binary. Exit status: 0 upgraded, 1 not (the server runs on as it was), 2 upgraded without a part that did not read (stderr says which). The new binary must prove it read the server's state before it takes over, so `-b` naming anything else (a typo'd `/bin/echo`, a script) is refused with 1. Downgrading to an earlier release works too.
 
 Saving sessions across a reboot is a plugin's job: tmux-resurrect and tmux-continuum work on vtmux as on tmux. A save moves both ways, so going back to tmux keeps your sessions.
 
 ### Terminal features tmux drops
 
-Protocols tmux 3.8 ignores, each opt-in behind a `vtmux-*` option (matching tmux when off):
+Protocols tmux 3.8a ignores, each opt-in behind a `vtmux-*` option (matching tmux when off):
 
 - **Kitty keyboard protocol (`vtmux-kitty-keys`):** Shift+Enter, C-i apart from Tab, and Esc apart from Alt reach neovim, helix, and agent TUIs that ask. Key tables and the prefix work as in tmux.
 - **Desktop notifications (`vtmux-notifications`):** OSC 9 and 777 notifications from background windows or popups reach Ghostty without `allow-passthrough`.
@@ -91,7 +91,7 @@ ln -sf "$(mise which vtmux)" ~/.local/bin/tmux   # optional: be tmux (again afte
 
 On a Linux with glibc older than 2.35 (EL9, Debian 11), take the static build: `mise use -g "github:martintrojer/vtmux[matching=musl]"`. Tarballs are on the [releases page](https://github.com/martintrojer/vtmux/releases).
 
-With cargo (needs Zig 0.17): `cargo install --locked vtmux@3.8.0-rc.3`. More in [RELEASING.md](https://github.com/martintrojer/vtmux/blob/main/docs/RELEASING.md).
+With cargo (needs Zig 0.17): `cargo install --locked vtmux`. More in [RELEASING.md](https://github.com/martintrojer/vtmux/blob/main/docs/RELEASING.md).
 
 With Nix (Linux and macOS):
 
@@ -102,7 +102,7 @@ nix profile install github:martintrojer/vtmux#vtmux-as-tmux  # vtmux + tmux syml
 
 `flake.nix` also provides `overlays.default` and `devShells.default`; use `packages.<system>.vtmux-as-tmux` for Home Manager's `programs.tmux.package`.
 
-vtmux goes by the name it is started under. As `vtmux`, it sits next to your tmux with its own sockets. As `tmux` (the link above), it is tmux: `tmux -V` prints `tmux 3.8` and it uses tmux's sockets. A simple alias (`alias tmux=vtmux`) runs it as `vtmux`, which is probably not what you want: use a symlink (as above) or a shell function that sets the name, `tmux() { (exec -a tmux vtmux "$@"); }` (bash, zsh). Inside a vtmux pane, `tmux` reaches its server either way.
+vtmux goes by the name it is started under. As `vtmux`, it sits next to your tmux with its own sockets. As `tmux` (the link above), it is tmux: `tmux -V` prints `tmux 3.8a` and it uses tmux's sockets. A simple alias (`alias tmux=vtmux`) runs it as `vtmux`, which is probably not what you want: use a symlink (as above) or a shell function that sets the name, `tmux() { (exec -a tmux vtmux "$@"); }` (bash, zsh). Inside a vtmux pane, `tmux` reaches its server either way.
 
 ## Also
 
@@ -110,9 +110,9 @@ vtmux goes by the name it is started under. As `vtmux`, it sits next to your tmu
 - **Opt-in, never surprising.** Paper-cut fixes and new terminal features are opt-in (a `vtmux-*` option) or invisible to scripts. Real tmux bugs (data loss, hangs) are fixed by default and listed in [compat/DIVERGENCES.md](https://github.com/martintrojer/vtmux/blob/main/compat/DIVERGENCES.md).
 - **Just the core.** No agent integration, no extra TUI, no session save and restore of its own: only what tmux and its plugins can't do.
 
-**Status:** release candidate ([3.8-rc3](https://github.com/martintrojer/vtmux/blob/main/CHANGELOG.md)), used as the author's tmux every day. [How it works](https://github.com/martintrojer/vtmux/blob/main/docs/ARCHITECTURE.md). [Known issues](https://github.com/martintrojer/vtmux/blob/main/docs/KNOWN-ISSUES.md).
+**Status:** stable ([3.8a](https://github.com/martintrojer/vtmux/blob/main/CHANGELOG.md)), used as the author's tmux every day. [How it works](https://github.com/martintrojer/vtmux/blob/main/docs/ARCHITECTURE.md). [Known issues](https://github.com/martintrojer/vtmux/blob/main/docs/KNOWN-ISSUES.md).
 
-[How it was built](https://github.com/martintrojer/vtmux/blob/main/docs/HOW-IT-WAS-BUILT.md): agents, tmux 3.8 as the spec, and the checks.
+[How it was built](https://github.com/martintrojer/vtmux/blob/main/docs/HOW-IT-WAS-BUILT.md): agents, tmux 3.8a as the spec, and the checks.
 
 [Security](https://github.com/martintrojer/vtmux/blob/main/SECURITY.md): reporting and threat model.
 
