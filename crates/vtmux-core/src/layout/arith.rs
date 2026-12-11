@@ -449,7 +449,7 @@ pub(crate) fn spread_cell<L>(root: &mut Cell<L>, path: &[usize], env: Env) -> bo
         return false;
     };
     let number =
-        u32::try_from(parent.children.iter().filter(|c| c.is_tiled()).count()).unwrap_or(u32::MAX);
+        u32::try_from(parent.children.iter().filter(|c| c.occupies()).count()).unwrap_or(u32::MAX);
     if number <= 1 {
         return false;
     }
@@ -473,7 +473,7 @@ pub(crate) fn spread_cell<L>(root: &mut Cell<L>, path: &[usize], env: Env) -> bo
     let mut remainder = size.wrapping_sub(number * (each + 1)).wrapping_add(1);
     let mut changed = false;
     for i in 0..parent.children.len() {
-        if !parent.children[i].is_tiled() {
+        if !parent.children[i].occupies() {
             continue;
         }
         let p = child_pos(parent, i, ppos);
@@ -1705,5 +1705,108 @@ mod float_tests {
         l.resize_window(60, 20);
         assert_eq!(l.pane_rect(PaneId(2)), Some(Geometry::new(10, 4, 49, 15)));
         assert_eq!(l.pane_rect(PaneId(3)), Some(Geometry::new(10, 4, 50, 16)));
+    }
+}
+
+#[cfg(test)]
+mod spread_tests {
+    use super::*;
+
+    fn hsplit() -> SplitRequest {
+        SplitRequest {
+            horizontal: true,
+            ..SplitRequest::default()
+        }
+    }
+
+    fn vsplit() -> SplitRequest {
+        SplitRequest::default()
+    }
+
+    /// Vertical split nested inside a horizontal split (tmux 3.8a #5776):
+    /// `spread_out` spreads the outer horizontal split even though its right
+    /// child is a vertical container node, both when invoked on the direct
+    /// pane and when walking up from an already-even nested pane.
+    #[test]
+    fn spread_vertical_inside_horizontal() {
+        let mut l = Layout::new(80, 24, PaneId(1));
+        l.split(PaneId(1), PaneId(2), &hsplit()).unwrap();
+        l.split(PaneId(2), PaneId(3), &vsplit()).unwrap();
+        // Resize %1 wider so the outer horizontal split is uneven (55 vs 24).
+        l.resize_pane(PaneId(1), Dir::LeftRight, 15, true);
+        assert_eq!(l.pane_rect(PaneId(1)), Some(Geometry::new(55, 24, 0, 0)));
+        assert_eq!(l.pane_rect(PaneId(2)), Some(Geometry::new(24, 12, 56, 0)));
+        assert_eq!(l.pane_rect(PaneId(3)), Some(Geometry::new(24, 11, 56, 13)));
+
+        // Spreading from %1 spreads the root horizontal node (40 vs 39).
+        l.spread_out(PaneId(1));
+        assert_eq!(l.pane_rect(PaneId(1)), Some(Geometry::new(40, 24, 0, 0)));
+        assert_eq!(l.pane_rect(PaneId(2)), Some(Geometry::new(39, 12, 41, 0)));
+        assert_eq!(l.pane_rect(PaneId(3)), Some(Geometry::new(39, 11, 41, 13)));
+
+        // Make it uneven again; spreading from %2 (whose vertical parent is
+        // already even) walks up to root and spreads the horizontal split.
+        l.resize_pane(PaneId(1), Dir::LeftRight, -10, true);
+        assert_eq!(l.pane_rect(PaneId(1)), Some(Geometry::new(30, 24, 0, 0)));
+        l.spread_out(PaneId(2));
+        assert_eq!(l.pane_rect(PaneId(1)), Some(Geometry::new(40, 24, 0, 0)));
+        assert_eq!(l.pane_rect(PaneId(2)), Some(Geometry::new(39, 12, 41, 0)));
+        assert_eq!(l.pane_rect(PaneId(3)), Some(Geometry::new(39, 11, 41, 13)));
+    }
+
+    /// Horizontal split nested inside a vertical split.
+    #[test]
+    fn spread_horizontal_inside_vertical() {
+        let mut l = Layout::new(80, 24, PaneId(1));
+        l.split(PaneId(1), PaneId(2), &vsplit()).unwrap();
+        l.split(PaneId(2), PaneId(3), &hsplit()).unwrap();
+        // Resize %1 shorter so the outer vertical split is uneven (6 vs 17).
+        l.resize_pane(PaneId(1), Dir::TopBottom, -6, true);
+        assert_eq!(l.pane_rect(PaneId(1)), Some(Geometry::new(80, 6, 0, 0)));
+        assert_eq!(l.pane_rect(PaneId(2)), Some(Geometry::new(40, 17, 0, 7)));
+        assert_eq!(l.pane_rect(PaneId(3)), Some(Geometry::new(39, 17, 41, 7)));
+
+        l.spread_out(PaneId(1));
+        assert_eq!(l.pane_rect(PaneId(1)), Some(Geometry::new(80, 12, 0, 0)));
+        assert_eq!(l.pane_rect(PaneId(2)), Some(Geometry::new(40, 11, 0, 13)));
+        assert_eq!(l.pane_rect(PaneId(3)), Some(Geometry::new(39, 11, 41, 13)));
+    }
+
+    /// Two nested split nodes as siblings (no direct tiled leaf child in root).
+    #[test]
+    fn spread_nested_siblings() {
+        let mut l = Layout::new(80, 24, PaneId(1));
+        l.split(PaneId(1), PaneId(2), &hsplit()).unwrap();
+        l.split(PaneId(1), PaneId(3), &vsplit()).unwrap();
+        l.split(PaneId(2), PaneId(4), &vsplit()).unwrap();
+        l.resize_pane(PaneId(1), Dir::LeftRight, 10, true);
+        assert_eq!(l.pane_rect(PaneId(1)), Some(Geometry::new(50, 12, 0, 0)));
+        assert_eq!(l.pane_rect(PaneId(2)), Some(Geometry::new(29, 12, 51, 0)));
+
+        // Both vertical containers are already even, so spread_out walks up
+        // to the horizontal root and spreads the two nested containers.
+        l.spread_out(PaneId(1));
+        assert_eq!(l.pane_rect(PaneId(1)), Some(Geometry::new(40, 12, 0, 0)));
+        assert_eq!(l.pane_rect(PaneId(3)), Some(Geometry::new(40, 11, 0, 13)));
+        assert_eq!(l.pane_rect(PaneId(2)), Some(Geometry::new(39, 12, 41, 0)));
+        assert_eq!(l.pane_rect(PaneId(4)), Some(Geometry::new(39, 11, 41, 13)));
+    }
+
+    /// Floating siblings are ignored when counting and resizing nested splits.
+    #[test]
+    fn spread_nested_with_floating_sibling() {
+        let mut l = Layout::new(80, 24, PaneId(1));
+        l.split(PaneId(1), PaneId(2), &hsplit()).unwrap();
+        l.split(PaneId(2), PaneId(3), &vsplit()).unwrap();
+        let float_g = Geometry::new(20, 8, 5, 4);
+        l.add_floating(Some(PaneId(1)), PaneId(4), float_g);
+        l.resize_pane(PaneId(1), Dir::LeftRight, 12, true);
+        assert_eq!(l.pane_rect(PaneId(1)), Some(Geometry::new(52, 24, 0, 0)));
+
+        l.spread_out(PaneId(1));
+        assert_eq!(l.pane_rect(PaneId(1)), Some(Geometry::new(40, 24, 0, 0)));
+        assert_eq!(l.pane_rect(PaneId(2)), Some(Geometry::new(39, 12, 41, 0)));
+        assert_eq!(l.pane_rect(PaneId(3)), Some(Geometry::new(39, 11, 41, 13)));
+        assert_eq!(l.pane_rect(PaneId(4)), Some(float_g));
     }
 }
