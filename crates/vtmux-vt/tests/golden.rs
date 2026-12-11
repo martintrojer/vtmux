@@ -1,4 +1,4 @@
-//! Byte-for-byte goldens recorded from the reference tmux 3.8.
+//! Byte-for-byte goldens recorded from the reference tmux 3.8a.
 //!
 //! Each `tests/golden/*.case` stores its inputs, the command that produced
 //! `expected`, and the expected bytes. Regenerate with
@@ -17,6 +17,10 @@ struct Case {
     bytes: Vec<u8>,
     flags: String,
     expected: Vec<u8>,
+    /// `vtmux_expected=...`: optional documented divergence
+    /// (`compat/DIVERGENCES.md`), checked in place of `expected` while
+    /// keeping `expected` as the reference tmux 3.8a output for `regen.py`.
+    vtmux_expected: Option<Vec<u8>>,
     /// `seq=N`: the pane first prints `l0..l<N-1>`, one per line.
     seq: usize,
     /// `limit=N`: `history-limit`; tmux's default is 2000.
@@ -73,6 +77,7 @@ fn load(name: &str) -> Case {
         bytes: unescape(&get("bytes").unwrap()),
         flags: get("flags").unwrap_or_default(),
         expected: unescape(&get("expected").unwrap()),
+        vtmux_expected: get("vtmux_expected").map(|v| unescape(&v)),
         seq: get("seq").map_or(0, |v| v.parse().unwrap()),
         limit: get("limit").map_or(2000, |v| v.parse().unwrap()),
         resize: get("resize").map(|v| {
@@ -150,11 +155,14 @@ fn run(name: &str) {
             },
         )
     };
+    let (want, label) = match &c.vtmux_expected {
+        Some(v) => (v.as_slice(), "vtmux_expected"),
+        None => (c.expected.as_slice(), "tmux 3.8a"),
+    };
     assert_eq!(
         String::from_utf8_lossy(&got),
-        String::from_utf8_lossy(&c.expected),
-        "{name}: got {got:?}, tmux 3.8 gave {:?}",
-        c.expected
+        String::from_utf8_lossy(want),
+        "{name}: got {got:?}, {label} gave {want:?}",
     );
 }
 

@@ -114,6 +114,10 @@ impl<'alloc> Bytes<'alloc> {
     unsafe fn new_inner(alloc: *const ffi::Allocator, len: usize) -> Result<Self> {
         let raw = unsafe { ffi::ghostty_alloc(alloc, len) };
         let ptr = NonNull::new(raw).ok_or(Error::OutOfMemory)?;
+        // SAFETY: `ghostty_alloc` returned a valid, writable buffer of `len`
+        // bytes. Zero-initialize it before exposing `&[u8]` / `&mut [u8]`
+        // through `Deref` / `DerefMut` (reading uninitialized bytes is UB).
+        unsafe { ptr.write_bytes(0, len) };
         Ok(unsafe { Self::from_raw_parts(ptr, len, alloc) })
     }
 
@@ -328,6 +332,7 @@ mod tests {
             std::ptr::from_ref(&source).cast()
         );
         let mut bytes = Bytes::new_with_alloc(&adapter, 16).unwrap();
+        assert_eq!(&*bytes, &[0u8; 16]);
         bytes.fill(0x42);
         assert_eq!(&*bytes, &[0x42; 16]);
         drop(bytes);

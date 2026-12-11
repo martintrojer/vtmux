@@ -654,8 +654,8 @@ impl PaneTerm {
                         }));
                 })
             })
-            // XTVERSION: `DCS > | tmux 3.8 ST` (input.c:1885-1890).
-            .and_then(|t| t.on_xtversion(|_| Some("tmux 3.8")));
+            // XTVERSION: `DCS > | tmux 3.8a ST` (input.c:1885-1890).
+            .and_then(|t| t.on_xtversion(|_| Some("tmux 3.8a")));
         registered.ok()?;
 
         // tmux implements neither Kitty graphics nor the Glyph Protocol, so
@@ -775,7 +775,7 @@ impl PaneTerm {
     /// (a byte scrolls at most one row), and the rows each piece scrolled are
     /// the distance from a pin on the first active row to the active top. The
     /// model is exact while rows scroll off the top of a full-width region;
-    /// see `DIVERGENCES-PENDING.md` for where Ghostty's grid differs.
+    /// see `compat/DIVERGENCES.md` for where Ghostty's grid differs.
     #[expect(
         clippy::too_many_lines,
         reason = "one dispatch over the sequences tmux handles itself"
@@ -3751,7 +3751,6 @@ pub enum CursorShape {
 }
 
 /// See [`PaneTerm::cursor_style`].
-#[allow(clippy::struct_excessive_bools)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct CursorStyle {
     pub shape: CursorShape,
@@ -5409,7 +5408,7 @@ fn tmux_cursor(term: &Terminal<'_, '_>) -> (u16, u16) {
 ///   while offered or granted ([`InbandResize`], D31)
 /// - DECRQSS: answered by [`PaneTerm::answer_decrqss`] from the DCS parser
 ///   (Ghostty's own SGR/DECSTBM/DECSLRM replies are dropped here)
-/// - XTVERSION `DCS > | tmux 3.8 ST` (input.c:1885-1890): produced by the
+/// - XTVERSION `DCS > | tmux 3.8a ST` (input.c:1885-1890): produced by the
 ///   registered effect; the size reports (14, 15, 16, 18, 19 t) are
 ///   [`PaneTerm::size_report`]s, Ghostty's dropped
 ///
@@ -6083,10 +6082,10 @@ mod tests {
         assert_eq!(replies_to(20, 5, b"\x1b[c"), b"\x1b[?1;2c");
         assert_eq!(replies_to(20, 5, b"\x1b[>c"), b"\x1b[>84;0;0c");
         assert_eq!(replies_to(20, 5, b"\x1b[5n"), b"\x1b[0n");
-        assert_eq!(replies_to(20, 5, b"\x1b[>q"), b"\x1bP>|tmux 3.8\x1b\\");
+        assert_eq!(replies_to(20, 5, b"\x1b[>q"), b"\x1bP>|tmux 3.8a\x1b\\");
         assert_eq!(
             replies_to(20, 5, b"\x1b[0c\x1b[>0c\x1b[>0q"),
-            b"\x1b[?1;2c\x1b[>84;0;0c\x1bP>|tmux 3.8\x1b\\"
+            b"\x1b[?1;2c\x1b[>84;0;0c\x1bP>|tmux 3.8a\x1b\\"
         );
     }
 
@@ -7849,17 +7848,13 @@ mod tests {
         }
     }
 
-    /// Ghostty reflows the primary screen at a resize under the alternate
-    /// screen; tmux reflows it once when the alternate screen goes
-    /// (screen.c `screen_alternate_off`). A narrowing splits every history
-    /// row in Ghostty, so the line limit must not prune to tmux's unsplit
-    /// count until then, and tmux's history starts at the same row after.
     #[test]
     fn a_reflow_keeps_the_links_of_pages_full_of_them() {
         // Short linked lines fill pages' hyperlink maps; narrower, each
         // takes two rows of a destination page with as many cells. Ghostty
         // grew the map once where it needed twice and dropped the links
-        // that did not fit (`unreachable` in its safe builds); patch 0018.
+        // that did not fit (`unreachable` in its safe builds); fixed
+        // upstream in libghostty-vt 1.0.1.
         let mut t = PaneTerm::new(80, 4, 100_000);
         t.feed(b"\x1b]8;;http://example.com\x07");
         for _ in 0..3000 {
@@ -7881,6 +7876,11 @@ mod tests {
         assert_eq!((text, linked), (3000 * 30, 3000 * 30));
     }
 
+    /// Ghostty reflows the primary screen at a resize under the alternate
+    /// screen; tmux reflows it once when the alternate screen goes
+    /// (screen.c `screen_alternate_off`). A narrowing splits every history
+    /// row in Ghostty, so the line limit must not prune to tmux's unsplit
+    /// count until then, and tmux's history starts at the same row after.
     #[test]
     fn resize_under_the_alternate_screen_keeps_history() {
         for styled in [false, true] {
@@ -7955,10 +7955,11 @@ mod tests {
     /// so they are not all distinct) reflowed from 80 columns to 20 fill
     /// a Ghostty page's hyperlink map. Growing its `hyperlink_bytes` to the
     /// largest value left the map as full as before, so the cell after it
-    /// lost its link (patch 0018; this is what a release build shows).
-    /// With the map grown until the row moves to a new page, the retry on
-    /// that page wrote the cell's combining mark a second time (patch
-    /// 0019; an abort in a safe build, as `LIBGHOSTTY_VT_SYS_OPTIMIZE=ReleaseSafe`
+    /// lost its link (fixed upstream in libghostty-vt 1.0.1; this is what
+    /// a release build showed). With the map grown until the row moves to a
+    /// new page, the retry on that page wrote the cell's combining mark a
+    /// second time (fixed upstream in libghostty-vt 1.1.0; an abort in a
+    /// safe build, as `LIBGHOSTTY_VT_SYS_OPTIMIZE=ReleaseSafe`
     /// gives). Every cell keeps its character and its line's link, as in
     /// tmux 3.8, whose grid keeps a link per cell with no page limit
     /// (grid.c `grid_set_cell`, hyperlinks.c `hyperlinks_put`).
@@ -8065,8 +8066,8 @@ mod tests {
         assert_eq!(t.hyperlink(12, 0).as_deref(), Some("http://n"));
     }
 
-    /// worker-25's reproduction of the reflow abort (patches 0018 and
-    /// 0019): 4000 lines of 20 grapheme cells, each cell its own OSC 8
+    /// worker-25's reproduction of the reflow abort (fixed upstream in
+    /// libghostty-vt 1.0.1/1.1.0): 4000 lines of 20 grapheme cells, each cell its own OSC 8
     /// link (`id=K`, K of 1000, so links repeat across pages), on 80x24,
     /// resized to 17 columns. A safe Ghostty build aborted in the reflow;
     /// every cell keeps its character and link, as in tmux 3.8 (grid.c

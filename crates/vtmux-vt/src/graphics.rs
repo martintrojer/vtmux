@@ -497,17 +497,6 @@ pub struct Pixels {
 }
 
 impl PaneTerm {
-    /// The active screen's storage generation (`Graphics::generation`): a
-    /// new number whenever an image or placement is added or deleted. 0
-    /// for a storage never used.
-    #[must_use]
-    pub fn graphics_generation(&self) -> u64 {
-        self.term
-            .kitty_graphics()
-            .and_then(|g| g.generation())
-            .unwrap_or(0)
-    }
-
     /// The active screen's placements, in no order.
     #[must_use]
     pub fn graphics_placements(&self) -> Vec<Placement> {
@@ -554,13 +543,6 @@ impl PaneTerm {
             });
         }
         out
-    }
-
-    /// The generation of image `id` of the active screen, if it has one.
-    #[must_use]
-    pub fn graphics_image_generation(&self, id: u32) -> Option<u64> {
-        let g = self.term.kitty_graphics().ok()?;
-        g.image(id)?.generation().ok()
     }
 
     /// Image `id` of the active screen: its generation and pixels, as
@@ -769,7 +751,10 @@ fn decode_png_into<B: std::ops::DerefMut<Target = [u8]>>(
 ) -> Option<(u32, u32, B)> {
     use png::{ColorType, Transformations};
     let (width, height) = png_size(data)?;
-    let rgba = usize::try_from(u64::from(width) * u64::from(height) * 4).ok()?;
+    let rgba = u64::from(width)
+        .checked_mul(u64::from(height))
+        .and_then(|n| n.checked_mul(4))
+        .and_then(|n| usize::try_from(n).ok())?;
     if rgba > PNG_LIMIT {
         return None;
     }
@@ -1261,5 +1246,26 @@ mod tests {
         let (_, px) = t.graphics_image(5).unwrap();
         assert_eq!((px.width, px.height, px.alpha), (2, 1, true));
         assert_eq!(px.data, [1, 2, 3, 255, 4, 5, 6, 255]);
+    }
+
+    /// Crafted PNG headers whose RGBA byte count overflows `u64` must be
+    /// rejected before allocating a buffer instead of wrapping or panicking.
+    #[test]
+    fn png_header_overflow_is_rejected() {
+        for (width, height) in [(0x8000_0000_u32, 0x8000_0000_u32), (u32::MAX, u32::MAX)] {
+            let mut header = Vec::with_capacity(24);
+            header.extend_from_slice(b"\x89PNG\r\n\x1a\n");
+            header.extend_from_slice(&13u32.to_be_bytes());
+            header.extend_from_slice(b"IHDR");
+            header.extend_from_slice(&width.to_be_bytes());
+            header.extend_from_slice(&height.to_be_bytes());
+            let mut allocated = false;
+            let decoded = decode_png_into(&header, PNG_LIMIT, |len| {
+                allocated = true;
+                Some(vec![0u8; len])
+            });
+            assert!(decoded.is_none(), "{width:#x}x{height:#x}");
+            assert!(!allocated, "{width:#x}x{height:#x} should not allocate");
+        }
     }
 }

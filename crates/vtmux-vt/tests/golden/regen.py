@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Regenerate the expected output of every golden case from the reference tmux 3.8.
+"""Regenerate the expected output of every golden case from the reference tmux 3.8a.
 
 Usage: regen.py [--dry] [CASE.case ...]   (default: every *.case next to this script)
 
@@ -14,6 +14,8 @@ A case file is `key=value` lines. Inputs (hand-written):
   seq      N: the pane first prints the lines l0..l<N-1>, then `bytes`
   resize   COLSxROWS: resize-window after the pane is ready
   format   display-message -p format to expand (format kind); expected is its output
+  vtmux_expected  optional documented divergence (compat/DIVERGENCES.md), preserved
+                  by this script and checked by golden.rs instead of expected
 Outputs (written by this script):
   command  the exact recorded command line
   expected the reference output, escaped the same way as `bytes`
