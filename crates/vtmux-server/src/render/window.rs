@@ -998,7 +998,7 @@ impl Source<'_> {
     /// numbers in `copy-mode-line-number-style` and
     /// `copy-mode-current-line-number-style`, and the cursor's line in
     /// `copy-mode-current-line-style`.
-    fn copy_screen(
+    pub(super) fn copy_screen(
         &self,
         pane: &crate::model::Pane,
         m: &crate::mode::CopyMode,

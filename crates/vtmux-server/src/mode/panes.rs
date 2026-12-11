@@ -51,6 +51,38 @@ enum Template {
     Text(String),
 }
 
+/// A pane screen captured for `display-panes`: either a terminal snapshot
+/// (`pane.term`) or an active copy/view mode whose colours are resolved
+/// per client when drawing so `theme*`, `client_colours`, and `light_theme`
+/// match each client.
+#[derive(Clone, Debug)]
+pub enum PanePreview {
+    Snapshot(Snapshot),
+    CopyMode {
+        cols: u16,
+        rows: u16,
+        fallback: Snapshot,
+    },
+}
+
+impl PanePreview {
+    #[must_use]
+    pub const fn cols(&self) -> u16 {
+        match self {
+            Self::Snapshot(s) => s.cols,
+            Self::CopyMode { cols, .. } => *cols,
+        }
+    }
+
+    #[must_use]
+    pub const fn rows(&self) -> u16 {
+        match self {
+            Self::Snapshot(s) => s.rows,
+            Self::CopyMode { rows, .. } => *rows,
+        }
+    }
+}
+
 /// What `window_panes_draw_screen` read when it drew: the window's layout,
 /// the tiled panes with the index each had, the active pane and every
 /// pane's screen. Panes created, killed, swapped or selected afterwards
@@ -69,7 +101,7 @@ pub struct Drawn {
     /// None for a source window emptied by join-pane before it goes
     /// (`w->active == wp` is then never true).
     pub active: Option<PaneId>,
-    pub screens: BTreeMap<PaneId, Snapshot>,
+    pub screens: BTreeMap<PaneId, PanePreview>,
     /// `display-panes-format` expanded for each tiled pane then (it shows
     /// the pane's size and title of that moment); empty when unset.
     pub formats: BTreeMap<PaneId, String>,
@@ -92,8 +124,9 @@ pub struct PanesMode {
     /// The window was not zoomed and `-Z` was not given: leaving unzooms
     /// (`data->zoomed == 0`).
     unzoom_on_exit: bool,
-    /// The target pane's screen from before the zoom (`data->preview`).
-    pub preview: Option<Snapshot>,
+    /// The target pane's screen from before entering `panes-mode` and before
+    /// any zoom (`data->preview`, window-panes.c).
+    pub preview: Option<PanePreview>,
     /// What the numbers were last drawn from (window-panes.c draws at
     /// `init` and in `resize`, not again); none until the source window
     /// was found.
@@ -190,7 +223,10 @@ pub fn enter(
         source_window: source_window.ok_or(EdgeError::NoCurrentTarget)?,
         ignore_keys: args.flag('N'),
         unzoom_on_exit: zoom,
-        preview: zoom.then(|| vtmux_vt::snapshot(&server.model.panes[&p].term)),
+        // window-panes.c (4ec605a4): always capture the pane's current
+        // screen before entering `panes-mode` and before any zoom (including
+        // `-Z` and already-zoomed windows).
+        preview: server.model.pane_preview(p),
         drawn: None,
         deadline: (delay != 0)
             .then(|| Instant::now() + Duration::from_millis(u64::try_from(delay).unwrap_or(0))),
@@ -218,6 +254,23 @@ pub fn enter(
 }
 
 impl crate::model::Model {
+    /// The screen `q` shows right now: its active copy/view mode if one is
+    /// on top, else its base terminal screen (window-panes.c).
+    fn pane_preview(&self, q: PaneId) -> Option<PanePreview> {
+        let pane = self.panes.get(&q)?;
+        let fallback = vtmux_vt::snapshot(&pane.term);
+        if let Some(copy) = pane.modes.first().and_then(Mode::as_copy) {
+            let (sx, sy) = copy.size();
+            Some(PanePreview::CopyMode {
+                cols: u16::try_from(sx).unwrap_or(u16::MAX),
+                rows: u16::try_from(sy).unwrap_or(u16::MAX),
+                fallback,
+            })
+        } else {
+            Some(PanePreview::Snapshot(fallback))
+        }
+    }
+
     /// `window_panes_draw_screen`'s reading of the source window, kept in
     /// pane `p`'s mode at the moment it runs: `window_panes_init`, or
     /// `window_pane_resize` while a command's `layout_fix_panes` is still
@@ -256,7 +309,15 @@ impl crate::model::Model {
             .panes
             .panes
             .iter()
-            .filter_map(|q| Some((*q, vtmux_vt::snapshot(&self.panes.get(q)?.term))))
+            .filter_map(|&q| {
+                // window-panes.c: `s = (wp == data->wp ? &wp->base : wp->screen)`.
+                let screen = if q == p {
+                    PanePreview::Snapshot(vtmux_vt::snapshot(&self.panes.get(&q)?.term))
+                } else {
+                    self.pane_preview(q)?
+                };
+                Some((q, screen))
+            })
             .collect();
         let layout = window.full_layout();
         let cells: BTreeMap<PaneId, Path> = window
@@ -629,6 +690,333 @@ mod tests {
         server.model.events.clear();
         assert!(!server.enter_copy_mode(p, false, |_| unreachable!()));
         assert!(server.model.events.is_empty());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    fn two_pane_setup() -> (
+        Server,
+        SessionId,
+        WindowId,
+        PaneId,
+        PaneId,
+        std::path::PathBuf,
+    ) {
+        let dir = crate::server::snapshot::tests::temp_dir("dp");
+        let (listener, socket) = crate::server::snapshot::tests::listener(&dir, "s");
+        let mut server =
+            Server::new(listener, socket, crate::server::ServerConfig::default()).unwrap();
+        let s = server
+            .create_session(crate::server::NewSession {
+                name: Some("a".into()),
+                window_name: Some("w".into()),
+                argv: vec!["cat".into()],
+                cwd: dir.clone(),
+                cols: 60,
+                rows: 12,
+                client_env: Vec::new(),
+                extra_env: Vec::new(),
+                update_env: false,
+                default_size: None,
+                cell_pixels: (0, 0),
+                group: None,
+                control_chars: None,
+            })
+            .unwrap();
+        let (_, w, p) = server.model.current_of(s).unwrap();
+        crate::server::snapshot::tests::ok(
+            &mut server,
+            &dir,
+            &["split-window", "-d", "-h", "-t", "a", "cat", "-"],
+        );
+        crate::server::snapshot::tests::ok(
+            &mut server,
+            &dir,
+            &["set-option", "-w", "-t", "a", "display-panes-format", ""],
+        );
+        let q = server.model.windows[&w]
+            .panes
+            .panes
+            .iter()
+            .copied()
+            .find(|&id| id != p)
+            .expect("second pane");
+        (server, s, w, p, q, dir)
+    }
+
+    fn test_caps(colours: u32, light_theme: bool) -> crate::render::Caps {
+        crate::render::Caps {
+            rgb: false,
+            palette_colours: colours,
+            theme_palette: false,
+            sync: false,
+            bce: true,
+            setaf: true,
+            setab: true,
+            colours,
+            overlay: false,
+            no_am: false,
+            light_theme,
+            isolates: false,
+            attrs: crate::render::Attrs::XTERM,
+            hyperlinks: false,
+            graphics: None,
+        }
+    }
+
+    fn render_pane(
+        server: &Server,
+        s: SessionId,
+        p: PaneId,
+        caps: crate::render::Caps,
+    ) -> Snapshot {
+        let source = server.render_source();
+        let (_, draw) = source.window(s, 60, 12, (0, 0), caps, None, None).unwrap();
+        draw.panes[&p].content.as_ref().clone()
+    }
+
+    fn enter_scrolled_copy_mode(server: &mut Server, p: PaneId, prefix: &str) {
+        let term = &mut server.model.panes.get_mut(&p).unwrap().term;
+        for i in 1..=25 {
+            term.feed(format!("{prefix}{i:02}\r\n").as_bytes());
+        }
+        let size = (
+            usize::from(server.model.panes[&p].term.cols()),
+            usize::from(server.model.panes[&p].term.rows()),
+        );
+        assert!(server.enter_copy_mode(p, false, |m| {
+            crate::mode::CopyMode::new(&m.panes[&p].term, size, false, (false, false), false, None)
+        }));
+        let env = server.model.copy_env(p).unwrap();
+        let Mode::Copy(cm) = server
+            .model
+            .panes
+            .get_mut(&p)
+            .unwrap()
+            .modes
+            .first_mut()
+            .unwrap()
+        else {
+            panic!("expected copy mode");
+        };
+        for c in [
+            "history-top",
+            "start-of-line",
+            "begin-selection",
+            "cursor-right",
+            "cursor-right",
+            "cursor-right",
+            "cursor-right",
+        ] {
+            cm.command(&env, c, &[], false).unwrap();
+        }
+    }
+
+    fn row_slice(snap: &Snapshot, y: u16, x0: u16, x1: u16) -> String {
+        (x0..x1)
+            .map(|x| {
+                snap.cell(x, y).map_or(" ", |c| {
+                    if c.text.is_empty() {
+                        " "
+                    } else {
+                        c.text.as_str()
+                    }
+                })
+            })
+            .collect()
+    }
+
+    /// window-panes.c / window-copy.c (tmux 3.8a 4ec605a4, #5812): in a
+    /// 2-pane window, `display-panes` actually zooms `p` on enter and unzooms
+    /// on exit; copy-mode scrollback, selection highlight, and position
+    /// indicator are rendered with per-client theme colours (256-colour dark,
+    /// 256-colour light, and 8-colour), and leaving `display-panes` preserves
+    /// copy mode's selection and scroll position (both normal and `-Z`).
+    #[test]
+    fn display_panes_two_pane_zoom_copy_mode_and_client_themes() {
+        let (mut server, s, w, p, _q, dir) = two_pane_setup();
+        let pre_zoom_cols = server.model.panes[&p].term.cols();
+        assert!(
+            pre_zoom_cols < 60,
+            "expected split pane narrower than window"
+        );
+        assert!(!server.model.windows[&w].zoomed());
+
+        enter_scrolled_copy_mode(&mut server, p, "hist");
+        let (scroll_before, sel_before) = match server.model.panes[&p].modes.first() {
+            Some(Mode::Copy(cm)) => (cm.scroll_position(), cm.selection().unwrap()),
+            _ => panic!("expected copy mode"),
+        };
+        assert!(scroll_before > 0);
+        assert!(sel_before.present && sel_before.active);
+
+        let gold = crate::render::compose::Theme::default()
+            .colour(vtmux_core::colour::Colour::parse("darkgoldenrod").unwrap());
+        let gray5 = crate::render::compose::Theme::default()
+            .colour(vtmux_core::colour::Colour::parse("gray5").unwrap());
+        let gray95 = crate::render::compose::Theme::default()
+            .colour(vtmux_core::colour::Colour::parse("gray95").unwrap());
+        assert_ne!(gray5, gray95);
+
+        // Normal entry: actually zooms the 2-pane window.
+        enter_for(&mut server, p, &["-d", "0"]).unwrap();
+        assert!(server.model.windows[&w].zoomed());
+        assert_eq!(server.model.panes[&p].term.cols(), 60);
+        let m = server.panes_of(p).unwrap();
+        assert!(matches!(m.preview, Some(PanePreview::CopyMode { .. })));
+        assert!(matches!(
+            m.drawn.as_ref().unwrap().screens[&p],
+            PanePreview::Snapshot(_)
+        ));
+
+        // 256-colour dark client: `darkgoldenrod` / `gray5`, scrollback, and
+        // position indicator `[.../...]` on row 0.
+        let snap_256 = render_pane(&server, s, p, test_caps(256, false));
+        let top_left = row_slice(&snap_256, 0, 0, pre_zoom_cols);
+        assert!(top_left.starts_with("hist01"), "{top_left:?}");
+        assert!(
+            top_left.contains('[') && top_left.contains('/'),
+            "expected position indicator in {top_left:?}"
+        );
+        let selected = snap_256.cell(0, 0).unwrap().style;
+        let unselected = snap_256.cell(5, 0).unwrap().style;
+        assert_eq!(selected.bg, gold);
+        assert_eq!(selected.fg, gray5);
+        assert_ne!(unselected.bg, selected.bg);
+
+        // 256-colour light client: `light-theme-black` = `gray95` (tmux 3.8a).
+        let snap_light = render_pane(&server, s, p, test_caps(256, true));
+        let selected_light = snap_light.cell(0, 0).unwrap().style;
+        assert_eq!(selected_light.bg, gold);
+        assert_eq!(selected_light.fg, gray95);
+
+        // 8-colour client: falls back to `Palette(3)` / `Palette(0)`.
+        let snap_8 = render_pane(&server, s, p, test_caps(8, false));
+        let selected_8 = snap_8.cell(0, 0).unwrap().style;
+        assert_eq!(selected_8.bg, vtmux_vt::Color::Palette(3));
+        assert_eq!(selected_8.fg, vtmux_vt::Color::Palette(0));
+
+        // Leaving `display-panes` unzooms and preserves scroll & selection.
+        server.reset_mode(p);
+        assert!(!server.model.windows[&w].zoomed());
+        assert_eq!(server.model.panes[&p].term.cols(), pre_zoom_cols);
+        match server.model.panes[&p].modes.first() {
+            Some(Mode::Copy(cm)) => {
+                assert_eq!(cm.scroll_position(), scroll_before);
+                assert_eq!(cm.selection(), Some(sel_before));
+            }
+            _ => panic!("expected copy mode after leaving display-panes"),
+        }
+
+        // `-Z` entry (no zoom): `preview` is still captured unconditionally
+        // and rendered with copy-mode content and selection.
+        enter_for(&mut server, p, &["-Z", "-d", "0"]).unwrap();
+        assert!(!server.model.windows[&w].zoomed());
+        let m = server.panes_of(p).unwrap();
+        assert!(matches!(m.preview, Some(PanePreview::CopyMode { .. })));
+        let snap_z = render_pane(&server, s, p, test_caps(256, false));
+        let top_z = row_slice(&snap_z, 0, 0, pre_zoom_cols);
+        assert!(top_z.starts_with("hist01"), "{top_z:?}");
+        assert_eq!(snap_z.cell(0, 0).unwrap().style.bg, gold);
+        assert_eq!(snap_z.cell(0, 0).unwrap().style.fg, gray5);
+
+        server.reset_mode(p);
+        match server.model.panes[&p].modes.first() {
+            Some(Mode::Copy(cm)) => {
+                assert_eq!(cm.scroll_position(), scroll_before);
+                assert_eq!(cm.selection(), Some(sel_before));
+            }
+            _ => panic!("expected copy mode after leaving display-panes -Z"),
+        }
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// `display-panes` shows another pane's (`q != p`) copy mode with
+    /// 256-colour theme selection and position indicator, and also renders
+    /// `Mode::View` with its position indicator on `p`.
+    #[test]
+    fn display_panes_shows_other_pane_copy_mode_and_view_mode() {
+        let (mut server, sess, win, left, right, dir) = two_pane_setup();
+        let left_cols = server.model.panes[&left].term.cols();
+        let right_x = left_cols + 1; // vertical border sits at `left_cols`
+        let right_cols = server.model.panes[&right].term.cols();
+
+        // Put `right != left` in scrolled copy mode with selection.
+        enter_scrolled_copy_mode(&mut server, right, "side");
+
+        // Put `left` in `Mode::View` with scrollback lines.
+        let left_size = (
+            usize::from(left_cols),
+            usize::from(server.model.panes[&left].term.rows()),
+        );
+        let mut view = crate::mode::ViewMode::new(left_size, false, None).unwrap();
+        for i in 1..=25 {
+            view.add(format!("view{i:02}\r\n").as_bytes());
+        }
+        let env = server.model.copy_env(left).unwrap();
+        view.copy.command(&env, "history-top", &[], false).unwrap();
+        let view_scroll = view.copy.scroll_position();
+        assert!(view_scroll > 0);
+        server
+            .model
+            .panes
+            .get_mut(&left)
+            .unwrap()
+            .modes
+            .insert(0, Mode::View(Box::new(view)));
+
+        let gold = crate::render::compose::Theme::default()
+            .colour(vtmux_core::colour::Colour::parse("darkgoldenrod").unwrap());
+        let gray5 = crate::render::compose::Theme::default()
+            .colour(vtmux_core::colour::Colour::parse("gray5").unwrap());
+
+        enter_for(&mut server, left, &["-d", "0"]).unwrap();
+        assert!(server.model.windows[&win].zoomed());
+        let panes_mode = server.panes_of(left).unwrap();
+        assert!(matches!(
+            panes_mode.preview,
+            Some(PanePreview::CopyMode { .. })
+        ));
+        assert!(matches!(
+            panes_mode.drawn.as_ref().unwrap().screens[&right],
+            PanePreview::CopyMode { .. }
+        ));
+
+        let snap = render_pane(&server, sess, left, test_caps(256, false));
+        // Left pane (`left`, `Mode::View`): scrolled content + position indicator.
+        let left_top = row_slice(&snap, 0, 0, left_cols);
+        assert!(left_top.starts_with("view01"), "{left_top:?}");
+        assert!(
+            left_top.contains('[') && left_top.contains('/'),
+            "expected view-mode position indicator in {left_top:?}"
+        );
+
+        // Right pane (`right != left`, `Mode::Copy`): scrolled content,
+        // 256-colour selection, and position indicator.
+        let right_top = row_slice(&snap, 0, right_x, right_x + right_cols);
+        assert!(right_top.starts_with("side01"), "{right_top:?}");
+        assert!(
+            right_top.contains('[') && right_top.contains('/'),
+            "expected copy-mode position indicator in {right_top:?}"
+        );
+        let right_sel = snap.cell(right_x, 0).unwrap().style;
+        let right_unsel = snap.cell(right_x + 5, 0).unwrap().style;
+        assert_eq!(right_sel.bg, gold);
+        assert_eq!(right_sel.fg, gray5);
+        assert_ne!(right_unsel.bg, right_sel.bg);
+
+        // Leaving restores both panes cleanly.
+        server.reset_mode(left);
+        assert!(!server.model.windows[&win].zoomed());
+        match server.model.panes[&left].modes.first() {
+            Some(Mode::View(vm)) => assert_eq!(vm.copy.scroll_position(), view_scroll),
+            _ => panic!("expected view mode after leaving display-panes"),
+        }
+        assert!(matches!(
+            server.model.panes[&right].modes.first(),
+            Some(Mode::Copy(_))
+        ));
+
         let _ = std::fs::remove_dir_all(dir);
     }
 }

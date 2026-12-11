@@ -20,7 +20,7 @@ use super::Caps;
 use super::status::KEEP;
 use super::window::Source;
 use crate::mode::PanesMode;
-use crate::mode::panes::source_link;
+use crate::mode::panes::{PanePreview, source_link};
 use crate::model::Pane;
 use crate::target::Found;
 
@@ -714,12 +714,44 @@ impl Source<'_> {
             };
             a = clipped;
         }
-        let src = match (q == mode_pane.id, m.preview.as_ref(), drawn.screens.get(&q)) {
-            (true, Some(pre), _) if a.sx <= u32::from(pre.cols) && a.sy <= u32::from(pre.rows) => {
-                pre
+        let (use_preview, src_preview) =
+            match (q == mode_pane.id, m.preview.as_ref(), drawn.screens.get(&q)) {
+                (true, Some(pre), _)
+                    if a.sx <= u32::from(pre.cols()) && a.sy <= u32::from(pre.rows()) =>
+                {
+                    (true, pre)
+                }
+                (_, _, Some(screen)) => (false, screen),
+                _ => return,
+            };
+        let rendered;
+        let src = match src_preview {
+            PanePreview::Snapshot(s) => s,
+            PanePreview::CopyMode { fallback, .. } => {
+                let copy = if use_preview {
+                    mode_pane
+                        .modes
+                        .get(1)
+                        .and_then(crate::mode::Mode::as_copy)
+                        .map(|c| (mode_pane, c))
+                } else {
+                    self.model.panes.get(&q).and_then(|p| {
+                        p.modes
+                            .first()
+                            .and_then(crate::mode::Mode::as_copy)
+                            .map(|c| (p, c))
+                    })
+                };
+                if let Some((target_pane, copy)) = copy {
+                    let found = self.panes_found(m, m.source_window, q);
+                    let mut ctx = self.ctx(found, caps);
+                    ctx.copy_mode = Some((q, copy));
+                    rendered = self.copy_screen(target_pane, copy, &ctx, caps).0;
+                    &rendered
+                } else {
+                    fallback
+                }
             }
-            (_, _, Some(screen)) => screen,
-            _ => return,
         };
         if os.0 <= ds.0 && os.1 <= ds.1 {
             canvas.copy(src, a.x, a.y, a.sx, a.sy);

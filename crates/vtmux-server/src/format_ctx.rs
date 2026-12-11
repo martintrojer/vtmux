@@ -7,7 +7,7 @@ use vtmux_core::format::{
     ClientQuery, EnvScope, EnvVar, FormatContext, LoopItem, LoopKeys, LoopOption, OptionScope,
     OptionsLoop, SearchFlags,
 };
-use vtmux_core::ids::{SessionId, WindowId};
+use vtmux_core::ids::{PaneId, SessionId, WindowId};
 use vtmux_core::layout::PaneStatus;
 use vtmux_core::options::{OptionValue, OptionsStore, Target, TreeId};
 
@@ -188,6 +188,9 @@ pub struct Ctx<'a> {
     /// The client the tree was created for (`ft->client`), whose
     /// environment `#{V/c:...}` loops over.
     pub tree_client: TreeClient,
+    /// Stacked copy/view mode for a pane when rendering it beneath another
+    /// mode (such as `display-panes` previewing the pane's copy mode).
+    pub copy_mode: Option<(PaneId, &'a crate::mode::CopyMode)>,
 }
 
 /// `ft->client` as `#{V/c:...}` sees it (format.c `format_loop_environ`).
@@ -250,6 +253,7 @@ impl<'a> Ctx<'a> {
             jobs: None,
             old_layouts: false,
             tree_client: TreeClient::Described,
+            copy_mode: None,
         }
     }
 
@@ -271,6 +275,7 @@ impl<'a> Ctx<'a> {
         c.old_layouts = self.old_layouts;
         c.tree_client = self.tree_client.clone();
         c.jobs = self.jobs.clone().map(|j| j.with_tag(0));
+        c.copy_mode = self.copy_mode;
         c
     }
 
@@ -1041,10 +1046,8 @@ impl<'a> Ctx<'a> {
             "pane_mode" => crate::mode::PaneMode::name(p.modes.first()?).to_owned(),
             // format_cb_pane_search_string: the copy mode's own search
             // while it is shown, else the pane's last.
-            "pane_search_string" => p
-                .modes
-                .first()
-                .and_then(crate::mode::Mode::as_copy)
+            "pane_search_string" => self
+                .active_copy(p)
                 .map_or(p.search.as_ref(), |m| m.pane_search.as_ref())
                 .map(|(s, _)| s.clone())
                 .unwrap_or_default(),
@@ -1052,10 +1055,17 @@ impl<'a> Ctx<'a> {
         })
     }
 
+    fn active_copy<'b>(&'b self, p: &'b crate::model::Pane) -> Option<&'b crate::mode::CopyMode> {
+        self.copy_mode
+            .filter(|(id, _)| *id == p.id)
+            .map(|(_, m)| m)
+            .or_else(|| p.modes.first().and_then(crate::mode::Mode::as_copy))
+    }
+
     /// The variables copy mode adds while it is the pane's shown mode
     /// (`window_copy_formats`, window-copy.c:1106-1180).
     fn copy_value(&self, p: &crate::model::Pane, name: &str) -> Option<String> {
-        let m = p.modes.first()?.as_copy()?;
+        let m = self.active_copy(p)?;
         let line_numbers = self
             .model
             .number_option(TreeId::Window(p.window), "copy-mode-line-numbers");
@@ -1163,7 +1173,7 @@ impl Ctx<'_> {
                     Some(v) => {
                         tree.insert(name.to_owned(), v);
                     }
-                    None if cb && p.modes.first().and_then(|m| m.as_copy()).is_some() => {
+                    None if cb && self.active_copy(p).is_some() => {
                         tree.insert(name.to_owned(), String::new());
                     }
                     None => {}

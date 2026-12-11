@@ -809,8 +809,8 @@ impl CopyMode {
     }
 
     /// The copy's size.
-    #[cfg(test)]
-    pub fn size(&self) -> (usize, usize) {
+    #[must_use]
+    pub const fn size(&self) -> (usize, usize) {
         (self.sx, self.sy)
     }
 
@@ -818,10 +818,15 @@ impl CopyMode {
     /// (reflowed if the width changed) keeping the cursor on its text; a
     /// cursor line now in history is shown at the top, else the view goes
     /// to the bottom. The selection is cleared (`window_copy_size_changed`).
+    /// Unchanged `(sx, sy)` is a no-op (window-copy.c:1220), so re-entering
+    /// or leaving a stacked mode without resizing keeps selection and scroll.
     pub fn resize(&mut self, sx: usize, sy: usize) {
+        let (sx, sy) = (sx.max(1), sy.max(1));
+        if sx == self.sx && sy == self.sy {
+            return;
+        }
         self.position_clip = None;
         self.graphics.1.clear();
-        let (sx, sy) = (sx.max(1), sy.max(1));
         let hsize = self.hsize();
         self.oy = self.oy.min(hsize + self.cy);
         let cy = hsize + self.cy - self.oy;
@@ -3683,6 +3688,36 @@ mod tests {
         m.resize(40, 9);
         assert_eq!((m.scroll_position(), m.cursor()), (0, (6, 0)));
         assert_eq!(m.cursor_line(), "line23");
+    }
+
+    /// window-copy.c:1220: resizing copy mode to its current `(sx, sy)` is a
+    /// no-op, keeping the selection, scroll position and cursor intact.
+    #[test]
+    fn noop_resize_preserves_selection_and_scroll() {
+        let mut t = PaneTerm::new(40, 9, 2000);
+        for i in 1..=30 {
+            t.feed(format!("line{i}\r\n").as_bytes());
+        }
+        let mut m = enter(&t, false);
+        cmd(&mut m, "page-up");
+        cmd(&mut m, "start-of-line");
+        cmd(&mut m, "begin-selection");
+        cmd(&mut m, "cursor-right");
+        cmd(&mut m, "cursor-right");
+        let before_scroll = m.scroll_position();
+        let before_cursor = m.cursor();
+        let before_sel = m.selection().expect("selection present");
+        assert!(before_scroll > 0);
+        assert!(before_sel.present && before_sel.active);
+
+        m.resize(40, 9);
+        assert_eq!(m.scroll_position(), before_scroll);
+        assert_eq!(m.cursor(), before_cursor);
+        assert_eq!(m.selection(), Some(before_sel));
+
+        // An actual size change still clears the selection.
+        m.resize(40, 8);
+        assert!(m.selection().is_none_or(|s| !s.present));
     }
 
     /// The pipe commands (reference: the CLI test `copy_pipe_commands`):
