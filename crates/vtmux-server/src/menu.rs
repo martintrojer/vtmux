@@ -565,18 +565,21 @@ impl Server {
         }
     }
 
-    /// `menu_reapply_styles` (menu.c:170-217): `menu-style`,
-    /// `menu-selected-style` and `menu-border-style` of the menu's window,
-    /// expanded for its target, then `-s`, `-H` and `-S` over their
-    /// colours.
+    /// `menu_reapply_styles` (menu.c:170-217, a0e227a5/#5722): `menu-style`,
+    /// `menu-selected-style` and `menu-border-style` of the menu's target
+    /// window (falling back to display window `w` when `menu.found`'s pane,
+    /// window or session has been destroyed), expanded for its target, then
+    /// `-s`, `-H` and `-S` over their colours.
     pub(crate) fn menu_styles(
         &self,
         w: WindowId,
         menu: &Menu,
         source: &crate::render::window::Source<'_>,
     ) -> MenuStyles {
-        let ctx = self.format_ctx(menu.found, None);
-        let tree = TreeId::Window(w);
+        let valid = menu.found.still_valid(&self.model);
+        let found = if valid { menu.found } else { Found::default() };
+        let ctx = self.format_ctx(found, None);
+        let tree = TreeId::Window(found.window.unwrap_or(w));
         let style = |name: &str, extra: Option<&str>| {
             let mut s = source.style(tree, name, &ctx);
             colours_over(&mut s, extra);
@@ -742,5 +745,93 @@ mod tests {
         assert_eq!(m.mouse(40, 2, 32 | 3), Action::Stay);
         assert_eq!(m.choice, None);
         assert_eq!(m.mouse(40, 2, 3), Action::Close);
+    }
+
+    /// Upstream 3.8a commit a0e227a5 (#5722): `menu_styles` must not panic
+    /// or read stale state when `menu.found`'s pane, window, or session has
+    /// been destroyed while the menu is open; it falls back cleanly to the
+    /// display window's options.
+    #[test]
+    fn menu_styles_handles_destroyed_target_pane_and_session() {
+        use vtmux_core::colour::Colour;
+        use vtmux_core::options::Value;
+
+        use crate::server::{NewSession, ServerConfig};
+
+        let dir = crate::server::snapshot::tests::temp_dir("menu-dead-target");
+        let (listener, socket) = crate::server::snapshot::tests::listener(&dir, "s");
+        let mut server = Server::new(listener, socket, ServerConfig::default()).unwrap();
+
+        let new_session = |name: &str, win_name: &str| NewSession {
+            name: Some(name.into()),
+            window_name: Some(win_name.into()),
+            argv: vec!["cat".into()],
+            cwd: dir.clone(),
+            cols: 80,
+            rows: 24,
+            client_env: Vec::new(),
+            extra_env: Vec::new(),
+            update_env: false,
+            default_size: None,
+            cell_pixels: (0, 0),
+            group: None,
+            control_chars: None,
+        };
+
+        let s1 = server.create_session(new_session("s1", "host")).unwrap();
+        let w0 = server.model.current_of(s1).unwrap().1;
+        let s2 = server.create_session(new_session("s2", "target")).unwrap();
+        let found_s2 = Found::from_session(&server.model, s2);
+        let w2 = found_s2.window.unwrap();
+
+        server.model.options.set_table_value(
+            TreeId::Window(w0),
+            "menu-style",
+            Value::String("bg=blue".into()),
+        );
+        server.model.options.set_table_value(
+            TreeId::Window(w2),
+            "menu-style",
+            Value::String("#{?#{==:#{window_name},target},bg=red,bg=green}".into()),
+        );
+
+        let mut m = menu(&["a a"]);
+        m.found = found_s2;
+        m.border_style = Some("fg=yellow".into());
+        server.menu_display(w0, m);
+
+        // While the target session/window/pane is alive, styles resolve from
+        // `w2` and expand formats against `menu.found`.
+        {
+            let source = server.render_source();
+            let open = server.window_menu(w0).unwrap();
+            let styles = server.menu_styles(w0, open, &source);
+            assert_eq!(styles.normal.bg, Colour::Ansi(1)); // red
+            assert_eq!(styles.border.fg, Colour::Ansi(3)); // yellow (-S)
+        }
+
+        // Destroy the target window (and its sole pane and session `s2`)
+        // while the menu stays open on `w0`.
+        server.kill_window(w2, false);
+        assert!(!server.model.sessions.contains_key(&s2));
+        assert!(!server.model.windows.contains_key(&w2));
+        assert!(
+            !server
+                .window_menu(w0)
+                .unwrap()
+                .found
+                .still_valid(&server.model)
+        );
+
+        // `menu_styles` must not panic and must fall back safely to `w0`.
+        {
+            let source = server.render_source();
+            let open = server.window_menu(w0).unwrap();
+            let styles = server.menu_styles(w0, open, &source);
+            assert_eq!(styles.normal.bg, Colour::Ansi(4)); // blue (from w0)
+            assert_eq!(styles.border.fg, Colour::Ansi(3)); // yellow (-S)
+        }
+
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

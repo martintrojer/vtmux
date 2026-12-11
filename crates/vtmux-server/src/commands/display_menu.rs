@@ -6,6 +6,7 @@
 
 use vtmux_core::cmd::{Args, CmdError, NumError};
 use vtmux_core::error::EdgeError;
+use vtmux_core::ids::WindowId;
 use vtmux_core::keys::Key;
 use vtmux_core::options::TreeId;
 use vtmux_core::style::RangeKind;
@@ -33,8 +34,20 @@ pub fn exec(
             .number('C', 0, i64::from(u32::MAX))
             .map_err(|e: NumError| EdgeError::Message(format!("starting choice {e}")))?,
     };
-    let Some(w) = found.window else {
+    let Some(target_w) = found.window else {
         return Ok(());
+    };
+    // cmd-display-menu.c (6d1e4937): a mouse-triggered menu (e.g. clicking an
+    // inactive window in the status line) is positioned and displayed on the
+    // client's active window while keeping `found` and option lookup on the
+    // clicked target window.
+    let display_w = if item.mouse.is_some() {
+        let Some(w) = server.client_window(tc) else {
+            return Ok(());
+        };
+        w
+    } else {
+        target_w
     };
     let ctx = server.format_ctx(found, Some(tc));
     let title = args
@@ -76,7 +89,7 @@ pub fn exec(
         u32::try_from(items.width + 4).unwrap_or(u32::MAX),
         u32::try_from(items.entries.len() + 2).unwrap_or(u32::MAX),
     );
-    let Some((px, py)) = position(server, item, tc, found, args, size) else {
+    let Some((px, py)) = position(server, item, tc, display_w, found, args, size) else {
         return Ok(());
     };
     let lines = match args.value('b') {
@@ -86,7 +99,7 @@ pub fn exec(
         None => BoxLines::from_choice(
             server
                 .model
-                .number_option(TreeId::Window(w), "menu-border-lines"),
+                .number_option(TreeId::Window(target_w), "menu-border-lines"),
         ),
     };
     let no_mouse = item.mouse.is_none() && !args.flag('M');
@@ -109,13 +122,13 @@ pub fn exec(
     if no_mouse {
         menu.start_at(start);
     }
-    server.menu_display(w, menu);
+    server.menu_display(display_w, menu);
     Ok(())
 }
 
 /// `cmd_display_menu_get_menu_pos` (cmd-display-menu.c:291-458): `-x` and
-/// `-y` expanded with the `popup_*` variables in the target window's
-/// coordinates (`-y` is the bottom line), then kept inside the window.
+/// `-y` expanded with the `popup_*` variables in `display_w`'s coordinates
+/// (`-y` is the bottom line), then kept inside the window.
 #[expect(
     clippy::many_single_char_names,
     reason = "cmd-display-menu.c's w/h/sx/sy"
@@ -128,11 +141,12 @@ fn position(
     server: &Server,
     item: &Item,
     tc: ClientId,
+    display_w: WindowId,
     found: Found,
     args: &Args,
     (w, h): (u32, u32),
 ) -> Option<(u32, u32)> {
-    let window = server.model.windows.get(&found.window?)?;
+    let window = server.model.windows.get(&display_w)?;
     let client = server.clients.get(&tc)?;
     let (w, h) = (i64::from(w), i64::from(h));
     let (wsx, wsy) = (i64::from(window.sx()), i64::from(window.sy()));
@@ -234,4 +248,142 @@ fn position(
     let y = expand(yp);
     let y = if y < h { 0 } else { y - h }.min(max_y);
     Some((u32::try_from(x).ok()?, u32::try_from(y).ok()?))
+}
+
+#[cfg(test)]
+mod tests {
+    use vtmux_core::cmd::table;
+    use vtmux_core::options::Value;
+
+    use super::*;
+    use crate::input::MouseInput;
+    use crate::mouse::{MouseEvent, MouseTarget};
+    use crate::server::{NewSession, NewWindow, ServerConfig};
+
+    fn parse_menu_args(words: &[&str]) -> Args {
+        let entry = table::find("display-menu").unwrap();
+        let mut owned = Vec::with_capacity(words.len() + 1);
+        owned.push("display-menu".to_owned());
+        owned.extend(words.iter().map(|s| (*s).to_owned()));
+        Args::parse(entry, &owned).unwrap()
+    }
+
+    /// Upstream 3.8a commit 6d1e4937: a mouse-triggered `display-menu`
+    /// targeting an inactive window (e.g. right-clicking an inactive window
+    /// tab in the status line) opens and positions on the client's active
+    /// window, while keeping `menu.found`, item/title expansion, option
+    /// lookup (`menu-border-lines`), and executed commands on the clicked
+    /// inactive window.
+    #[test]
+    fn mouse_menu_on_inactive_window_opens_on_active_window() {
+        let dir = crate::server::snapshot::tests::temp_dir("menu-inactive");
+        let (listener, socket) = crate::server::snapshot::tests::listener(&dir, "s");
+        let mut server = Server::new(listener, socket, ServerConfig::default()).unwrap();
+        let s = server
+            .create_session(NewSession {
+                name: Some("s".into()),
+                window_name: Some("active".into()),
+                argv: vec!["cat".into()],
+                cwd: dir.clone(),
+                cols: 80,
+                rows: 24,
+                client_env: Vec::new(),
+                extra_env: Vec::new(),
+                update_env: false,
+                default_size: None,
+                cell_pixels: (0, 0),
+                group: None,
+                control_chars: None,
+            })
+            .unwrap();
+        let w0 = server.model.current_of(s).unwrap().1;
+        let idx1 = server
+            .new_window(&NewWindow {
+                session: s,
+                index: None,
+                kill: false,
+                detached: true,
+                name: Some("inactive".into()),
+                argv: vec!["cat".into()],
+                cwd: dir.clone(),
+                extra_env: &[],
+                client_path: None,
+                client: None,
+                empty: false,
+            })
+            .unwrap();
+        let found_w1 = Found::from_winlink(&server.model, s, idx1);
+        let w1 = found_w1.window.unwrap();
+        assert_ne!(w0, w1);
+
+        // Set a distinct `menu-border-lines` on the inactive target window.
+        server.model.options.set_table_value(
+            TreeId::Window(w1),
+            "menu-border-lines",
+            Value::Choice(1), // Double
+        );
+
+        let (tc, _peer) = crate::server::snapshot::tests::attach(&mut server, &dir, "s", &[]);
+        assert_eq!(server.client_window(tc), Some(w0));
+
+        let args = parse_menu_args(&[
+            "-T",
+            "#{window_name}",
+            "-x",
+            "W",
+            "-y",
+            "W",
+            "Rename",
+            "r",
+            "rename-window renamed-inactive",
+        ]);
+        let mut item = Item::new(Some(tc), dir.clone());
+        item.mouse = Some(MouseEvent {
+            key: Key::NONE,
+            input: MouseInput {
+                x: 10,
+                y: 23,
+                b: 2,
+                lx: 10,
+                ly: 23,
+                lb: 2,
+                sgr: None,
+            },
+            status_at: Some(23),
+            status_lines: 1,
+            ox: 0,
+            oy: 0,
+            target: MouseTarget {
+                session: Some(s),
+                window: Some(w1),
+                pane: found_w1.pane,
+            },
+            status_range: Some(RangeKind::Window(idx1)),
+            ignore: false,
+        });
+
+        exec(&mut server, &mut item, &args, found_w1).unwrap();
+
+        // Opened on the client's active window `w0`, not the inactive `w1`.
+        assert!(server.window_menu(w1).is_none());
+        let menu = server.window_menu(w0).expect("menu on active window");
+        assert_eq!(menu.found, found_w1);
+        assert_eq!(menu.items.title, "inactive");
+        assert_eq!(menu.lines, BoxLines::Double);
+
+        // Choosing the item runs its command against the inactive window `w1`.
+        assert!(server.menu_key(tc, Key::ascii(b'r'), None));
+        server.cmdq_process();
+        assert!(server.window_menu(w0).is_none());
+        assert_eq!(server.model.windows[&w0].name, "active");
+        assert_eq!(server.model.windows[&w1].name, "renamed-inactive");
+
+        // Non-mouse `display-menu` still opens on `found.window` (`w1`).
+        let mut key_item = Item::new(Some(tc), dir.clone());
+        exec(&mut server, &mut key_item, &args, found_w1).unwrap();
+        assert!(server.window_menu(w0).is_none());
+        assert!(server.window_menu(w1).is_some());
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
 }
