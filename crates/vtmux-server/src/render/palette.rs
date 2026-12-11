@@ -55,10 +55,19 @@ fn dim(colour: Color, pct: u8) -> Color {
     Color::Rgb(scale(rgb.0), scale(rgb.1), scale(rgb.2))
 }
 
+/// For bold foregrounds in colours 0-7, look up the bright palette entry
+/// (`tty_attributes` and `tty_check_fg`; vtmux knows no terminal with `Nobr`).
+fn fg_palette_key(fg: Color, bold: bool) -> Color {
+    match fg {
+        Color::Palette(n) if n < 8 && bold => Color::Palette(n + 8),
+        fg => fg,
+    }
+}
+
 /// Change a pane's drawn cells (their default colours already put in,
-/// `style_ctx->defaults`) as `tty_attributes` does: the palette, then the
-/// dim, then the palette again with the bold-bright entry for colours 0-7
-/// (`tty_check_fg`; vtmux knows no terminal with `Nobr`). Cells marked in
+/// `style_ctx->defaults`) as `tty_attributes` does: the palette (with the
+/// bold-bright entry for colours 0-7; vtmux knows no terminal with `Nobr`),
+/// then the dim, then the palette again (`tty_check_fg`). Cells marked in
 /// `no_palette` (`GRID_FLAG_NOPALETTE`) skip the palette, not the dim.
 /// The dim leaves an erased cell's (no text) foreground alone: it shows
 /// only its background.
@@ -73,7 +82,7 @@ pub fn apply(
         let p = palette.filter(|_| !no_palette.get(i).copied().unwrap_or(false));
         let s = &mut c.style;
         if let Some(p) = p {
-            s.fg = get(p, s.fg).unwrap_or(s.fg);
+            s.fg = get(p, fg_palette_key(s.fg, s.bold)).unwrap_or(s.fg);
             s.bg = get(p, s.bg).unwrap_or(s.bg);
         }
         if let Some(d) = d {
@@ -89,11 +98,7 @@ pub fn apply(
             s.bg = dim(s.bg, d.pct);
         }
         if let Some(p) = p {
-            let fg = match s.fg {
-                Color::Palette(n) if n < 8 && s.bold => Color::Palette(n + 8),
-                fg => fg,
-            };
-            s.fg = get(p, fg).unwrap_or(s.fg);
+            s.fg = get(p, fg_palette_key(s.fg, s.bold)).unwrap_or(s.fg);
             s.bg = get(p, s.bg).unwrap_or(s.bg);
             s.underline_color = get(p, s.underline_color).unwrap_or(s.underline_color);
         }
@@ -127,7 +132,7 @@ mod tests {
     /// colour.c `colour_palette_get` through tty.c `tty_attributes` and
     /// `tty_check_fg`: every form of a palette colour is looked up, an
     /// entry that is itself a palette colour is looked up again, and bold
-    /// 0-7 takes the bright entry when the plain one is not set.
+    /// 0-7 takes the bright entry (n + 8) in both lookups.
     #[test]
     fn palette_lookups() {
         let p = palette(&[
@@ -146,6 +151,7 @@ mod tests {
             cell("f", Color::Palette(9), Color::Palette(100), false),
             cell("g", Color::Rgb(9, 9, 9), Color::Default, false),
             cell("", Color::Palette(1), Color::Palette(2), false),
+            cell("h", Color::Palette(2), Color::Default, true),
         ];
         apply(&mut cells, Some(&p), &[], None);
         let got: Vec<(Color, Color)> = cells.iter().map(|c| (c.style.fg, c.style.bg)).collect();
@@ -156,19 +162,64 @@ mod tests {
                 (Color::Rgb(255, 0, 255), Color::Default),
                 // 2 -> 4, then 4 -> 5.
                 (Color::Palette(5), Color::Default),
-                // Bold 1: entry 1 first, an RGB colour is not looked up again.
-                (Color::Rgb(255, 0, 255), Color::Default),
-                // Bold 3: no entry 3, so entry 11, which is not set either.
+                // Bold 1: bright entry 9 -> Palette(12), then 12 is unset.
+                (Color::Palette(12), Color::Default),
+                // Bold 3: bright entry 11 is unset, stays Palette(3).
                 (Color::Palette(3), Color::Default),
                 (Color::Palette(12), Color::Rgb(1, 2, 3)),
                 (Color::Rgb(9, 9, 9), Color::Default),
                 // No text: a space tmux would write in these colours.
                 (Color::Rgb(255, 0, 255), Color::Palette(5)),
+                // Bold 2: bright entry 10 is unset, does not fall back to entry 2.
+                (Color::Palette(2), Color::Default),
             ]
         );
         let mut marked = [cell("a", Color::Palette(1), Color::Default, false)];
         apply(&mut marked, Some(&p), &[true], None);
         assert_eq!(marked[0].style.fg, Color::Palette(1));
+    }
+
+    /// tty.c `tty_attributes` (tmux 3.8a, #5883): bold foregrounds in
+    /// colours 0-7 resolve the bright palette entry (n + 8) before
+    /// dimming, not only in `tty_check_fg` after dimming.
+    #[test]
+    fn bold_bright_before_dim() {
+        let p = palette(&[
+            (1, Color::Rgb(100, 0, 0)),
+            (9, Color::Rgb(200, 100, 50)),
+            (10, Color::Rgb(0, 200, 100)),
+            (3, Color::Rgb(100, 100, 0)),
+        ]);
+        let half = Dim::new(50);
+        let mut cells = [
+            // Bold Palette(1) + dim: picks entry 9 over entry 1 before dimming.
+            cell("a", Color::Palette(1), Color::Default, true),
+            // Bold Palette(2) + dim: entry 2 unset, entry 10 set -> dims entry 10.
+            cell("b", Color::Palette(2), Color::Default, true),
+            // Non-bold Palette(1) + dim: picks plain entry 1 before dimming.
+            cell("c", Color::Palette(1), Color::Default, false),
+            // Bold Palette256(1) + dim: 256-colour form does not brighten -> entry 1.
+            cell("d", Color::Palette256(1), Color::Default, true),
+            // Bold Palette(3) + dim: entry 11 unset -> dims Palette(3) (128, 128, 0).
+            cell("e", Color::Palette(3), Color::Default, true),
+        ];
+        apply(&mut cells, Some(&p), &[], half);
+        let got: Vec<Color> = cells.iter().map(|c| c.style.fg).collect();
+        assert_eq!(
+            got,
+            [
+                Color::Rgb(100, 50, 25),
+                Color::Rgb(0, 100, 50),
+                Color::Rgb(50, 0, 0),
+                Color::Rgb(50, 0, 0),
+                Color::Rgb(0x40, 0x40, 0),
+            ]
+        );
+
+        // Marked no_palette: skips palette lookup, dims Palette(1) (128, 0, 0).
+        let mut marked = [cell("a", Color::Palette(1), Color::Default, true)];
+        apply(&mut marked, Some(&p), &[true], half);
+        assert_eq!(marked[0].style.fg, Color::Rgb(0x40, 0, 0));
     }
 
     /// colour.c `colour_dim`: toward black by the percentage, in integer
