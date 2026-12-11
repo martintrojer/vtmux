@@ -4719,7 +4719,11 @@ impl Server {
                 cy.min(screen.rows.saturating_sub(1)),
             ));
         }
-        screen.cursor_visible = content.cursor_visible;
+        let nocursor = self
+            .clients
+            .get(&id)
+            .is_some_and(|c| c.status.nocursor());
+        screen.cursor_visible = content.cursor_visible && !nocursor;
     }
 
     /// The menu of session `s`'s window over its scene
