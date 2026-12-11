@@ -64,7 +64,7 @@ while IFS= read -r pane; do
 done
 ```
 
-`cmd` is already shell-quoted, so the output is safe to run with `sh`. A `cwd` or `cmd` containing a newline is not supported.
+`cmd` is already shell-quoted, so it parses as the reported words. That does not make it safe to run: the program chose it. The MAC (see below) only proves the report came from that pane, not that the command is safe to execute. Review the output before piping it to `sh`. A `cwd` or `cmd` containing a newline is not supported.
 
 ### tmux-resurrect
 
@@ -77,7 +77,7 @@ set -g @resurrect-hook-post-restore-all '~/bin/vtmux-resume-restore.sh'
 %endif
 ```
 
-`vtmux-resume-save.sh` writes one JSON record per pane to a mode-0600 file, and `vtmux-resume-restore.sh` opens each saved command in a new window. `cmd` is shell-quoted, so `sh -c` runs it as reported; nothing is typed into a shell prompt:
+`vtmux-resume-save.sh` writes one JSON record per pane to a mode-0600 file, and `vtmux-resume-restore.sh` only previews: it prints each saved `cwd` and command and runs nothing. The token authenticates that a report came from its pane, not that the command is safe, so the default hook never executes pane-supplied text. Run a command only after you approve it, or after checking its executable and arguments against an allowlist you control:
 
 ```sh
 # ~/bin/vtmux-resume-save.sh
@@ -93,18 +93,14 @@ while IFS= read -r pane; do
     "$cwd" "$cmd" >> "$f"
 done
 
-# ~/bin/vtmux-resume-restore.sh
+# ~/bin/vtmux-resume-restore.sh (preview only)
 f=${XDG_STATE_HOME:-$HOME/.local/state}/vtmux-resume.jsonl
 [ -r "$f" ] || exit 0
 python3 - "$f" <<'PY'
-import json, subprocess, sys
+import json, sys
 for line in open(sys.argv[1]):
     r = json.loads(line)
-    if r["cwd"]:
-        args = ["vtmux", "new-window", "--", "sh", "-c", 'cd -- "$1" && exec sh -c "$2"', "_", r["cwd"], r["cmd"]]
-    else:
-        args = ["vtmux", "new-window", "--", "sh", "-c", r["cmd"]]
-    subprocess.run(args, check=True)
+    print("cwd=%r cmd=%s" % (r["cwd"], r["cmd"]))
 PY
 ```
 

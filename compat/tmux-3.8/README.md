@@ -1,8 +1,8 @@
-# tmux 3.8 regress suite (vendored)
+# tmux 3.8a regress suite (vendored)
 
-`regress/` is tmux's own test suite at tag 3.8, commit
-`7f2a35ad3321f9ba57a1062ca73b1f3ff26aca53` (174 `*.sh` tests plus fixtures),
-taken with `git archive <commit> regress | tar -x -C compat/tmux-3.8/`.
+`regress/` is tmux's own test suite, synced from tmux 3.8a (182 `*.sh` tests plus fixtures; the
+directory keeps its `tmux-3.8` name). Refresh it from a checkout of the 3.8a tag with
+`git archive <commit> regress | tar -x -C compat/tmux-3.8/`.
 
 - License: ISC (tmux's `COPYING`: "Copyright (c) Various Authors"), same as vtmux.
 - **Never edit `regress/`.** Divergences go in `compat/patches/*.patch` (applied

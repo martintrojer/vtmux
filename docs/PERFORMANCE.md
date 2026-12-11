@@ -198,6 +198,6 @@ Every scenario, environment variable and typical time is in the method under `do
 | metric | limit |
 |---|---|
 | RSS: idle server, 400 idle panes, `bench-history-memory.sh spec` | `perf/baseline.json` + max(25%, 8 MB) |
-| server CPU vtmux / tmux 3.8, 30 MB of output, plain and SGR | the baseline's ratio x 1.5 |
+| server CPU vtmux / tmux 3.8a, 30 MB of output, plain and SGR | the baseline's ratio x 1.5 |
 
 RSS is compared with a baseline recorded on the CI runner; CPU as a ratio measured in the same run, which cancels the machine's speed. Refresh the baseline only for an intentional change, with the reason in the commit message.

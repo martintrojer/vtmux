@@ -53,7 +53,7 @@ Steps 2 and 3 are why the cursor doesn't jump under heavy output (D14): tmux for
 
 ## Commands and control mode
 
-A command client connects (starting the server if needed and allowed), sends `Hello` with argv, cwd, environment and tty, and gets `Stdout`, `Stderr` and `Exit` back. Those match tmux 3.8 byte for byte, exit codes and errors included, because scripts depend on that edge. Run as `tmux`, the socket may be a real tmux server's (D20): a client whose `Hello` is answered with tmux's `MSG_VERSION` says so; one that gets no answer within 200 ms, or a close, first asks the socket with an imsg header that a vtmux server drops unread (`foreign.rs`).
+A command client connects (starting the server if needed and allowed), sends `Hello` with argv, cwd, environment and tty, and gets `Stdout`, `Stderr` and `Exit` back. Those match tmux 3.8a byte for byte, exit codes and errors included, because scripts depend on that edge. Run as `tmux`, the socket may be a real tmux server's (D20): a client whose `Hello` is answered with tmux's `MSG_VERSION` says so; one that gets no answer within 200 ms, or a close, first asks the socket with an imsg header that a vtmux server drops unread (`foreign.rs`).
 
 Commands run on per-client queues (`cmdq.rs`, after `cmd-queue.c`), plus a global one for the config and `run-shell -b`. `wait-for`, file I/O, `run-shell` and `if-shell` hold their queue without blocking the loop. Jobs and `#()` formats are `/bin/sh -c` children read through the same loop (`jobs.rs`, `format_jobs.rs`).
 
@@ -80,7 +80,7 @@ Control clients (`-C`) get tmux's `%begin`/`%end`, `%output` and notifications i
 
 ## Terminal protocols tmux drops (D28)
 
-vtmux passes through a protocol tmux 3.8 drops only when libghostty-vt implements it in panes and Ghostty as the outer terminal. Each is a server option, off by default and tmux byte for byte when off, and only a program that asks sees it. A grant outlives the option being turned off and survives a live upgrade.
+vtmux passes through a protocol tmux 3.8a drops only when libghostty-vt implements it in panes and Ghostty as the outer terminal. The kitty protocols, notifications and in-band resize reach the outer Ghostty (keys, notifications, images); the two OSC protocols below are pane-side only and never reach any outer terminal. Each is a server option, off by default and tmux byte for byte when off, and only a program that asks sees it. A grant outlives the option being turned off and survives a live upgrade.
 
 | | Option | Where |
 |---|---|---|
@@ -88,6 +88,8 @@ vtmux passes through a protocol tmux 3.8 drops only when libghostty-vt implement
 | Desktop notifications, OSC 9 and 777 (D30) | `vtmux-notifications` | `notify.rs`: to Ghostty clients only, at Ghostty's rate limits |
 | In-band resize, mode 2048 (D31) | `vtmux-inband-resize` | `resize.rs` |
 | Kitty graphics (D33) | `vtmux-graphics`, `vtmux-graphics-limit` | Ghostty's image storage per granted screen, images sent inline only, `pane_graphics.rs` (grants, the shared limit over images and loads in progress); drawn as unicode placeholder cells for Ghostty clients, each with its own uploads, in `render/graphics.rs` |
+| Program status, OSC 7501 (D34) | `vtmux-program-status` | Pane side only: the server answers the query and records reports as `#{pane_program_*}`; nothing goes to the outer terminal |
+| Program resume, OSC 7577 (D35) | `vtmux-program-resume` | Pane side only: the server verifies each report's MAC against the pane's token (`OSC7577_TOKEN`, set when the pane starts) and records it as `#{pane_resume_*}`. The server also strips an inherited `OSC7577_TOKEN` from every environment it builds (panes, popups, global, session, client), with the option on or off |
 
 ## Ghostty inside
 
@@ -119,9 +121,9 @@ Inside, vtmux is ordinary Rust: IDs are newtypes, values are enums, windows hold
   <img alt="Three sources of truth, each checked against vtmux: tmux's regress suite through cargo xtask regress, the behaviour oracle through cargo xtask oracle, and esctest and terminal specs through the D4 arbiter." src="images/testing.svg">
 </picture>
 
-- **Regress:** tmux's own tests from the 3.8 tag, unchanged, run against the vtmux binary and scored by `compat/expected.toml`. The gate fails when a test regresses and when one passes unmarked.
-- **Oracle:** Scenarios recorded once against real tmux 3.8 and replayed against vtmux. Screens are compared as grids in an observer terminal, never as raw bytes. The replay runs again with a live upgrade after every third step (the scenarios an upgrade changes by design are skipped, each with its reason, in `oracle/upgrade-every-skip.toml`).
-- **Terminal specs:** where vtmux's grid differs from tmux's, esctest and the specs decide which emulator is right (D4).
+- **Regress:** tmux's own tests from the 3.8a tag run against the vtmux binary and scored by `compat/expected.toml`. The gate fails when a test regresses and when one passes unmarked. The runner applies `compat/patches/` to a temporary copy of `compat/tmux-3.8/regress/`, never to the vendored files.
+- **Oracle:** Scenarios recorded once against real tmux 3.8a and replayed against vtmux. Screens are compared as grids in an observer terminal, never as raw bytes. The replay runs again with a live upgrade after every third step (the scenarios an upgrade changes by design are skipped, each with its reason, in `oracle/upgrade-every-skip.toml`).
+- **Terminal specs:** where vtmux's grid differs from tmux's, esctest and the specs decide which emulator is right (D4). esctest is an arbiter consulted by hand, not a `check.sh` stage.
 - **Side by side:** the CLI, attach and control tests run each case against both binaries.
 - **Plugins:** tmux-resurrect and tmux-continuum (vendored in `compat/tmux-plugins`) save, kill the server and restore on both binaries; what was saved and what came back must match, also when the other binary restores the save.
 

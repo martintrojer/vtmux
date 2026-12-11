@@ -11,11 +11,11 @@ vtmux's version is the tmux release it is tested against (D25), set by `version`
 - `Cargo.lock` (any cargo build rewrites it).
 - the two tests that pin the printed version, `own_name` and `version_formats` in `crates/vtmux/tests/cli.rs` (`cargo test -p vtmux --test cli` fails until they say the new one).
 
-Add the version's section to `CHANGELOG.md`, and the release page's text to `docs/release-notes/<version>.md` (e.g. `3.8-rc1.md`): short, about 1,500 characters, what is new and how to install. The release uses it as its notes; without it, the CHANGELOG section.
+Add the version's section to `CHANGELOG.md`, and the release page's text to `docs/release-notes/<version>.md` (e.g. `3.8a.md`): short, about 1,500 characters, what is new and how to install. The release uses it as its notes; without it, the CHANGELOG section.
 
 ## GitHub release
 
-Run `scripts/release-tarball.sh x86_64-unknown-linux-gnu v<version>` (`v3.8-rc1`) locally, then push the tag `v<version>`: `.github/workflows/release.yml` builds the tarballs for Linux (x86_64, aarch64; glibc and static musl) and macOS (Apple silicon) and publishes the release with `docs/release-notes/<version>.md` (else the tag's CHANGELOG section) as its notes. `mise use -g github:martintrojer/vtmux` installs from it (the gnu tarball on a glibc host, the default there; the musl one on a musl host or with `[matching=musl]`, for hosts the gnu build won't run on: musl has no NSS, so sssd/LDAP users without nscd may not resolve). A musl tarball builds the same way (`rustup target add x86_64-unknown-linux-musl`; `zig cc` links it); ci.yml's `musl` jobs build both musl tarballs on every push, so a broken static link fails before the tag.
+Run `scripts/release-tarball.sh x86_64-unknown-linux-gnu v<version>` (`v3.8a`) locally, then push the tag `v<version>`: `.github/workflows/release.yml` builds the tarballs for Linux (x86_64, aarch64; glibc and static musl) and macOS (Apple silicon) and publishes the release with `docs/release-notes/<version>.md` (else the tag's CHANGELOG section) as its notes. `mise use -g github:martintrojer/vtmux` installs from it (the gnu tarball on a glibc host, the default there; the musl one on a musl host or with `[matching=musl]`, for hosts the gnu build won't run on: musl has no NSS, so sssd/LDAP users without nscd may not resolve). A musl tarball builds the same way (`rustup target add x86_64-unknown-linux-musl`; `zig cc` links it); ci.yml's `musl` jobs build both musl tarballs on every push, so a broken static link fails before the tag.
 
 ## For packagers
 
@@ -26,8 +26,8 @@ What a distribution package or a security review needs to know. `flake.nix` pack
 - **libghostty-vt is bundled.** vtmux links its own copy statically, with 41 local patches, so it cannot use a distribution's `libghostty-vt.so.1`: some patches add C API the soname 1 library lacks, others change what existing calls return. `VENDOR.md` lists every patch and why. A libghostty-vt security fix reaches vtmux as a release with a new pin.
 - **Licences.** vtmux is ISC (`LICENSE`). The vendored bindings are MIT (libghostty-rs's `LICENSE`), Ghostty is MIT (`third_party/libghostty-rs/libghostty-vt-sys/LICENSE-ghostty`). The Zig packages in the deps tarball carry their own licences; there is no full inventory yet.
 - **Outputs.** One binary, `vtmux`; it behaves as tmux when invoked as `tmux` (a symlink), which a package may ship or leave to the user. The static musl tarballs have no NSS: user names from sssd or LDAP need nscd.
-- **Security posture.** `SECURITY.md`: the socket and server-access model, what a live upgrade writes, the `unsafe` code (86 first-party blocks, all in `crates/vtmux-server/src/sys/` and `crates/vtmux-vt`), no external audit. Most of the code is written by AI agents under one maintainer (`docs/HOW-IT-WAS-BUILT.md`); the checks it passes are tmux's own regress suite and the oracle scenarios recorded from tmux 3.8a.
-- **Tests.** The suites compare vtmux against a reference tmux 3.8a build (`cargo xtask ref-tmux`, which needs libevent and ncurses headers) and need no network once the Ghostty tarballs and that build are local.
+- **Security posture.** `SECURITY.md`: the socket and server-access model, what a live upgrade writes, the `unsafe` code (92 first-party blocks (89 in production code), all in `crates/vtmux-server/src/sys/` and `crates/vtmux-vt`), no external audit. Most of the code is written by AI agents under one maintainer (`docs/HOW-IT-WAS-BUILT.md`); the checks it passes are tmux's own regress suite and the oracle scenarios recorded from tmux 3.8a.
+- **Tests.** The suites compare vtmux against a reference tmux 3.8a build (`cargo xtask ref-tmux`, which needs libevent and ncurses headers) and need no network once the Ghostty tarballs and that build are local, and the beta3 upgrade tests need `VTMUX_BETA3_BINARY=$(bash scripts/fetch-beta3.sh)` (offline: a 3.8-beta3 release binary), or they skip.
 
 ## crates.io
 

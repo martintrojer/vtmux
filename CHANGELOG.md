@@ -1,6 +1,6 @@
 # Changelog
 
-vtmux's version is the tmux release it is tested against: `3.8-rc1` is the first release candidate of vtmux for tmux 3.8. `tmux -V` still prints `tmux 3.8`, so plugins' version checks see tmux; `vtmux -V` prints vtmux's own version.
+vtmux's version is the tmux release it is tested against: `3.8-rc1` is the first release candidate of vtmux for tmux 3.8. `tmux -V` still prints `tmux 3.8a`, so plugins' version checks see tmux; `vtmux -V` prints vtmux's own version.
 
 ## 3.8a
 
@@ -10,7 +10,7 @@ vtmux's version is the tmux release it is tested against: `3.8-rc1` is the first
 
 ### Changed
 
-- **tmux 3.8a parity (`3.8a-rc1`).** Bumped the reference target, regress suite (182 scripts), and all 465 oracle traces to tmux 3.8a (`ea54e93f`): bold-bright palette resolution before dim + `Nobr` (#5883), `light-theme-black`/`light-theme-white` swap, prompt completion for option names and built-in layouts (#5731), unconditional unzoom on `split-window` (#5747), terminfo `ncv` SGR attribute stripping (#5727), mouse `display-menu` window targeting and destroyed-target guard (#5722), nested `select-layout -E` (#5776), `TTY_WINSIZEQUERY` timeout (#5777), per-client copy/view/panes previews in `display-panes` (#5812), empty `respawn-pane -k -E` cleanup (#5701), overlay wide-character edge blanking (#5593, #5961), key/mouse batch `cmdq` draining (#5782), and compact width-0 padding cells (`f9b4ce5f`, closing D-041 and D-042; documenting D-081).
+- **tmux 3.8a parity.** Bumped the reference target, regress suite (182 scripts), and all 465 oracle traces to tmux 3.8a (`ea54e93f`): bold-bright palette resolution before dim + `Nobr` (#5883), `light-theme-black`/`light-theme-white` swap, prompt completion for option names and built-in layouts (#5731), unconditional unzoom on `split-window` (#5747), terminfo `ncv` SGR attribute stripping (#5727), mouse `display-menu` window targeting and destroyed-target guard (#5722), nested `select-layout -E` (#5776), `TTY_WINSIZEQUERY` timeout (#5777), per-client copy/view/panes previews in `display-panes` (#5812), empty `respawn-pane -k -E` cleanup (#5701), overlay wide-character edge blanking (#5593, #5961), key/mouse batch `cmdq` draining (#5782), and compact width-0 padding cells (`f9b4ce5f`, closing D-041 and D-042; documenting D-081).
 - The engine is the libghostty-vt 1.1.0 release (tag `vt-1.1.0`); patch 0019 (fixed upstream in 1.1.0) and patch 0024 (superseded by tmux 3.8a `f9b4ce5f`) are dropped, leaving 41 vtmux patches.
 - Updated Rust dependencies (`jiff` 1.0, `lz4_flex` 0.14, and `Cargo.lock`).
 
@@ -148,7 +148,7 @@ vtmux's version is the tmux release it is tested against: `3.8-rc1` is the first
   - Key echo 0.30 ms (was 0.38; tmux 0.24).
   - Agent TUIs at 0.76-0.92x tmux's server CPU at 5-20 panes with one or two clients (was up to 1.25x).
   - 5 clients on one window at 1.4x (was 1.85x).
-  - Frames are byte for byte what they were ([numbers](docs/PERFORMANCE.md)).
+  - Frames are byte for byte what they were ([numbers](https://github.com/martintrojer/vtmux/blob/main/docs/PERFORMANCE.md)).
 - **Idle full persistence.** An idle server with `vtmux-persist full` no longer exports every pane each minute: 8 ms at 10 panes x 100k lines, where keys used to freeze for 1.7 s.
 
 ### Live upgrade and persistence
@@ -220,12 +220,12 @@ Every opt-in is tmux 3.8, byte for byte, while off.
 
 - **crates.io.** `cargo install --locked vtmux@3.8.0-beta.1` (a beta: cargo needs the version named; Zig 0.17 on `PATH`).
   - The patched libghostty-rs ships as `vtmux-ghostty-vt-sys` and `vtmux-ghostty-vt`. Its build downloads the pinned Ghostty and checks the hash (`GHOSTTY_SOURCE_TARBALL` for offline builds).
-  - How to release: [docs/RELEASING.md](docs/RELEASING.md).
+  - How to release: [docs/RELEASING.md](https://github.com/martintrojer/vtmux/blob/main/docs/RELEASING.md).
 - **Built for speed.** Whole-program LTO: 7-18% less server CPU on render-bound work, key echo 12% faster, a 9.8 MB stripped binary (was 10.7).
 
 ### Numbers
 
-[Details](docs/PERFORMANCE.md).
+[Details](https://github.com/martintrojer/vtmux/blob/main/docs/PERFORMANCE.md).
 
 - 1M lines of scrollback settle at 103 MB vs tmux's 622 MB; 20 panes streaming at a 100k limit at 217 MB vs 1.25 GB.
 - Pane output at 0.37-0.62x tmux's server CPU; 8 attached clients at 0.06-0.19x; an idle server with a real config at 0.28x.
@@ -238,4 +238,4 @@ What it costs:
 - A few agent TUIs with two clients cost up to 1.25x tmux's CPU.
 - vim or less opening over a 1M-line history holds the server for 2-4 s.
 
-Real tmux bugs fixed by default are in [compat/DIVERGENCES.md](compat/DIVERGENCES.md); opt-in fixes and options in [docs/PAPERCUTS.md](docs/PAPERCUTS.md).
+Real tmux bugs fixed by default are in [compat/DIVERGENCES.md](https://github.com/martintrojer/vtmux/blob/main/compat/DIVERGENCES.md); opt-in fixes and options in [docs/PAPERCUTS.md](https://github.com/martintrojer/vtmux/blob/main/docs/PAPERCUTS.md).

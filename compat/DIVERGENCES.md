@@ -10,7 +10,7 @@ Where vtmux behaves differently from tmux 3.8a, and why; everything not listed m
 | Spec decision | A design decision chose this for drop-in use (plugins, version checks). |
 | Extension | A terminal protocol tmux drops, behind a `vtmux-*` option that is off by default (decision D28). |
 
-Status: **open** means it differs and will stay that way; **fixed upstream** means a tmux bug that tmux master has fixed since 3.8, so vtmux differs from 3.8 only (the entry names the commit); **deferred** means not done yet; **extension** means opt-in; **closed** means vtmux does what tmux does.
+Status: **open** means it differs and will stay that way; **fixed upstream** means a tmux bug that tmux master has fixed since 3.8a, so vtmux differs from 3.8a only (the entry names the commit); **deferred** means not done yet; **extension** means opt-in; **closed** means vtmux does what tmux does.
 
 ## Summary
 
@@ -36,7 +36,7 @@ Status: **open** means it differs and will stay that way; **fixed upstream** mea
 | [D-022](#d-022) | `tmux` called from a pane, job or plugin reaches this server | Spec decision | open |
 | [D-023](#d-023) | A dead pane's last line may stay apart from the remain-on-exit text | Ghostty grid | open |
 | [D-024](#d-024) | A nested `source -` inside `source-file -` fails at once; tmux hangs | tmux bug | fixed upstream |
-| [D-026](#d-026) | `vtmux -V` prints vtmux's version; `#{version}` stays `3.8` | Spec decision | open |
+| [D-026](#d-026) | `vtmux -V` prints vtmux's version; `#{version}` stays `3.8a` | Spec decision | open |
 | [D-027](#d-027) | `capture-pane -R`, `-N` and `-e` estimate line allocation; a few lines differ | Ghostty grid | open |
 | [D-029](#d-029) | A control client stalled after its exit is dropped 10 s sooner | Deferred | deferred |
 | [D-031](#d-031) | A few rare characters take Ghostty's width, not the host's `wcwidth` | Deferred | deferred |
@@ -44,9 +44,7 @@ Status: **open** means it differs and will stay that way; **fixed upstream** mea
 | [D-037](#d-037) | A command right after `kill-server` starts a new server instead of failing | tmux bug | open |
 | [D-038](#d-038) | On the alternate screen, cells cut by narrowing are blank until the program redraws | Ghostty grid | open |
 | [D-039](#d-039) | A blank cell left of a vertical border is written as a space | Ghostty grid | open |
-| [D-041](#d-041) | A resize keeps a line's soft wrap where tmux loses it | tmux bug | fixed in 3.8a |
-| [D-042](#d-042) | A character tmux hides behind a wide one after a resize stays visible | tmux bug | fixed in 3.8a |
-| [D-043](#d-043) | `capture-pane -e` keeps a link that runs on from the line above | tmux bug | fixed upstream |
+| [D-043](#d-043) | `capture-pane -e` keeps a link that runs on from the line above (still open against 3.8a; fixed on tmux master) | tmux bug | fixed upstream |
 | [D-044](#d-044) | Emoji joined in the last column don't scroll the screen or cover borders | tmux bug | open |
 | [D-045](#d-045) | Nine emoji such as ☝ and ✌ are one column, as programs and terminals count them | tmux bug | fixed upstream |
 | [D-046](#d-046) | The history counters are empty; `display -v` shows only the result | Deferred | deferred |
@@ -101,7 +99,9 @@ Closed (vtmux matches tmux):
 | [D-034](#d-034) | Search counts over long histories | closed |
 | [D-035](#d-035) | Control output backpressure | closed |
 | [D-036](#d-036) | Cells past the width a pane was narrowed to | closed |
-| [D-040](#d-040) | A tab wider than the pane on reflow | closed |
+| [D-040](#d-040) | A tab wider than the pane on reflow (the text after it: D-081) | closed |
+| [D-041](#d-041) | A resize keeps a line's soft wrap where tmux 3.8 lost it (fixed in 3.8a) | closed |
+| [D-042](#d-042) | A character joined after a wide character's overwritten padding cell (fixed in 3.8a) | closed |
 
 ## Entries
 
@@ -372,7 +372,7 @@ Closed (vtmux matches tmux):
 - **vtmux:**
   - Vendored patch `0009-c1-is-zero-width.patch` makes a decoded C1 control a zero-width character that joins the previous cell. `0002-tab-cell-mark.patch` gives tmux's TAB cell.
   - Regress `copy-mode-unicode-whitespace.sh`, `utf8-test.sh` and `copy-mode-test-emacs.sh` pass; cli `program_output_reaches_the_grid_as_in_tmux` (case `c1`) pins it.
-  - A resize reflows a tab as tmux's `grid_reflow` does (the TAB cell's width plus one per padding cell): patch `0015-reflow-tab-as-tmux.patch`, goldens `cap_tab_resize_*`, oracle `rep_deccolm_tab_reflow`.
+  - A resize reflows a tab as tmux's `grid_reflow` does (the TAB cell's width; in tmux 3.8a its padding cells have width 0, so the text after a tab wider than the pane differs, D-081): patch `0015-reflow-tab-as-tmux.patch`, goldens `cap_tab_resize_*`, oracle `rep_deccolm_tab_reflow`.
 
 <a id="d-012"></a>
 ### D-012: a new pane's first automatic-rename check waits one name interval
@@ -568,12 +568,12 @@ Closed (vtmux matches tmux):
 - **Category:** Spec decision (D21, D25).
 - **Test:** regress `format-variables.sh`, `test_var version "$VER"` with `VER` from `$TMUX -V | sed 's/^tmux //'`.
 - **Patch:** `compat/patches/0002-format-variables-version.patch`. The script takes the tmux version out of a `vtmux` `-V` line too; a no-op under tmux.
-- **tmux:** `-V` prints `tmux 3.8` and `#{version}` is `3.8`, so stripping `tmux ` from one gives the other.
+- **tmux:** `-V` prints `tmux 3.8a` and `#{version}` is `3.8a`, so stripping `tmux ` from one gives the other.
 - **vtmux:**
-  - Invoked as `vtmux`, `-V` prints vtmux's own version (D25): `vtmux 3.8-beta3`. `#{version}` stays the tmux version `3.8`, so plugins' version gates see tmux.
-  - Invoked as `tmux`, `-V` prints `tmux 3.8`, as tmux does.
+  - Invoked as `vtmux`, `-V` prints vtmux's own version (D25): `vtmux 3.8a`. `#{version}` stays the tmux version `3.8a`, so plugins' version gates see tmux.
+  - Invoked as `tmux`, `-V` prints `tmux 3.8a`, as tmux does.
   - The regress harness runs the binary as `vtmux`.
-- **Evidence:** `vtmux -V` gives `vtmux 3.8-beta3`; `vtmux display -p '#{version}'` gives `3.8`.
+- **Evidence:** `vtmux -V` gives `vtmux 3.8a`; `vtmux display -p '#{version}'` gives `3.8a`.
 
 <a id="d-027"></a>
 ### D-027: `capture-pane -R`, `-N` and `-e` model tmux's line allocation (`cellsize`)
@@ -809,7 +809,7 @@ Closed (vtmux matches tmux):
 - **tmux:** `grid_reflow_split` (grid.c) moves to the next line before every cell for which `width + gc.data.width > sx`, also with nothing on the line yet. So a TAB cell wider than the pane where a line splits leaves an empty line before it, and a line of only that tab two: `printf 'ab\r\n\tcd\tx'` on 20x6, `resize-window -x 7` then `-x 5`, `#{history_size}` 7.
 - **vtmux:**
   - Vendored patch `0029-tmux-grid-corners.patch` makes those rows. It keeps the empty lines a join stops after when the cell does not fit even an empty line (each later narrowing adds two more), and starts a line of its own after a row tmux fills exactly (a wide character's padding counted).
-  - Oracle `reflow_tmux_quirks` scene `tabwide` (unannotated) and `reflow_wide_tab` (8 scenes, up to five resizes each); a random reflow probe of 780 seeds (tabs, wide characters, erases) matches tmux except for D-041 seeds.
+  - Oracle `reflow_tmux_quirks` scene `tabwide` (annotated D-081) and `reflow_wide_tab` (8 scenes, up to five resizes each); a random reflow probe of 780 seeds (tabs, wide characters, erases) matches tmux 3.8a except for the text after a tab wider than the pane (D-081, annotated in `tabwide` and `reflow_wide_tab`). `tabwide` was unannotated under 3.8; under 3.8a it carries D-081 annotations.
 
 <a id="d-041"></a>
 ### D-041: a reflow that joins a whole row keeps the line's soft wrap where the next row does not fit
@@ -841,11 +841,12 @@ Closed (vtmux matches tmux):
 ### D-043: `capture-pane -e` writes the link of a line that starts inside the one the line above ends in
 
 - **Category:** Do not copy tmux bug: a link is lost from the output.
+- **Status:** Still open against tmux 3.8a (the bug is in 3.8a's `cmd_capture_pane_history`); fixed on tmux master (50893828), not in a release.
 - **Test:** oracle `reflow_wide_padding_history` scene `link` (annotated, `capture-pane -p -e -S -`).
 - **tmux:** `grid_string_cells` closes a link still open at the end of each line (`has_link` is per call), but `cmd_capture_pane_history` hands it the last cell of the line before (`lastgc`). So a line whose first cell is in the same link as the last cell of the line before writes no OSC 8 for it, and its text comes out unlinked. With `-J` the two are one line and nothing is lost.
   - tmux master clears the saved cell's link when it closes one at the end of a line (50893828), so the next line opens it again, as in vtmux.
 - **vtmux:** such a line opens the link again, as a line that starts in any other link does.
-- **Evidence:** reference tmux 3.8, two lines of twelve `ESC]8;id=lIJ;http://e.x/I/J ESC\ LJ字 ESC]8;; ESC\` links and a space on 80 columns, narrowed to 33. tmux's second row starts `字 ESC]8;id=l06;…`, the `字` of link `l05` unlinked; vtmux's starts `ESC]8;id=l05;http://e.x/0/5 ESC\ 字 ESC]8;; ESC\ ESC]8;id=l06;…`.
+- **Evidence:** reference tmux 3.8a, two lines of twelve `ESC]8;id=lIJ;http://e.x/I/J ESC\ LJ字 ESC]8;; ESC\` links and a space on 80 columns, narrowed to 33. tmux's second row starts `字 ESC]8;id=l06;…`, the `字` of link `l05` unlinked; vtmux's starts `ESC]8;id=l05;http://e.x/0/5 ESC\ 字 ESC]8;; ESC\ ESC]8;id=l06;…`.
 
 <a id="d-044"></a>
 ### D-044: cells a terminal may draw wider than the grid counts them
@@ -1242,6 +1243,7 @@ Closed (vtmux matches tmux):
   - A client whose terminal is Ghostty (XTVERSION) gets each image its frame shows as its own upload (zlib, chunked, `q=2`) with a virtual placement, and the image's cells as unicode placeholders (U+10EEEE). A program's own placeholder cells carry vtmux's ids; a direct placement is drawn as placeholder cells over its cells, in whole cells (sub-cell offsets dropped; a placement under the text shows only in cells with no text). Pane edges, zoom, popups, window switches and copy mode clip and move them as any cell. An image no frame shows is freed; every attach first frees vtmux's id range.
   - A client of another terminal and a control client get tmux's cells: no uploads, a program's own placeholder cells as text. `capture-pane`, copy-mode copies and formats see the pane as tmux would.
   - The images of every pane together, with their loads in progress, are held to `vtmux-graphics-limit`. A load in progress never holds more than its screen's limit (the chunk past it fails the load, `ENOMEM` at its last chunk); over the cap, other screens' loads in progress go first, then the images of the screen that loaded least recently, in Ghostty's order.
+  - While a kitty graphics placement exists on the primary screen, scrolling a region that does not start at row 0 falls back to Ghostty's in-place path (patch 0026 checks `placements.count() != 0`): the lines scrolled off the region's top do not enter history, unlike D-032, so the placement is not corrupted.
   - The grant outlives the option and ends with the process group that started it, at RIS or at a respawn; the images outlive the grant.
   - `TMUX` and XTVERSION stay tmux's (D28 rule 3), so an app that wraps its commands for tmux keeps doing so through `allow-passthrough`, unchanged: yazi 26.9 sets `allow-passthrough all` on its pane and wraps every command (`docs/test-health/2026-11-10-graphics-real-apps.md`).
 - **Live upgrade:** the grant is carried (`TermState.graphics_primary`, `graphics_alternate`, required as `graphics-grant` while a granted program runs; its process group ignorable), the images are not: a resumed screen draws nothing until its program sends them again.

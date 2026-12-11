@@ -9,11 +9,11 @@ Long-standing tmux annoyances vtmux fixes without breaking compliance: each fix 
 | Big scrollback costs so much RAM that people keep `history-limit` low | tmux #3352, #3194, #4859 | Quiet history is compressed: 1M lines settle at 103 MB against tmux's 622 MB | always on |
 | Upgrading kills every session | tmux FAQ, "protocol version mismatch" (client.c `client_dispatch_wait`) | Live upgrade: the server moves onto the new binary, panes and clients stay | `tmux vtmux-upgrade -b <binary>` |
 
-Terminal protocols tmux 3.8 drops (kitty keys, notifications, in-band resize, kitty graphics) are listed with the options below.
+Terminal protocols tmux 3.8a drops (kitty keys, notifications, in-band resize, kitty graphics) are listed with the options below.
 
 ## vtmux options
 
-All are off until set and invisible to scripts while unset. Guard them with `%if "#{vtmux_version}"` so the same `.tmux.conf` loads in real tmux:
+All are off until set and invisible to scripts while unset (`vtmux-graphics-limit` has a 256 MB default, but only matters once `vtmux-graphics` is on). Guard them with `%if "#{vtmux_version}"` so the same `.tmux.conf` loads in real tmux:
 
 ```tmux
 %if "#{vtmux_version}"
@@ -32,7 +32,7 @@ set -g vtmux-pane-inactive-blend 'fg=bg/25,bg=bg/25'
 | `vtmux-graphics-limit` | server | MB, default 256 | Image memory of every pane together, half-sent images included; over it, half-sent images of other panes go first, then the images loaded least recently. |
 | `vtmux-pane-program-resume` | window pane | hook | Runs when a pane program's resume state changes. |
 | `vtmux-pane-program-status` | window pane | hook | Runs when a pane program's status changes. |
-| `vtmux-program-resume` | server | `off`, `on` | Panes started while on get an `OSC7577_TOKEN`; a program that reports through OSC 7577 with it is recorded: `#{pane_resume_command}`, `#{pane_resume_cwd}`, `#{pane_resume_pid}`. vtmux never relaunches anything. An inherited `OSC7577_TOKEN` is always removed from panes and popups. |
+| `vtmux-program-resume` | server | `off`, `on` | Non-empty panes started (or respawned) while on get an `OSC7577_TOKEN`; a program that reports through OSC 7577 with it is recorded: `#{pane_resume_command}`, `#{pane_resume_cwd}`, `#{pane_resume_pid}`. vtmux never relaunches anything. An inherited `OSC7577_TOKEN` is always removed from panes and popups. |
 | `vtmux-program-status` | server | `off`, `on` | Answers a program's OSC 7501 query and records its reports: `#{pane_program_state}`, `#{pane_program_kind}`, `#{pane_program_progress}`, `#{pane_program_app}`, `#{pane_program_title}`, `#{pane_program_message}`. Not sent to the outer terminal. |
 
 A grant (kitty keys, in-band resize, graphics, program status, program resume) outlives the option being turned off, and a live upgrade keeps it. Kitty keys and graphics end with the program that asked; in-band resize at `?2048l`, a reset or a respawn; program status and resume at a respawn or the pane's close.

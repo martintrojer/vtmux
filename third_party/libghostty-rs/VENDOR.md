@@ -203,7 +203,7 @@ registry" skips `GhosttyVtmux*` and `GhosttyUnicodeWidthRange` (0007). `check.sh
 (`scripts/ghostty-zig-tests.sh`) runs the suite's tests of the modules the
 patches change on the patched tree (the terminal core, its styles,
 snapshot and compression, the C API, kitty graphics, Unicode), in Debug:
-4835 of 4861 pass and 26 skip on 1.0.2, 286 s on an M-series laptop
+4835 of 4861 pass and 26 skip on 1.0.2 (historical; not re-run for 1.1.0), 286 s on an M-series laptop
 with Zig's global cache warm. The whole suite (`zig build test-lib-vt
 -Demit-lib-vt=true -Dapp-runtime=none --system <deps>`) passes too; under
 `/tmp`, which Ghostty trusts as a temporary directory, "image load:
@@ -361,7 +361,7 @@ the changes outside them. Each patch has its note under its theme.
   With 0013 and 0014 the full `zig build test-lib-vt -Demit-lib-vt=true
   -Dapp-runtime=none` gives 3256 pass, 38 skip (the formatter test
   above is the new one) and the two known failures, `tabClear single`
-  and the kitty temporary-file test of 0001 (whose leak is the one
+  and the kitty temporary-file test (see the test note in *The patches on libghostty-vt 1.1.0*) (whose leak is the one
   reported).
 
 - `patches/0016-tmux-decawm.patch` (`Terminal.zig` `print`, `resize`):
@@ -446,7 +446,8 @@ the changes outside them. Each patch has its note under its theme.
   as tmux's history line stays wrapped above it), the region's new top row
   and the row below the region. The alternate screen, left/right margins
   and a screen with Kitty image placements keep upstream's in-place path
-  (vtmux stores no images). The upstream test "eraseDisplay complete
+  (a placement is live only under `vtmux-graphics`; the check keeps the in-place path
+from corrupting active kitty graphics placements, see D-072 in `compat/DIVERGENCES.md`). The upstream test "eraseDisplay complete
   ignores stale prompt on recycled row" now expects the region's prompt row
   in history and checks the clear adds none. New test `Terminal: a region
   below the top scrolls into history as tmux's does (vtmux)` (the D-032
@@ -711,8 +712,8 @@ the changes outside them. Each patch has its note under its theme.
   space (` `, `"X "`). `zig build test-lib-vt -Demit-lib-vt=true
   -Dapp-runtime=none` (Debug, 0001-0034): 7039/7125, 76 skipped, 10
   failed over the two test binaries: the known `tabClear single` and
-  kitty `temporary file outside directory prefix is rejected` (patch
-  0001's note) and those three upstream tests, before their expectations
+  kitty `temporary file outside directory prefix is rejected` (explained
+  in *The patches on libghostty-vt 1.1.0*) and those three upstream tests, before their expectations
   were changed; after, `-Dtest-filter="Terminal: "` 1061/1063 with the
   known `tabClear single` in each, and `-Dtest-filter=vtmux` 156/156.
   Not an upstream candidate (tmux's model).
@@ -854,7 +855,7 @@ the changes outside them. Each patch has its note under its theme.
   `wrap_flag_resize`. With 0011 and 0012 the full `zig build
   test-lib-vt -Demit-lib-vt=true -Dapp-runtime=none` gives 3254 pass,
   37 skip and the known `tabClear single` failure, plus the kitty
-  temporary-file test of 0001 when the tree is under `/tmp`. Upstream
+  temporary-file test (explained in *The patches on libghostty-vt 1.1.0*) when the tree is under `/tmp`. Upstream
   candidate for the first half (a blank continuation keeping its line
   break); the empty-line half is tmux's model.
 
@@ -958,7 +959,7 @@ the changes outside them. Each patch has its note under its theme.
   `set_width_overrides` (`zig build test-lib-vt -Dtest-filter=width`);
   the full `zig build test-lib-vt` gives 3247 pass, 37 skip and the same
   two failures as without the patch (`tabClear single`, and the kitty
-  temp-file test noted under 0001) on this host.
+  temp-file test explained in *The patches on libghostty-vt 1.1.0*) on this host.
 
 - `patches/0008-cluster-keeps-zero-width.patch` (`Terminal.zig` `print`):
   vtmux runs every pane with grapheme clustering (mode 2027), which is
@@ -1067,7 +1068,7 @@ the changes outside them. Each patch has its note under its theme.
   small after a resize. A height shrink trims trailing blank rows with
   `resetRow`, which memsets cells that are already zero and faults them
   in (200x50 to 200x25: +40 KB); an all-zero row without managed memory
-  now only gets its header reset. `keepWarm` (patch 0001) now keeps a
+  now only gets its header reset. `keepWarm` now keeps a
   freed page resident only when every row of it was in use (the line
   limit's pruned page). The page a width reflow replaces used only a few
   rows, and zeroing it faulted the whole 400 KB pool item in.
@@ -1301,7 +1302,7 @@ the changes outside them. Each patch has its note under its theme.
   the full `zig build test-lib-vt -Demit-lib-vt=true -Dapp-runtime=none`
   (Debug) over 0001-0017 gives 3258 pass, 38 skip and two known failures
   per test binary: `tabClear single`, and the kitty `temporary file
-  outside directory prefix is rejected` of patch 0001's note (it fails
+  outside directory prefix is rejected` (explained in *The patches on libghostty-vt 1.1.0*; it fails
   whenever the checkout is under `/tmp`, as this run's was). Written as
   0015 before main's 0015 and 0016; renumbered on the rebase, no hunk
   changed;
@@ -1469,9 +1470,9 @@ the changes outside them. Each patch has its note under its theme.
   palette index. Two spare `Style.Flags` bits (`fg_palette_256`,
   `bg_palette_256`) record the form; any other foreground or background
   change clears its bit. A cell erased with such a background carries the
-  bit in its `color_palette` content (`palette_256`). C: two `bool`s at
-  the end of the sized `GhosttyStyle` (offsets 68 and 69, the size stays
-  72) and `GHOSTTY_CELL_DATA_COLOR_PALETTE_256`; Rust: `Style::fg_palette_256`
+  bit in its `color_palette` content (`palette_256`). C: bits 11 and 12 of the
+  flags in the 16-byte `GhosttyStyle` (the size is unchanged; the vtmux export
+  also preserves tab marks and the palette flags) and `GHOSTTY_CELL_DATA_COLOR_PALETTE_256`; Rust: `Style::fg_palette_256`
   / `bg_palette_256` and `Cell::bg_color_palette_256` (`style.rs`,
   `screen.rs`, `bindings.rs` by hand). The VT formatter still writes every
   palette colour as `38;5;N`, so its two round-trip tests ("Screen vt
@@ -1495,7 +1496,7 @@ the changes outside them. Each patch has its note under its theme.
 ### In libghostty-vt itself
 
 Two changes vtmux needs are the release's own since 1.0.1 (*The patches
-on libghostty-vt 1.0.2*): a pruned page zeroed in place (`DestroyMode.retain`) and the
+on libghostty-vt 1.1.0*): a pruned page zeroed in place (`DestroyMode.retain`) and the
 hyperlink map's own capacity (`Capacity.hyperlink_cells`). The reflow test
 for the second, "reflow keeps the links of a page full of them", passes on
 1.0.1's code (ReleaseSafe; in Debug its per-print integrity checks take

@@ -8,8 +8,8 @@ tmux 3.8a, reimplemented in Rust on [libghostty-vt](https://github.com/ghostty-o
 
 vtmux is tmux 3.8a to everything that talks to it: the same commands, options, formats, hooks, key tables, control mode and error messages, byte for byte where scripts can see them.
 
-- **tmux's own test suite:** 179 of its 182 regress tests pass (3 expected failures, recorded; 2 fail identically on upstream tmux 3.8a).
-- **A behaviour oracle:** 465 scenarios recorded from real tmux 3.8a (screens, output, formats, control-mode streams) replay identically, including with live upgrades inserted between steps.
+- **tmux's own test suite:** 179 of its 182 regress tests pass; 2 flaky tests are scored separately and 1 is an expected failure (recorded).
+- **A behaviour oracle:** 465 scenarios recorded from real tmux 3.8a (screens, output, formats, control-mode streams) are checked against vtmux, with explicit divergences recorded in [compat/DIVERGENCES.md](https://github.com/martintrojer/vtmux/blob/main/compat/DIVERGENCES.md); 459 of them also replay with live upgrades inserted between steps.
 - **Your terminal:** Ghostty, WezTerm, foot, kitty, Alacritty, rio, xterm and some 2,600 other terminals from ncurses' database work out of the box, with the same features and colours tmux gives them, even on a host that has no terminfo entry for yours.
 - **Your setup:** a real `.tmux.conf` with TPM plugins gives the same options, key bindings, hooks and screens as tmux 3.8a on macOS and Linux.
 - **Restores across reboots:** tmux-resurrect and tmux-continuum work as with tmux, and a save made under either restores under the other.
@@ -30,15 +30,16 @@ Measured, not assumed: release builds against tmux 3.8 on the same host ([number
 
 ### Live upgrades
 
-Swap the binary under a running server. Shells, editors and builds keep running, clients stay attached, scrollback comes along. 10 panes with 100k lines each move in under a second.
+Swap the binary under a running server. Shells, editors and builds keep running, clients stay attached, scrollback comes along. Between builds with the same Ghostty patch stack, 10 panes with 100k lines each move in under a second; an upgrade across a Ghostty pin uses the row format and takes about 10 s for 10 panes of 100k lines.
 
 ```sh
 mise upgrade github:martintrojer/vtmux
 ln -sf "$(mise which vtmux)" ~/.local/bin/tmux   # if you linked it as tmux
-tmux vtmux-upgrade -b "$(mise which vtmux)"
+tmux vtmux-upgrade -b "$(mise which vtmux)"    # installed as tmux (symlink)
+vtmux vtmux-upgrade -b "$(mise which vtmux)"   # standalone install
 ```
 
-Without `-b` it takes the path the server started from, or, when the client's protocol differs from the server's, the client's own binary. Exit status: 0 upgraded, 1 not (the server runs on as it was), 2 upgraded without a part that did not read (stderr says which). The new binary must prove it read the server's state before it takes over, so `-b` naming anything else (a typo'd `/bin/echo`, a script) is refused with 1. Downgrading to an earlier release works too.
+Without `-b` it takes the path the server started from, or, when the client's protocol differs from the server's, the client's own binary. Exit status: 0 upgraded, 1 not (the server runs on as it was), 2 upgraded without a part that did not read (stderr says which). The new binary must prove it read the server's state before it takes over, so `-b` naming anything else (a typo'd `/bin/echo`, a script) is refused with 1. The digest is a compatibility check before takeover, not authentication or sandboxing of the executable: the dry run executes `-b` as you, so name only binaries you trust. Downgrading to an earlier release works too.
 
 Saving sessions across a reboot is a plugin's job: tmux-resurrect and tmux-continuum work on vtmux as on tmux. A save moves both ways, so going back to tmux keeps your sessions.
 
@@ -51,7 +52,7 @@ Protocols tmux 3.8a ignores, each opt-in behind a `vtmux-*` option (matching tmu
 - **In-band resize (`vtmux-inband-resize`):** mode 2048 reports each new pane size in-band to neovim, with no `SIGWINCH` race.
 - **Kitty graphics (`vtmux-graphics`):** `kitten icat` images draw in Ghostty clients, clipped to the pane like text, without `allow-passthrough`.
 - **Program status (`vtmux-program-status`):** OSC 7501 state (`idle`, `working`, `done`, `blocked`, `error`) shows in `#{pane_program_*}` formats and the `vtmux-pane-program-status` hook; nothing goes to the outer terminal. `#{pane_program_title}` and `#{pane_program_message}` are untrusted text: do not put them raw in status formats where `#[` is parsed as style markup.
-- **Program resume (`vtmux-program-resume`):** OSC 7577 lets programs in new non-empty panes (spawn or respawn) report how to relaunch them using a per-pane `OSC7577_TOKEN`, exposed in `#{pane_resume_command}`, `#{pane_resume_cwd}`, `#{pane_resume_pid}` and `vtmux-pane-program-resume`. vtmux never relaunches anything, and always strips an inherited `OSC7577_TOKEN` from panes and popups. See [docs/PROGRAM-RESUME.md](docs/PROGRAM-RESUME.md).
+- **Program resume (`vtmux-program-resume`):** OSC 7577 lets programs in new non-empty panes (spawn or respawn) report how to relaunch them using a per-pane `OSC7577_TOKEN`, exposed in `#{pane_resume_command}`, `#{pane_resume_cwd}`, `#{pane_resume_pid}` and `vtmux-pane-program-resume`. vtmux never relaunches anything, and always strips an inherited `OSC7577_TOKEN` from panes and popups. See [docs/PROGRAM-RESUME.md](https://github.com/martintrojer/vtmux/blob/main/docs/PROGRAM-RESUME.md).
 
 ```tmux
 %if "#{vtmux_version}"

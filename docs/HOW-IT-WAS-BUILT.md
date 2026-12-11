@@ -1,17 +1,17 @@
 # How vtmux was built
 
-AI agents write most of vtmux. One human runs them and owns the result. tmux 3.8 is the spec, and machines check that vtmux matches it, on every push. Nobody reads every line by hand.
+AI agents write most of vtmux. One human runs them and owns the result. tmux 3.8a is the spec, and machines check that vtmux matches it, on every push. Nobody reads every line by hand.
 
 ## Who wrote it
 
 - **Agents write the code.** pi agents work as a crew: tasks, workers in their own worktrees, reviews, merges. One human, Martin Trojer, runs the crew, makes the design decisions and decides what lands.
-- **Design first.** Every design decision is written down and numbered (D1–D31, D33). A change that contradicts one updates the decision first.
+- **Design first.** Every design decision is written down and numbered (D1–D31 and D33–D35). A change that contradicts one updates the decision first.
 - **The size of it.** Over 1,200 commits from 29 October to 12 November 2026; over 200k lines of Rust, tests included ([counts](test-health/2026-11-12-counts.md)).
 
-## tmux 3.8 is the spec
+## tmux 3.8a is the spec
 
-- vtmux doesn't guess at what tmux does. Agents read tmux 3.8's source as the reference and cite it where a behaviour isn't obvious: 2,917 comment lines cite 138 of tmux's 155 source files.
-- The tests compare against tmux 3.8 built from its release tag, never whatever `tmux` happens to be installed.
+- vtmux doesn't guess at what tmux does. Agents read tmux 3.8a's source as the reference and cite it where a behaviour isn't obvious: 2,917 comment lines cite 138 of tmux's 155 source files.
+- The tests compare against tmux 3.8a built from its release tag, never whatever `tmux` happens to be installed.
 - The core is ordinary Rust. tmux's behaviour is reproduced where scripts can see it (output, errors, IDs, ordering), and a test pins each case.
 
 ## How it's verified
@@ -20,11 +20,11 @@ Mechanically. The gate (`scripts/check.sh`) runs all of this:
 
 | Check | What it does | Today |
 |---|---|---|
-| tmux's own test suite | the `regress/` tests from the 3.8 tag, unchanged, against vtmux | 173 of 174 pass; the one expected failure is recorded with its reason (it greps tmux's debug log) |
-| Behaviour oracle | scenarios recorded once from real tmux 3.8 (CLI output, control-mode streams, screens compared as grids), replayed against vtmux | 449 scenarios; any mismatch fails the gate |
-| Live upgrade | the same replay with vtmux upgrading itself in place after every third step, and after every step for a short list of scenarios (in `scripts/check.sh`) | 443 of 449 run with upgrades; 6 skipped, each with the reason written down |
-| Divergences | every intended difference from tmux, with evidence, in [compat/DIVERGENCES.md](../compat/DIVERGENCES.md) | 76 entries: 22 tmux bugs not copied, 28 not done yet, 4 opt-in extensions, 10 other deliberate differences, 12 closed (vtmux matches tmux) |
-| Lints and unit tests | `cargo fmt`, `clippy` pedantic with warnings as errors, the workspace's tests | about 1,550 `#[test]`s |
+| tmux's own test suite | the `regress/` tests from the 3.8a tag, against vtmux (patched only as `compat/patches/` records) | 179 of 182 pass, 2 flaky ones are scored separately, 1 expected failure is recorded with its reason (it greps tmux's debug log) |
+| Behaviour oracle | scenarios recorded once from real tmux 3.8a (CLI output, control-mode streams, screens compared as grids), replayed against vtmux | 465 scenarios; any mismatch fails the gate |
+| Live upgrade | the same replay with vtmux upgrading itself in place after every third step, and after every step for a short list of scenarios (in `scripts/check.sh`) | 459 of 465 run with upgrades; 6 skipped, each with the reason written down |
+| Divergences | every intended difference from tmux, with evidence, in [compat/DIVERGENCES.md](../compat/DIVERGENCES.md) | 81 entries: 22 tmux bugs not copied, 28 not done yet, 6 opt-in extensions, 11 other deliberate differences, 14 closed (vtmux matches tmux) |
+| Lints and unit tests | `cargo fmt`, `clippy` pedantic with warnings as errors, the workspace's tests | about 1,600 `#[test]`s |
 | CI | the whole gate | Linux on every push; macOS on main, pull requests and weekly |
 
 A behaviour fix lands with an oracle scenario or a regress test that proves it. A test that stops passing fails the gate, and so does one that starts passing while still marked as failing.
@@ -34,9 +34,9 @@ A behaviour fix lands with an oracle scenario or a regress test that proves it. 
 From a checkout, after `mise trust && mise install`:
 
 ```sh
-mise exec -- cargo xtask ref-tmux        # build the reference tmux 3.8
+mise exec -- cargo xtask ref-tmux        # build the reference tmux 3.8a
 mise exec -- cargo xtask regress         # tmux's own tests against vtmux
-mise exec -- cargo xtask oracle replay   # the 449 scenarios
+mise exec -- cargo xtask oracle replay   # the 465 scenarios
 mise exec -- cargo xtask oracle replay --upgrade-every 3
 mise exec -- bash scripts/check.sh       # the whole gate, as CI runs it
 ```
@@ -49,8 +49,8 @@ mise exec -- bash scripts/check.sh       # the whole gate, as CI runs it
 ## Unsafe code
 
 - `unsafe` is allowed in two places only (D10): `crates/vtmux-vt`, the wrapper over libghostty-vt, and `crates/vtmux-server/src/sys/`, the OS calls. Every other crate is `#![forbid(unsafe_code)]`, and vtmux-server denies it outside `sys/`.
-- 86 `unsafe` blocks in all: 3 in vtmux-vt and 83 in `sys/` (most of them for ptys, live upgrade and user lookup).
-- Below that sit the vendored Ghostty bindings (`third_party/libghostty-rs`, 417 `unsafe` blocks, mostly FFI calls) and Ghostty itself (Zig, the libghostty-vt 1.1.0 release) with 42 local patches, each explained in its `VENDOR.md`.
+- 92 `unsafe` blocks in all (89 in production code): 3 in vtmux-vt and 89 in `sys/` (86 production, 3 test; most of them for ptys, live upgrade and user lookup).
+- Below that sit the vendored Ghostty bindings (`third_party/libghostty-rs`, 419 `unsafe` blocks in code, 420 with doctests, mostly FFI calls) and Ghostty itself (Zig, the libghostty-vt 1.1.0 release) with 41 local patches, each explained in its `VENDOR.md`.
 
 ## Not done yet
 
