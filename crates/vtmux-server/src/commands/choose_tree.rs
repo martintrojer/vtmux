@@ -14,32 +14,36 @@ use crate::mode::{
 use crate::server::Server;
 use crate::target::Found;
 
-/// `mode_tree_zoom`: `-Z` zooms the pane; the mode unzooms on exit unless
-/// the window was zoomed already. Then the pane's size, if it still is.
-fn zoom_and_size(
-    server: &mut Server,
-    zoom: bool,
-    found: Found,
-    p: vtmux_core::ids::PaneId,
-) -> (Option<vtmux_core::ids::WindowId>, Option<(usize, usize)>) {
-    let mut unzoom = None;
-    if zoom
-        && let Some(w) = found.window
-        && !server
-            .model
-            .windows
-            .get(&w)
-            .is_some_and(crate::model::Window::zoomed)
-    {
-        server.model.zoom(w, p);
-        unzoom = Some(w);
-    }
-    let size = server
+/// The pane's size, if it still is.
+fn size(server: &Server, p: vtmux_core::ids::PaneId) -> Option<(usize, usize)> {
+    server
         .model
         .panes
         .get(&p)
-        .map(|x| (usize::from(x.term.cols()), usize::from(x.term.rows())));
-    (unzoom, size)
+        .map(|x| (usize::from(x.term.cols()), usize::from(x.term.rows())))
+}
+
+/// `mode_tree_zoom`: `-Z` zooms the pane once the tree mode is on top, so
+/// the zoom resizes the tree and not a mode underneath (a copy mode would
+/// lose its selection and scroll); the mode unzooms on exit only if it
+/// zoomed (the window was not zoomed already).
+fn zoom_tree(server: &mut Server, zoom: bool, found: Found, p: vtmux_core::ids::PaneId) {
+    let Some(w) = found.window.filter(|_| zoom) else {
+        return;
+    };
+    if !server.model.zoom(w, p) {
+        return;
+    }
+    if let Some(c) = server
+        .model
+        .panes
+        .get_mut(&p)
+        .and_then(|x| x.modes.first_mut())
+        .and_then(crate::mode::Mode::tree_common_mut)
+    {
+        c.unzoom = Some(w);
+    }
+    server.tree_update(p);
 }
 
 /// The template, if one is given.
@@ -63,7 +67,7 @@ pub fn exec_buffer(server: &mut Server, args: &Args, found: Found) -> Result<(),
         return Ok(());
     }
     server.reset_no_stack(p);
-    let (unzoom, Some(size)) = zoom_and_size(server, args.flag('Z'), found, p) else {
+    let Some(size) = size(server, p) else {
         return Ok(());
     };
     let options = window_buffer::Options {
@@ -76,11 +80,13 @@ pub fn exec_buffer(server: &mut Server, args: &Args, found: Found) -> Result<(),
         command: template(args),
     };
     let mut mode = BufferMode::new(p, size, found, options);
-    mode.common.unzoom = unzoom;
     mode.build(server);
-    server
+    if server
         .model
-        .set_tree_mode(p, args.flag('k'), |_| Some(mode));
+        .set_tree_mode(p, args.flag('k'), |_| Some(mode))
+    {
+        zoom_tree(server, args.flag('Z'), found, p);
+    }
     Ok(())
 }
 
@@ -98,7 +104,7 @@ pub fn exec_client(server: &mut Server, args: &Args, found: Found) -> Result<(),
         return Ok(());
     }
     server.reset_no_stack(p);
-    let (unzoom, Some(size)) = zoom_and_size(server, args.flag('Z'), found, p) else {
+    let Some(size) = size(server, p) else {
         return Ok(());
     };
     let options = window_client::Options {
@@ -113,11 +119,13 @@ pub fn exec_client(server: &mut Server, args: &Args, found: Found) -> Result<(),
         info: args.flag('i'),
     };
     let mut mode = ClientMode::new(p, size, options);
-    mode.common.unzoom = unzoom;
     mode.build(server);
-    server
+    if server
         .model
-        .set_tree_mode(p, args.flag('k'), |_| Some(mode));
+        .set_tree_mode(p, args.flag('k'), |_| Some(mode))
+    {
+        zoom_tree(server, args.flag('Z'), found, p);
+    }
     Ok(())
 }
 
@@ -131,7 +139,7 @@ pub fn exec_customize(server: &mut Server, args: &Args, found: Found) -> Result<
         return Ok(());
     }
     server.reset_no_stack(p);
-    let (unzoom, Some(size)) = zoom_and_size(server, args.flag('Z'), found, p) else {
+    let Some(size) = size(server, p) else {
         return Ok(());
     };
     let options = window_customize::Options {
@@ -141,11 +149,13 @@ pub fn exec_customize(server: &mut Server, args: &Args, found: Found) -> Result<
         accept: args.flag('y'),
     };
     let mut mode = CustomizeMode::new(p, size, found, options);
-    mode.common.unzoom = unzoom;
     mode.build(server);
-    server
+    if server
         .model
-        .set_tree_mode(p, args.flag('k'), |_| Some(mode));
+        .set_tree_mode(p, args.flag('k'), |_| Some(mode))
+    {
+        zoom_tree(server, args.flag('Z'), found, p);
+    }
     Ok(())
 }
 
@@ -188,12 +198,13 @@ pub(super) fn open(
     kill: bool,
 ) -> Result<(), CmdError> {
     let p = found.pane.ok_or(EdgeError::NoCurrentTarget)?;
-    let (unzoom, Some(size)) = zoom_and_size(server, zoom, found, p) else {
+    let Some(size) = size(server, p) else {
         return Ok(());
     };
     let mut mode = WindowTree::new(p, size, found, options);
-    mode.common.unzoom = unzoom;
     mode.build(server);
-    server.model.set_tree_mode(p, kill, |_| Some(mode));
+    if server.model.set_tree_mode(p, kill, |_| Some(mode)) {
+        zoom_tree(server, zoom, found, p);
+    }
     Ok(())
 }

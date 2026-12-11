@@ -524,7 +524,18 @@ impl Canvas {
                 if u32::from(c.width) + xx > nx {
                     break;
                 }
-                self.set(x + xx, y + yy, c.clone());
+                // The padding cell of a wide character left of the area
+                // is a space.
+                let c = if xx == 0 && c.width == 0 {
+                    Cell {
+                        text: " ".into(),
+                        width: 1,
+                        ..c.clone()
+                    }
+                } else {
+                    c.clone()
+                };
+                self.set(x + xx, y + yy, c);
             }
         }
     }
@@ -553,9 +564,16 @@ impl Canvas {
         self.cx = x;
         self.cy = y;
         self.copy_from(src, (px, py), (x, y), (nx, ny));
-        if let Some((cx, cy)) = cursor {
+        // A cursor outside the area (the pending wrap past the last column)
+        // is not drawn.
+        if let Some((cx, cy)) = cursor
+            && u32::from(cx) < px + nx
+            && u32::from(cy) < py + ny
+        {
             let mut cell = src.cell(cx, cy).cloned().unwrap_or_default();
-            if cell.text.is_empty() {
+            // A wide cursor cell in the area's last column would spill
+            // past it: a space.
+            if cell.text.is_empty() || (cell.width == 2 && u32::from(cx) - px == nx - 1) {
                 cell.text = " ".into();
                 cell.width = 1;
             }
@@ -700,7 +718,6 @@ impl Source<'_> {
     /// `window_panes_draw_pane`; a floating pane's area is clipped inside
     /// its `frame`.
     #[allow(clippy::too_many_arguments)] // the C's own
-    #[allow(clippy::too_many_arguments)]
     fn panes_draw_pane(
         &self,
         canvas: &mut Canvas,
@@ -983,5 +1000,86 @@ mod tests {
         assert_eq!(DIGITS[0][0], 0b11111);
         assert_eq!(DIGITS[8][2], 0b11111);
         assert!(DIGITS.iter().flatten().all(|row| *row < 32));
+    }
+
+    fn snap(cols: u16, cells: Vec<Cell>) -> Snapshot {
+        Snapshot {
+            cols,
+            rows: 1,
+            cells,
+            wrapped: Vec::new(),
+            cursor: None,
+            cursor_visible: true,
+        }
+    }
+
+    fn dots(n: usize) -> Vec<Cell> {
+        vec![
+            Cell {
+                text: ".".into(),
+                width: 1,
+                ..Cell::default()
+            };
+            n
+        ]
+    }
+
+    /// `screen_write_preview` into an area of a wider screen: a padding
+    /// cell first in the area is a space, a wide cursor cell in the area's
+    /// last column is a space, and a cursor past the area (the pending
+    /// wrap) writes nothing beside it.
+    #[test]
+    fn preview_keeps_wide_cells_and_the_cursor_inside_the_area() {
+        let mut cells = dots(4);
+        cells[2] = Cell {
+            text: "\u{4e16}".into(),
+            width: 2,
+            ..Cell::default()
+        };
+        cells[3] = Cell {
+            width: 0,
+            ..Cell::default()
+        };
+        let mut src = snap(4, cells);
+        // One column from the padding cell.
+        src.cursor = Some((3, 0));
+        let mut c = Canvas {
+            snap: snap(3, dots(3)),
+            cx: 0,
+            cy: 0,
+        };
+        c.copy_from(&src, (3, 0), (0, 0), (1, 1));
+        assert_eq!(
+            (c.snap.cells[0].text.as_str(), c.snap.cells[0].width),
+            (" ", 1)
+        );
+        // The wide cursor in a one-column area.
+        src.cursor = Some((2, 0));
+        let mut c = Canvas {
+            snap: snap(3, dots(3)),
+            cx: 0,
+            cy: 0,
+        };
+        c.preview(&src, 0, 0, 1, 1);
+        let first = &c.snap.cells[0];
+        assert_eq!(
+            (first.text.as_str(), first.width, first.style.inverse),
+            (" ", 1, true)
+        );
+        assert_eq!(c.snap.cells[1].text, ".");
+        // The pending wrap: the area is the whole source, the cursor past it.
+        let mut src = snap(2, dots(2));
+        src.cursor = Some((2, 0));
+        let mut c = Canvas {
+            snap: snap(3, dots(3)),
+            cx: 0,
+            cy: 0,
+        };
+        c.preview(&src, 0, 0, 2, 1);
+        assert!(
+            c.snap.cells.iter().all(|c| !c.style.inverse),
+            "{:?}",
+            c.snap.cells
+        );
     }
 }

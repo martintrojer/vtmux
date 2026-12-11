@@ -743,13 +743,16 @@ impl Compositor {
                 let cell = screen
                     .cell(x, y)
                     .expect("a screen of cols * rows cells (checked above)");
-                let changed_at = |x: u16| {
+                let changed_at = |cx: u16| {
                     !same_size
-                        || is_forced(x, y)
-                        || after_regional == Some(x)
-                        || match (self.last.as_ref().and_then(|s| s.cell(x, y)), cell) {
-                            (Some(shown), new) => cells_differ(shown, new, caps.hyperlinks),
-                            (None, _) => true,
+                        || is_forced(cx, y)
+                        || after_regional == Some(cx)
+                        || match (
+                            self.last.as_ref().and_then(|s| s.cell(cx, y)),
+                            screen.cell(cx, y),
+                        ) {
+                            (Some(shown), Some(new)) => cells_differ(shown, new, caps.hyperlinks),
+                            _ => true,
                         }
                 };
                 let regional = lone_regional(cell);
@@ -780,7 +783,10 @@ impl Compositor {
                     continue;
                 }
                 let narrow = may_draw_narrow(cell);
-                if narrow && x + 1 < screen.cols {
+                // The blank goes in the bottom-right cell, which a terminal
+                // without `am` would scroll on (tty_cell).
+                let bottom_right_next = caps.no_am && y + 1 == screen.rows && x + 2 == screen.cols;
+                if narrow && x + 1 < screen.cols && !bottom_right_next {
                     // Its second column first, as a blank that a terminal
                     // drawing the cell two wide covers, and one drawing it
                     // one wide keeps (else it shows what it showed before).
@@ -833,10 +839,12 @@ impl Compositor {
                 // A cell in a link is never empty (`gc->link == 0` there):
                 // erasing it would end the link.
                 if blank
+                    && !cell.acs
                     && cell.style == Style::default()
                     && (x..screen.cols).all(|cx| {
                         screen.cell(cx, y).is_some_and(|c| {
                             (c.text.is_empty() || c.text == " ")
+                                && !c.acs
                                 && c.style == cell.style
                                 && c.link.is_none()
                         })
@@ -982,8 +990,12 @@ fn write_regional(
     // background shows.
     let plain =
         |s: &Style| !s.inverse && !s.strikethrough && !s.overline && s.underline == Underline::None;
+    // The blank would go in the bottom-right cell, which a terminal without
+    // `am` would scroll on (tty_cell).
+    let bottom_right_next = caps.no_am && y + 1 == screen.rows && x + 2 == screen.cols;
     let next = screen.cell(x + 1, y).filter(|n| {
-        n.width == 1
+        !bottom_right_next
+            && n.width == 1
             && (n.text.is_empty() || n.text == " ")
             && (n.style == cell.style
                 || (plain(&n.style) && plain(&cell.style) && n.style.bg == cell.style.bg))
@@ -1842,6 +1854,24 @@ mod tests {
             frame.contains("\x1b[1;2H\x1b[0m\x1b[31m\u{1f1ef}\x1b[1;3H\x1b[0mx\u{1f1f5}\x1b[1;5HB"),
             "{frame:?}"
         );
+    }
+
+    /// Two lone regional indicators side by side, the second changed to
+    /// another: the first is written again with it, decided on what each
+    /// column showed and shows, not on the first's cell.
+    #[test]
+    fn a_changed_regional_indicator_rewrites_the_one_before_it() {
+        let caps = test_caps();
+        let mut screen = erased(6);
+        screen.cells[1].text = "\u{1f1ef}".into();
+        screen.cells[2].text = "\u{1f1ef}".into();
+        screen.cursor = Some((0, 0));
+        let mut c = Compositor::default();
+        let _ = c.frame(screen.clone(), caps);
+        screen.cells[2].text = "\u{1f1f5}".into();
+        let frame = String::from_utf8(c.frame(screen, caps)).unwrap();
+        assert!(frame.contains("\x1b[1;2H\u{1f1ef}"), "{frame:?}");
+        assert!(frame.contains("\x1b[1;3H\u{1f1f5}"), "{frame:?}");
     }
 
     /// Cells `x` and `x + 1` of the first row as one two-column cell of `text`.

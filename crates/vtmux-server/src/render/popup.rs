@@ -11,7 +11,7 @@ use vtmux_core::style::CellStyle;
 use vtmux_core::styled;
 use vtmux_vt::{Cell, Color, Snapshot};
 
-use super::compose::{Clear, Theme, clear_overlay_edges, draw_line_by};
+use super::compose::{Clear, Theme, clear_overlay_edges, draw_line_by, fit_overlay_row};
 
 /// `popup-border-lines` (options-table.c:81-83, `enum box_lines`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -206,6 +206,7 @@ pub fn draw(p: &PopupDraw<'_>, theme: &Theme, clear: Clear, screen: &mut Snapsho
         let at_x = usize::from(p.px).min(cols);
         let n = sx.min(cols - at_x);
         let row_start = at_y * cols;
+        fit_overlay_row(&mut cells[..n]);
         clear_overlay_edges(&mut screen.cells, row_start, cols, at_x, n);
         let start = row_start + at_x;
         screen.cells[start..start + n].clone_from_slice(&cells[..n]);
@@ -222,6 +223,7 @@ pub fn keep(p: &PopupDraw<'_>, held: &[Cell], screen: &mut Snapshot) {
         let x0 = usize::from(p.px).min(cols);
         let x1 = (x0 + usize::from(p.sx)).min(cols);
         if y * cols + x1 <= held.len() {
+            clear_overlay_edges(&mut screen.cells, y * cols, cols, x0, x1 - x0);
             screen.cells[y * cols + x0..y * cols + x1]
                 .clone_from_slice(&held[y * cols + x0..y * cols + x1]);
         }
@@ -393,6 +395,41 @@ mod tests {
         let held = screen.cells.clone();
         keep(&p, &held, &mut screen);
         assert_eq!(text(&screen), before);
+    }
+
+    /// A frozen popup's rectangle is restored from the last frame, and a
+    /// wide character the screen has across either edge is blanked first.
+    #[test]
+    fn kept_popup_blanks_wide_characters_across_its_edges() {
+        let content = blank(2, 1);
+        let mut screen = blank(10, 1);
+        for x in [1, 5] {
+            screen.cells[x].text = "\u{4e16}".into();
+            screen.cells[x].width = 2;
+            screen.cells[x + 1].text = "".into();
+            screen.cells[x + 1].width = 0;
+        }
+        let held = screen.cells.clone();
+        let style = CellStyle::default();
+        let p = PopupDraw {
+            px: 2,
+            py: 0,
+            sx: 4,
+            sy: 1,
+            lines: BoxLines::Rounded,
+            border: &style,
+            defaults: &style,
+            title: "",
+            content: &content,
+            palette: None,
+            nobr: false,
+            redrawn: false,
+        };
+        keep(&p, &held, &mut screen);
+        let at = |x: usize| (screen.cells[x].text.as_str(), screen.cells[x].width);
+        assert_eq!(at(1), (" ", 1));
+        assert_eq!(at(6), (" ", 1));
+        assert_eq!(at(5), ("\u{4e16}", 2));
     }
 
     #[test]

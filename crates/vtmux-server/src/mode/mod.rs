@@ -528,6 +528,17 @@ impl Server {
         if let Mode::Panes(m) = &old {
             m.leave(&mut self.model, p);
         }
+        // mode_tree_free, window_switch_free: a window the mode zoomed is
+        // unzoomed, before the mode now shown takes the pane's size, so a
+        // copy mode underneath gets back the size it had (and keeps its
+        // selection and scroll).
+        let unzoom = match &old {
+            Mode::Switch(m) => m.unzoom,
+            _ => old.tree_common().and_then(|c| c.unzoom),
+        };
+        if let Some(w) = unzoom {
+            self.model.unzoom(w);
+        }
         let Some(pane) = self.model.panes.get_mut(&p) else {
             return;
         };
@@ -543,15 +554,6 @@ impl Server {
         self.model.mode_changed(p);
         self.model
             .fire_mode_changed(p, Some(old.name()), current, false);
-        // mode_tree_free, window_switch_free: a window the mode zoomed is
-        // unzoomed.
-        let unzoom = match &old {
-            Mode::Switch(m) => m.unzoom,
-            _ => old.tree_common().and_then(|c| c.unzoom),
-        };
-        if let Some(w) = unzoom {
-            self.model.unzoom(w);
-        }
         // mode_tree_resize for the tree mode now shown.
         if tree_next {
             self.tree_update(p);

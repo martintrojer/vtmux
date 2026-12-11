@@ -221,17 +221,6 @@ impl Server {
         let Some(w) = self.model.panes.get(&p).map(|x| x.window) else {
             return;
         };
-        let mut unzoom = None;
-        if args.flag('Z')
-            && !self
-                .model
-                .windows
-                .get(&w)
-                .is_some_and(crate::model::Window::zoomed)
-        {
-            self.model.zoom(w, p);
-            unzoom = Some(w);
-        }
         let Some((sx, sy)) = self
             .model
             .panes
@@ -253,7 +242,7 @@ impl Server {
             offset: 0,
             sx,
             sy,
-            unzoom,
+            unzoom: None,
             kill: args.flag('k'),
         };
         self.switch_build(&mut m);
@@ -269,6 +258,20 @@ impl Server {
             |_| Mode::Switch(Box::new(m)),
             kill,
         );
+        // `-Z` zooms once the mode is on top, so the zoom resizes it and not
+        // a mode underneath (a copy mode would lose its selection); the mode
+        // unzooms on exit only if it zoomed.
+        if args.flag('Z') && self.model.zoom(w, p) {
+            if let Some(Mode::Switch(s)) = self
+                .model
+                .panes
+                .get_mut(&p)
+                .and_then(|x| x.modes.first_mut())
+            {
+                s.unzoom = Some(w);
+            }
+            self.switch_resize(p);
+        }
         if existing.is_some() {
             if let Some(Mode::Switch(s)) = self
                 .model

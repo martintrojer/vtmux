@@ -223,6 +223,61 @@ mod tests {
         assert_eq!(marked[0].style.fg, Color::Rgb(0x40, 0, 0));
     }
 
+    /// tty.c `tty_attributes` with `Nobr`: a bold foreground in colours
+    /// 0-7 keeps its own palette entry in both lookups, before and after
+    /// the dim; without `Nobr` the same cells take the bright entry.
+    #[test]
+    fn nobr_keeps_the_plain_entry() {
+        let p = palette(&[
+            (1, Color::Rgb(100, 0, 0)),
+            (9, Color::Rgb(200, 100, 50)),
+            (2, Color::Palette(10)),
+            (10, Color::Rgb(0, 200, 100)),
+        ]);
+        let cells = || {
+            [
+                cell("a", Color::Palette(1), Color::Default, true),
+                cell("b", Color::Palette(2), Color::Default, true),
+                cell("c", Color::Palette(1), Color::Default, false),
+            ]
+        };
+        let fgs = |cells: &[Cell]| cells.iter().map(|c| c.style.fg).collect::<Vec<_>>();
+        let mut nobr = cells();
+        apply(&mut nobr, Some(&p), &[], None, true);
+        assert_eq!(
+            fgs(&nobr),
+            [
+                Color::Rgb(100, 0, 0),
+                // 2 -> Palette(10), looked up again: 10 is set.
+                Color::Rgb(0, 200, 100),
+                Color::Rgb(100, 0, 0),
+            ]
+        );
+        let mut bright = cells();
+        apply(&mut bright, Some(&p), &[], None, false);
+        assert_eq!(
+            fgs(&bright),
+            [
+                Color::Rgb(200, 100, 50),
+                // Bright entry 10 directly.
+                Color::Rgb(0, 200, 100),
+                Color::Rgb(100, 0, 0),
+            ]
+        );
+        let mut dimmed = cells();
+        apply(&mut dimmed, Some(&p), &[], Dim::new(50), true);
+        assert_eq!(
+            fgs(&dimmed),
+            [
+                Color::Rgb(50, 0, 0),
+                // 2 -> Palette(10), dimmed from xterm's colour 10 before the
+                // second lookup can see it.
+                Color::Rgb(0, 127, 0),
+                Color::Rgb(50, 0, 0),
+            ]
+        );
+    }
+
     /// colour.c `colour_dim`: toward black by the percentage, in integer
     /// arithmetic on xterm's RGB for palette colours; the default stays
     /// unless the client's colours stand in (`tty_dim_default_colour`),

@@ -199,6 +199,12 @@ impl StatusLine {
             && !self.nocursor
     }
 
+    /// `TTY_NOCURSOR`: the cursor is hidden while a message shows.
+    #[must_use]
+    pub fn nocursor(&self) -> bool {
+        self.nocursor
+    }
+
     /// `CLIENT_REDRAWSTATUS` is set.
     #[must_use]
     pub fn status_redraw_pending(&self) -> bool {
@@ -1076,6 +1082,18 @@ mod tests {
             ignore_keys,
             ..MessageFlags::default()
         }
+    }
+
+    /// status.c `status_message_set`/`status_message_clear`: a message
+    /// hides the cursor until it goes.
+    #[test]
+    fn a_message_hides_the_cursor_until_cleared() {
+        let mut sl = StatusLine::default();
+        assert!(!sl.nocursor());
+        sl.set_message(Instant::now(), "hi".into(), 0, flags(false));
+        assert!(sl.nocursor());
+        sl.clear_message();
+        assert!(!sl.nocursor());
     }
 
     /// status.c `status_timer_callback`: a tick every `status-interval`

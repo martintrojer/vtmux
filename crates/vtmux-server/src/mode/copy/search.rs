@@ -479,7 +479,6 @@ impl Grid {
     /// `window_copy_search_jump` without the jump: where the search for
     /// `pat` from `(fx, fy)` towards `endline` finds a match, wrapping
     /// round the grid once if `wrap`.
-    #[allow(clippy::too_many_arguments)]
     fn search_from(
         &self,
         pat: &Pattern,

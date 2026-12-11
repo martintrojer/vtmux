@@ -280,16 +280,34 @@ impl Canvas {
                 if xx + usize::from(c.width) > px + nx {
                     break;
                 }
-                self.put_raw(x + xx - px, y + yy - py, c.clone());
+                // The padding cell of a wide character left of the area
+                // is a space.
+                let c = if xx == px && c.width == 0 {
+                    vtmux_vt::Cell {
+                        text: " ".into(),
+                        width: 1,
+                        ..c.clone()
+                    }
+                } else {
+                    c.clone()
+                };
+                self.put_raw(x + xx - px, y + yy - py, c);
             }
         }
+        // A cursor outside the area (the pending wrap past the last column)
+        // is not drawn.
         if let Some((cx, cy)) = cursor
+            && cx < px + nx
+            && cy < py + ny
             && let Some(c) = cell(cx, cy)
         {
             let mut c = c.clone();
             c.style.inverse = true;
-            if c.text.is_empty() {
+            // A wide cursor cell in the area's last column would spill
+            // past it: a space.
+            if c.text.is_empty() || (c.width == 2 && cx - px == nx - 1) {
                 c.text = " ".into();
+                c.width = 1;
             }
             self.put_raw(x + cx - px, y + cy - py, c);
         }
@@ -394,19 +412,50 @@ impl Canvas {
         *x += width;
     }
 
-    /// `screen_write_puts`: plain text in `style`.
+    /// `screen_write_puts`: plain text in `style`. A wide character takes
+    /// its cell and a padding cell after it; a zero-width one joins the
+    /// cell before it.
     pub(crate) fn puts(&mut self, x: &mut usize, y: usize, style: &CellStyle, text: &str) {
         for ch in text.chars() {
+            let width = vtmux_core::width::char_width(ch);
+            if width == 0 {
+                // The cell before, the wide character when it is padding.
+                let before = (1..=2)
+                    .filter_map(|back| x.checked_sub(back))
+                    .filter(|&bx| bx < self.cols && y < self.rows)
+                    .find(|&bx| self.cells[y * self.cols + bx].width != 0);
+                if let Some(bx) = before {
+                    self.cells[y * self.cols + bx].text.push(ch);
+                }
+                continue;
+            }
+            // A wide character cut by the right edge is a space.
+            let (text, width) = if *x + usize::from(width) > self.cols {
+                (" ".to_owned(), 1)
+            } else {
+                (ch.to_string(), width)
+            };
             self.put(
                 *x,
                 y,
                 styled::Cell {
-                    text: ch.to_string(),
-                    width: 1,
+                    text,
+                    width,
                     style: style.clone(),
                 },
             );
-            *x += 1;
+            for i in 1..usize::from(width) {
+                self.put(
+                    *x + i,
+                    y,
+                    styled::Cell {
+                        text: String::new(),
+                        width: 0,
+                        style: style.clone(),
+                    },
+                );
+            }
+            *x += usize::from(width);
         }
     }
 }
@@ -988,7 +1037,10 @@ fn tree_preview_box<K, D>(
             .unwrap_or_default();
         format!(" {name} (sort: {order}{reversed}){view}")
     };
-    let len = text.chars().count();
+    let len: usize = text
+        .chars()
+        .map(|c| usize::from(vtmux_core::width::char_width(c)))
+        .sum();
     if w - 2 >= len {
         let mut at = 1;
         canvas.puts(&mut at, h, border, &text);
@@ -1027,4 +1079,104 @@ fn draw_waiting(c: &mut Canvas, pid: i32) {
     c.puts(&mut at, y + 1, &plain, &" ".repeat(box_w - 2));
     let mut at = x + (box_w - text.len()) / 2;
     c.puts(&mut at, y + 1, &plain, &text);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn canvas(cols: usize, rows: usize) -> Canvas {
+        Canvas {
+            cols,
+            rows,
+            cells: vec![blank(Colour::Default); cols * rows],
+            raw: vec![None; cols * rows],
+        }
+    }
+
+    fn snapshot(cols: u16, text: &[(usize, &str, u8)]) -> vtmux_vt::Snapshot {
+        let mut cells = vec![
+            vtmux_vt::Cell {
+                text: ".".into(),
+                width: 1,
+                ..vtmux_vt::Cell::default()
+            };
+            usize::from(cols)
+        ];
+        for &(x, t, w) in text {
+            cells[x].text = t.into();
+            cells[x].width = w;
+        }
+        vtmux_vt::Snapshot {
+            cols,
+            rows: 1,
+            cells,
+            wrapped: Vec::new(),
+            cursor: None,
+            cursor_visible: true,
+        }
+    }
+
+    /// `screen_write_puts`: a wide character takes two cells, a combining
+    /// mark joins the cell before, and a wide character cut by the edge is
+    /// a space.
+    #[test]
+    fn puts_measures_characters() {
+        let mut c = canvas(4, 1);
+        let mut x = 0;
+        c.puts(&mut x, 0, &CellStyle::default(), "\u{4e16}e\u{301}\u{4e16}");
+        assert_eq!(x, 4);
+        let shape: Vec<(&str, u8)> = c.cells.iter().map(|c| (c.text.as_str(), c.width)).collect();
+        assert_eq!(shape, [("\u{4e16}", 2), ("", 0), ("e\u{301}", 1), (" ", 1)]);
+    }
+
+    /// `screen_write_preview`: a padding cell first in the area is a space,
+    /// an empty cursor cell is a one-column space, a wide cursor cell in
+    /// the area's last column is a space, and a cursor past the area (the
+    /// pending wrap) is not drawn.
+    #[test]
+    fn preview_keeps_wide_cells_and_the_cursor_inside() {
+        // The area is columns 2..5 of the source (around the cursor at 4,
+        // kept inside the source).
+        let mut src = snapshot(5, &[(1, "\u{4e16}", 2), (2, "", 0), (4, "", 1)]);
+        src.cursor = Some((4, 0));
+        let mut c = canvas(3, 1);
+        c.preview(0, 0, &src, 3, 1);
+        let raw: Vec<(String, u8, bool)> = c
+            .raw
+            .iter()
+            .map(|r| {
+                let r = r.as_ref().expect("copied");
+                (String::from(r.text.clone()), r.width, r.style.inverse)
+            })
+            .collect();
+        assert_eq!(
+            raw,
+            [
+                (" ".to_owned(), 1, false),
+                (".".to_owned(), 1, false),
+                (" ".to_owned(), 1, true),
+            ]
+        );
+        // A wide cursor cell in the last column (a one-column area).
+        let mut src = snapshot(4, &[(2, "\u{4e16}", 2), (3, "", 0)]);
+        src.cursor = Some((2, 0));
+        let mut c = canvas(1, 1);
+        c.preview(0, 0, &src, 1, 1);
+        let last = c.raw[0].as_ref().expect("cursor");
+        assert_eq!(
+            (last.text.as_str(), last.width, last.style.inverse),
+            (" ", 1, true)
+        );
+        // The pending wrap past the last column.
+        let mut src = snapshot(3, &[]);
+        src.cursor = Some((3, 0));
+        let mut c = canvas(3, 1);
+        c.preview(0, 0, &src, 3, 1);
+        assert!(
+            c.raw
+                .iter()
+                .all(|r| !r.as_ref().expect("copied").style.inverse)
+        );
+    }
 }

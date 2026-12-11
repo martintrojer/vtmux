@@ -9,7 +9,7 @@ use vtmux_core::style::{Attrs, CellStyle};
 use vtmux_core::styled;
 use vtmux_vt::{Cell, Snapshot};
 
-use super::compose::{Clear, Theme, clear_overlay_edges, draw_line_by};
+use super::compose::{Clear, Theme, clear_overlay_edges, draw_line_by, fit_overlay_row};
 use super::popup::BoxLines;
 use crate::menu::{Entry, Menu, MenuStyles};
 
@@ -150,6 +150,7 @@ pub fn draw(
         let mut cells: Vec<Cell> = drawn.iter().map(|c| theme.cell(c)).collect();
         let bgs: Vec<Colour> = drawn.iter().map(|c| c.style.bg).collect();
         draw_line_by(&mut cells, &bgs, Colour::Default, clear, false);
+        fit_overlay_row(&mut cells);
         let row_start = y * cols;
         clear_overlay_edges(&mut window.cells, row_start, cols, x0, n);
         let at = row_start + x0;

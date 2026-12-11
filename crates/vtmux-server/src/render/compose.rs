@@ -989,11 +989,6 @@ pub(crate) fn draw_line(cells: &mut [Cell], bce: bool, wrapped: bool) -> bool {
     draw_line_by(cells, &bgs, Color::Default, clear, wrapped)
 }
 
-/// [`draw_line`] where "the same background" is decided on `bgs`, one per
-/// cell, starting from `default` (`defaults->bg`). tmux compares grid
-/// colours, before a theme colour becomes what the terminal is sent, so
-/// `bg=green` next to a theme green that resolves to the same colour still
-/// differs (status lines, where both meet).
 /// Blank any wide character straddling the left or right edge of an overlay
 /// written at columns `x0..x0 + n` of row `row_start` (`cols` wide), so the
 /// underlying wide glyph does not clobber the overlay's left border or leave
@@ -1015,7 +1010,9 @@ pub(crate) fn clear_overlay_edges(
             left.width = 1;
         }
     }
-    if x0 + n < cols {
+    // Only a padding cell of the wide character the overlay's last column
+    // covers is orphaned: a blank row's `width == 0` cells stay as they are.
+    if x0 + n < cols && cells[row_start + x0 + n - 1].width > 1 {
         let right = &mut cells[row_start + x0 + n];
         if right.width == 0 {
             right.text = " ".into();
@@ -1024,6 +1021,37 @@ pub(crate) fn clear_overlay_edges(
     }
 }
 
+/// A space in `c`'s background, one cell wide: what is left of a wide
+/// character cut by a span's edge, or of its orphaned padding cell.
+pub(crate) fn blank_cell(c: &Cell) -> Cell {
+    Cell {
+        text: " ".into(),
+        width: 1,
+        style: Style {
+            bg: c.style.bg,
+            ..Style::default()
+        },
+        ..Cell::default()
+    }
+}
+
+/// Blank the edges of the `cells` an overlay row writes: a padding cell
+/// first (its wide character is not in the row) and a wide character last
+/// (its padding cell is past the row).
+pub(crate) fn fit_overlay_row(cells: &mut [Cell]) {
+    if let Some(first) = cells.first_mut().filter(|c| c.width == 0) {
+        *first = blank_cell(first);
+    }
+    if let Some(last) = cells.last_mut().filter(|c| c.width > 1) {
+        *last = blank_cell(last);
+    }
+}
+
+/// [`draw_line`] where "the same background" is decided on `bgs`, one per
+/// cell, starting from `default` (`defaults->bg`). tmux compares grid
+/// colours, before a theme colour becomes what the terminal is sent, so
+/// `bg=green` next to a theme green that resolves to the same colour still
+/// differs (status lines, where both meet).
 pub(crate) fn draw_line_by<T: PartialEq + Clone>(
     cells: &mut [Cell],
     bgs: &[T],
@@ -1052,10 +1080,18 @@ fn draw_line_keeping<T: PartialEq + Clone>(
     let empty = |cells: &[Cell], i: usize, last: &T| {
         !keep.get(i).copied().unwrap_or(false) && is_empty(&cells[i], &bgs[i], last)
     };
+    // A padding cell first (its wide character left of the span) or a wide
+    // character cut by the span's end is drawn as a space.
+    if let Some(first) = cells.first_mut().filter(|c| c.width == 0) {
+        *first = blank_cell(first);
+    }
     let mut last_bg = default;
     let mut written = false;
     let mut i = 0;
     while i < cells.len() {
+        if i + usize::from(cells[i].width) > cells.len() {
+            cells[i] = blank_cell(&cells[i]);
+        }
         if cells[i].width == 0 {
             i += 1;
             continue;
@@ -1181,6 +1217,96 @@ mod tests {
             },
             ..Cell::default()
         }
+    }
+
+    fn wide_cell(text: &str, bg: Color) -> Cell {
+        Cell {
+            width: 2,
+            ..text_cell(text, Color::Palette(1), bg)
+        }
+    }
+
+    fn padding(bg: Color) -> Cell {
+        Cell {
+            width: 0,
+            ..text_cell("", Color::Default, bg)
+        }
+    }
+
+    /// A span cut through a wide character: the padding cell it starts
+    /// with and the wide character it ends with are spaces in their
+    /// background, one column each, so nothing spills past the span.
+    #[test]
+    fn a_span_cut_through_wide_characters_draws_spaces() {
+        let blue = Color::Palette(4);
+        let mut row = vec![
+            padding(blue),
+            text_cell("x", Color::Default, Color::Default),
+            wide_cell("\u{4e16}", Color::Default),
+            padding(Color::Default),
+            wide_cell("\u{4e16}", blue),
+        ];
+        draw_line(&mut row, true, false);
+        let shape: Vec<(&str, u8, Color)> = row
+            .iter()
+            .map(|c| (c.text.as_str(), c.width, c.style.bg))
+            .collect();
+        assert_eq!(
+            shape,
+            [
+                (" ", 1, blue),
+                ("x", 1, Color::Default),
+                ("\u{4e16}", 2, Color::Default),
+                ("", 0, Color::Default),
+                (" ", 1, blue),
+            ]
+        );
+    }
+
+    /// An overlay's edges: a wide character left of it becomes a space; a
+    /// padding cell right of it does too, but only when the overlay covers
+    /// its wide character, not a blank row's padding-like cells.
+    #[test]
+    fn overlay_edges_blank_only_cut_wide_characters() {
+        let plain = |t: &str| text_cell(t, Color::Default, Color::Default);
+        let mut row = vec![
+            wide_cell("\u{4e16}", Color::Default),
+            padding(Color::Default),
+            plain("a"),
+            wide_cell("\u{4e16}", Color::Default),
+            padding(Color::Default),
+            plain("b"),
+        ];
+        // Overlay over columns 1..4: its left edge cuts the first wide
+        // character, its right edge the second.
+        clear_overlay_edges(&mut row, 0, 6, 1, 3);
+        assert_eq!((row[0].text.as_str(), row[0].width), (" ", 1));
+        assert_eq!((row[4].text.as_str(), row[4].width), (" ", 1));
+        // A width-0 cell after a narrow one is left alone.
+        let mut row = vec![plain("a"), plain("b"), padding(Color::Default)];
+        clear_overlay_edges(&mut row, 0, 3, 0, 2);
+        assert_eq!((row[2].text.as_str(), row[2].width), ("", 0));
+    }
+
+    /// An overlay row starting on a padding cell or ending on a wide
+    /// character writes spaces there.
+    #[test]
+    fn an_overlay_row_fits_its_edges() {
+        let blue = Color::Palette(4);
+        let mut row = vec![
+            padding(blue),
+            text_cell("a", Color::Default, Color::Default),
+            wide_cell("\u{4e16}", blue),
+        ];
+        fit_overlay_row(&mut row);
+        assert_eq!(
+            (row[0].text.as_str(), row[0].width, row[0].style.bg),
+            (" ", 1, blue)
+        );
+        assert_eq!(
+            (row[2].text.as_str(), row[2].width, row[2].style.bg),
+            (" ", 1, blue)
+        );
     }
 
     /// `screen_pane_spaces_bg`: `\e[31;44mx` then eleven spaces then `y`: the spaces are

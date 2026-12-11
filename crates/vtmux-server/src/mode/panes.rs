@@ -936,6 +936,38 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// `choose-tree -Z` and `switch-mode -Z` zoom once their mode is on
+    /// top and unzoom before the copy mode under them is shown again, so
+    /// the copy mode never changes size and keeps its selection and scroll
+    /// (window.c `window_pane_set_mode`, mode-tree.c `mode_tree_zoom`).
+    #[test]
+    fn zooming_tree_and_switch_modes_keep_the_copy_mode_under_them() {
+        for words in [["choose-tree", "-Z"], ["switch-mode", "-Z"]] {
+            let (mut server, _s, w, p, _q, dir) = two_pane_setup();
+            let cols = server.model.panes[&p].term.cols();
+            enter_scrolled_copy_mode(&mut server, p, "hist");
+            let before = match server.model.panes[&p].modes.first() {
+                Some(Mode::Copy(cm)) => (cm.scroll_position(), cm.selection().unwrap()),
+                _ => panic!("expected copy mode"),
+            };
+            crate::server::snapshot::tests::ok(&mut server, &dir, &[words[0], words[1], "-t", "a"]);
+            assert!(server.model.windows[&w].zoomed(), "{words:?}");
+            assert_eq!(server.model.panes[&p].term.cols(), 60, "{words:?}");
+            assert_eq!(server.model.panes[&p].modes.len(), 2, "{words:?}");
+            server.reset_mode(p);
+            assert!(!server.model.windows[&w].zoomed(), "{words:?}");
+            assert_eq!(server.model.panes[&p].term.cols(), cols, "{words:?}");
+            match server.model.panes[&p].modes.first() {
+                Some(Mode::Copy(cm)) => {
+                    assert_eq!(cm.scroll_position(), before.0, "{words:?}");
+                    assert_eq!(cm.selection(), Some(before.1), "{words:?}");
+                }
+                _ => panic!("expected copy mode after {words:?}"),
+            }
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+
     /// `display-panes` shows another pane's (`q != p`) copy mode with
     /// 256-colour theme selection and position indicator, and also renders
     /// `Mode::View` with its position indicator on `p`.

@@ -1277,6 +1277,8 @@ impl CopyMode {
             // spaces with the cell window_copy_update_style gave it).
             let mut tab_left = 0;
             let mut tab_at = 0;
+            // The TAB being drawn was cut by the edge: all its columns are.
+            let mut tab_cut = false;
             for fx in 0..nx {
                 let mut c = row.cells.get(fx).cloned().unwrap_or_else(blank);
                 // window_copy_write_one: a TAB cell is written as its width
@@ -1288,13 +1290,17 @@ impl CopyMode {
                 if c.tab {
                     tab_left = usize::from(c.width);
                     tab_at = fx;
-                    if fx + tab_left > nx {
+                    tab_cut = fx + tab_left > nx;
+                    if tab_cut {
                         c = blank();
-                        cut = true;
                     }
                 }
                 let styled_at = if tab_left > 0 { tab_at } else { fx };
                 if tab_left > 0 {
+                    cut = tab_cut;
+                    if cut {
+                        c = blank();
+                    }
                     tab_left -= 1;
                     c = Cell {
                         text: " ".into(),
@@ -4020,6 +4026,37 @@ mod selection_tests {
         let underlined = |x: usize| s.cells[x].style.underline != vtmux_vt::Underline::None;
         assert!(underlined(4) && underlined(18));
         assert!(!underlined(19) && s.cells[19].text.is_empty());
+    }
+
+    /// `window_copy_write_one`: a TAB cut by the edge is blank in all its
+    /// columns, none in `copy-mode-current-line-style`.
+    #[test]
+    fn a_cut_tab_is_cut_in_all_its_columns() {
+        let e = Env {
+            line_numbers: 2,
+            ..env(true)
+        };
+        let mut t = PaneTerm::new(24, 4, 100);
+        t.feed(b"aaaaaaaaaaaaaaaaa\tz\r\nb\r\n");
+        let mut m = CopyMode::new(&t, (24, 4), false, (false, false), true, None);
+        run(&mut m, &e, &["history-top"]);
+        let painted = |c: &mut Cell, p: Paint| {
+            if p == Paint::CurrentLine {
+                c.style.underline = vtmux_vt::Underline::Single;
+            }
+        };
+        let s = m.screen(true, 2, &painted);
+        let underlined: Vec<bool> = s.cells[..24]
+            .iter()
+            .map(|c| c.style.underline != vtmux_vt::Underline::None)
+            .collect();
+        let start = 24 - m.text_columns(2).len();
+        assert!(underlined[start], "{underlined:?}");
+        assert_eq!(
+            underlined[start + 17..],
+            vec![false; 7 - start],
+            "{underlined:?}"
+        );
     }
 
     #[test]
