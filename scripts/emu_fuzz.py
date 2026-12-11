@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Differential emulator fuzz: vtmux against tmux 3.8, pane grid only.
+"""Differential emulator fuzz: vtmux against tmux 3.8a, pane grid only.
 
 Usage: python3 scripts/emu_fuzz.py [--cases N] [--seed S] [--jobs J] [--minimise] [--out DIR]
        python3 scripts/emu_fuzz.py --replay FILE.json [--minimise]
@@ -48,7 +48,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 VTMUX = os.environ.get("VTMUX", os.path.join(ROOT, "target/debug/vtmux"))
 TMUX = os.environ.get(
     "VTMUX_REFERENCE_TMUX",
-    os.path.join(os.environ.get("XDG_CACHE_HOME", os.path.expanduser("~/.cache")),
+    os.path.join(os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache"),
                  "vtmux/tmux-3.8a/bin/tmux"),
 )
 

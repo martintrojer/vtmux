@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Regenerates src/options/table.in, the tmux 3.8 options table, from the
+# Regenerates src/options/table.in, the tmux 3.8a options table, from the
 # reference source tree (options-table.c `options_table[]` and
 # `options_other_names[]`). The C compiler expands the hook macros and the
 # status-format default, so the output is exactly the table tmux builds.
@@ -10,11 +10,11 @@
 # TMUX_MOUSE=1, configure: TMUX_TERM=tmux-256color, TMUX_LOCK_CMD="lock -np").
 # libevent is not needed: a stub event.h satisfies tmux.h.
 #
-# Needs a C compiler and the tmux 3.8 source tree (`cargo xtask ref-tmux`
-# leaves it at ~/.cache/vtmux/tmux-3.8-src; override with VTMUX_TMUX_SRC).
+# Needs a C compiler and the tmux 3.8a source tree (default
+# ~/.cache/vtmux/tmux-3.8a-src; override with VTMUX_TMUX_SRC).
 set -euo pipefail
 
-SRC="${VTMUX_TMUX_SRC:-${XDG_CACHE_HOME:-$HOME/.cache}/vtmux/tmux-3.8-src}"
+SRC="${VTMUX_TMUX_SRC:-${XDG_CACHE_HOME:-$HOME/.cache}/vtmux/tmux-3.8a-src}"
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
 

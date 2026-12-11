@@ -261,8 +261,7 @@ status = "pass"
 status = "pass"
 
 [tests."input-raw-edit.sh"]
-status = "xfail"
-reason = "upstream tmux 3.8a commit f9b4ce5f changed compact GRID_FLAG_PADDING cells in grid_get_cell1 from data=(1,1,!) to data=(0,0,) without updating this regress script; fails identically on reference tmux 3.8a"
+status = "pass"
 
 [tests."input-raw-history.sh"]
 status = "pass"
@@ -277,8 +276,7 @@ status = "pass"
 status = "pass"
 
 [tests."input-raw-unicode.sh"]
-status = "xfail"
-reason = "upstream tmux 3.8a commit f9b4ce5f changed compact GRID_FLAG_PADDING cells in grid_get_cell1 from data=(1,1,!) to data=(0,0,) without updating this regress script; fails identically on reference tmux 3.8a"
+status = "pass"
 
 [tests."input-raw-wrap.sh"]
 status = "pass"

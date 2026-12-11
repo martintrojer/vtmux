@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Scrollback memory benchmark (docs/specs/2026-10-31-history-memory.md):
-# vtmux against the reference tmux 3.8, one server per binary and scenario.
+# vtmux against the reference tmux 3.8a, one server per binary and scenario.
 #
 # Scenarios (name cols rows history-limit generator):
 #   spec    120x40,  limit 100000, 150k log lines of ~100 characters
@@ -57,7 +57,7 @@
 # latency run; GAP_MS 2 compresses from about 8 s on). Run cargo through
 # `mise exec --`: the script builds the release binaries first.
 #
-# The script can be sourced (it then only defines functions); scripts/bench.sh's
+# The script can be sourced (it then only defines functions); scripts/bench.py's
 # `history` scenario runs it as a command and parses the table.
 
 gen_log() {
@@ -91,7 +91,15 @@ rss_kb() {
   fi
 }
 
-now() { date +%s.%N 2>/dev/null || date +%s; }
+now() {
+  local t
+  t=$(date +%s.%N 2>/dev/null || true)
+  case "$t" in
+  *[!0-9.]* | "" | *.*.*) date +%s ;;
+  *.*) echo "$t" ;;
+  *) date +%s ;;
+  esac
+}
 
 # settle PID MIN_WAIT: after MIN_WAIT s, wait until the RSS has moved by at
 # most 512 KB between polls for 5 s (or SETTLE s have passed). Prints the RSS in KB.

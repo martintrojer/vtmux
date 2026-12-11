@@ -1,6 +1,6 @@
 //! Behaviour oracle: `record`, `replay`, `live` (spec, *Behaviour oracle*).
 //!
-//! - `record`  runs every scenario against the reference tmux 3.8 and writes
+//! - `record`  runs every scenario against the reference tmux 3.8a and writes
 //!   `oracle/traces/<name>.json`.
 //! - `replay`  runs the same inputs against `target/debug/vtmux` and diffs the
 //!   observations against the committed traces.

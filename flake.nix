@@ -1,6 +1,6 @@
 # Nix flake for vtmux. CI: .github/workflows/nix.yml.
 {
-  description = "Drop-in tmux 3.8 replacement in Rust on Ghostty's libghostty-vt";
+  description = "Drop-in tmux 3.8a replacement in Rust on Ghostty's libghostty-vt";
 
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixpkgs-unstable";
 
@@ -100,7 +100,7 @@
           '';
 
           meta = {
-            description = "Drop-in tmux 3.8 replacement in Rust on Ghostty's libghostty-vt";
+            description = "Drop-in tmux 3.8a replacement in Rust on Ghostty's libghostty-vt";
             homepage = "https://github.com/martintrojer/vtmux";
             license = lib.licenses.isc;
             mainProgram = "vtmux";

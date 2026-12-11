@@ -18,7 +18,7 @@ Each terminal is read in a child process (curses' setupterm runs once).
 Needs a Python whose curses is ncurses 6.x (on Meta hosts /usr/bin/python3, not
 the python3 on PATH), `infocmp`, a compiled copy of the ncurses terminfo database
 in the one-letter layout ($VTMUX_TERMINFO), and the reference source
-($VTMUX_REFERENCE_SRC, default ~/.cache/vtmux/tmux-3.8-src). Every name in
+($VTMUX_REFERENCE_SRC, default ~/.cache/vtmux/tmux-3.8a-src). Every name in
 that database is a terminal: tmux accepts any it can read (`setupterm`).
 Build the database from ncurses' terminfo.src (6.6 for the checked-in table):
     tic -x -o $VTMUX_TERMINFO terminfo.src
@@ -32,7 +32,7 @@ from concurrent.futures import ThreadPoolExecutor
 HERE = os.path.dirname(os.path.abspath(__file__))
 OUT = os.path.join(HERE, '..', 'src', 'term_features', 'terminfo.rs')
 SRC = os.environ.get('VTMUX_REFERENCE_SRC') or os.path.join(
-    os.environ.get('XDG_CACHE_HOME', os.path.expanduser('~/.cache')), 'vtmux/tmux-3.8-src')
+    os.environ.get('XDG_CACHE_HOME') or os.path.expanduser('~/.cache'), 'vtmux/tmux-3.8a-src')
 DB = os.environ.get('VTMUX_TERMINFO')
 
 # The 68 entries of the first generation, kept as it read them (CentOS 9:

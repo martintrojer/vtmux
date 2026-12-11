@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # Regenerates every `// BEGIN GENERATED <name>` ... `// END GENERATED <name>` region in
 #   crates/vtmux-core/src/{colour,style,styled,width}.rs
-# from the reference tmux 3.8. Usage (from anywhere; names pick parts, default all):
+# from the reference tmux 3.8a. Usage (from anywhere; names pick parts, default all):
 #   crates/vtmux-core/tests/style_cases.sh [colour] [style] [width] [cluster] [owner] [styled]
 # Needs the reference tmux ($VTMUX_REFERENCE_TMUX, default
-# ~/.cache/vtmux/tmux-3.8a/bin/tmux; its source tree next to it as tmux-3.8-src, or
+# ~/.cache/vtmux/tmux-3.8a/bin/tmux; its source tree next to it as tmux-3.8a-src, or
 # $VTMUX_REFERENCE_SRC), python3, gcc, and the en_US.UTF-8 locale (utf8.c asks for it
 # and glibc's wcwidth answers for it).
 #
@@ -40,7 +40,7 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 export SRC="$HERE/../src"
 REF="${VTMUX_REFERENCE_TMUX:-${XDG_CACHE_HOME:-$HOME/.cache}/vtmux/tmux-3.8a/bin/tmux}"
 export REF
-export TMUX_SRC="${VTMUX_REFERENCE_SRC:-$(cd "$(dirname "$REF")/../.." && pwd)/tmux-3.8-src}"
+export TMUX_SRC="${VTMUX_REFERENCE_SRC:-$(cd "$(dirname "$REF")/../.." && pwd)/tmux-3.8a-src}"
 exec python3 - "$@" <<'PY'
 import atexit
 import concurrent.futures as cf

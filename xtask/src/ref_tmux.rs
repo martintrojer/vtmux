@@ -1,4 +1,4 @@
-//! Resolve (or build) the pinned reference tmux 3.8.
+//! Resolve (or build) the pinned reference tmux 3.8a.
 //!
 //! Resolution order: `$VTMUX_REFERENCE_TMUX`, then the shared cache
 //! `${XDG_CACHE_HOME:-$HOME/.cache}/vtmux/tmux-3.8a/bin/tmux`, then build it
@@ -6,8 +6,8 @@
 //!
 //! - `dl/`        the verified tarball
 //! - `build/work/` scratch extraction + build + staging tree (tarball top dir
-//!   is `tmux-3.8`); removed on every exit path
-//! - `tmux-3.8/`  the install prefix (kept apart from the build trees)
+//!   is `tmux-3.8a`); removed on every exit path
+//! - `tmux-3.8a/`  the install prefix (kept apart from the build trees)
 //! - `ref-tmux.lock` exclusive lock serialising resolve-or-build
 //!
 //! The cache is shared by every worktree, so concurrent cold-cache callers
@@ -82,7 +82,7 @@ pub fn run() -> ExitCode {
     }
 }
 
-/// Absolute path to a tmux whose `-V` prints exactly `tmux 3.8`, building it
+/// Absolute path to a tmux whose `-V` prints exactly `tmux 3.8a`, building it
 /// into the shared cache if needed.
 pub fn reference_tmux() -> Result<PathBuf> {
     if let Some(p) = std::env::var_os("VTMUX_REFERENCE_TMUX") {
@@ -90,7 +90,7 @@ pub fn reference_tmux() -> Result<PathBuf> {
         // silent fallback.
         if p.is_empty() {
             return err(
-                "VTMUX_REFERENCE_TMUX is set but empty; unset it or point it at a tmux 3.8",
+                "VTMUX_REFERENCE_TMUX is set but empty; unset it or point it at a tmux 3.8a",
             );
         }
         let p = absolute(Path::new(&p))?;

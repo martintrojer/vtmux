@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Regenerates src/keys/widths.in: the display width tmux 3.8 gives a code point
+# Regenerates src/keys/widths.in: the display width tmux 3.8a gives a code point
 # (utf8.c `utf8_width`, built without utf8proc as the reference is).
 #
 #   crates/vtmux-core/src/keys/gen_widths.sh > crates/vtmux-core/src/keys/widths.in
@@ -10,10 +10,10 @@
 # `wcwidth` in the locale tmux picks (en_US.UTF-8, else C.UTF-8), a negative
 # result being 0 for C1 controls and 1 for everything else.
 #
-# Needs a C compiler and the tmux 3.8 source tree (VTMUX_TMUX_SRC).
+# Needs a C compiler and the tmux 3.8a source tree (VTMUX_TMUX_SRC).
 set -euo pipefail
 
-SRC="${VTMUX_TMUX_SRC:-${XDG_CACHE_HOME:-$HOME/.cache}/vtmux/tmux-3.8-src}/utf8.c"
+SRC="${VTMUX_TMUX_SRC:-${XDG_CACHE_HOME:-$HOME/.cache}/vtmux/tmux-3.8a-src}/utf8.c"
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
 

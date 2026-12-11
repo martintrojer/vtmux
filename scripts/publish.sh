@@ -59,6 +59,7 @@ version=$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\(.*\)"$/\1/p' Car
   echo "publish: no [workspace.package] version in Cargo.toml" >&2
   exit 1
 }
+target_dir=${CARGO_TARGET_DIR:-target}
 
 # Whether crates.io already has this version of a crate (HTTP 200 from its
 # API; 404 when not). Publishing is idempotent: a rerun after a failure part
@@ -86,7 +87,7 @@ if [ "$mode" = publish ]; then
     fi
     echo "publish: $c $version"
     # Each waits until crates.io serves it, so the next one resolves it.
-    if ! cargo publish --manifest-path "$(manifest "$c")" --target-dir target "$@"; then
+    if ! cargo publish --manifest-path "$(manifest "$c")" --target-dir "$target_dir" "$@"; then
       echo "publish: $c failed; fix it (or wait out a 429 rate limit) and run this again: it skips what is published" >&2
       exit 1
     fi
@@ -105,7 +106,7 @@ trap 'cp "$check/Cargo.lock" Cargo.lock; rm -rf "$check"' EXIT
 mkdir -p "$check/src"
 patches=()
 unpack() {
-  local crate=target/package/$1-$version.crate
+  local crate=$target_dir/package/$1-$version.crate
   [ -f "$crate" ] || {
     echo "publish: $crate was not made" >&2
     exit 1
@@ -117,17 +118,17 @@ unpack() {
 # The two outside the workspace, one at a time (vtmux-ghostty-vt resolves
 # vtmux-ghostty-vt-sys to the one just packaged).
 echo "publish: publish --dry-run vtmux-ghostty-vt-sys $version"
-cargo publish --dry-run --manifest-path "$(manifest vtmux-ghostty-vt-sys)" --target-dir target "$@"
+cargo publish --dry-run --manifest-path "$(manifest vtmux-ghostty-vt-sys)" --target-dir "$target_dir" "$@"
 # The dry run keeps no .crate where `cargo package` puts it: make it again
 # (the same files; verified just now).
-cargo package --no-verify --manifest-path "$(manifest vtmux-ghostty-vt-sys)" --target-dir target "$@"
+cargo package --no-verify --manifest-path "$(manifest vtmux-ghostty-vt-sys)" --target-dir "$target_dir" "$@"
 unpack vtmux-ghostty-vt-sys
 echo "publish: package vtmux-ghostty-vt $version"
-cargo package --manifest-path "$(manifest vtmux-ghostty-vt)" --target-dir target "${patches[@]}" "$@"
+cargo package --manifest-path "$(manifest vtmux-ghostty-vt)" --target-dir "$target_dir" "${patches[@]}" "$@"
 unpack vtmux-ghostty-vt
 # The workspace's members, together.
 echo "publish: package the workspace's crates $version"
-cargo package --workspace --exclude xtask ${patches[@]+"${patches[@]}"} "$@"
+cargo package --workspace --exclude xtask --target-dir "$target_dir" ${patches[@]+"${patches[@]}"} "$@"
 for c in "${crates[@]:2}"; do unpack "$c"; done
 
 echo "publish: install vtmux from the .crate files, offline"
@@ -135,6 +136,6 @@ cargo install --offline --path "$check/src/vtmux-$version" --root "$check/root" 
   --target-dir "$check/target" "${patches[@]}"
 "$check/root/bin/vtmux" -V
 for c in "${crates[@]}"; do
-  printf 'publish: %-22s %s\n' "$c" "$(du -k "target/package/$c-$version.crate" | cut -f1) KiB"
+  printf 'publish: %-22s %s\n' "$c" "$(du -k "$target_dir/package/$c-$version.crate" | cut -f1) KiB"
 done
 echo "publish: dry run passed; nothing was published"

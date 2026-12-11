@@ -11,7 +11,7 @@
 # darwin target is this host's own build; a musl one is a static binary of
 # the same CPU (`rustup target add <target>` first), linked by `zig cc`
 # against Zig's own musl.
-# With a tag (v3.8-beta1), the built binary's version must match it (D25: the tag
+# With a tag (v3.8a), the built binary's version must match it (D25: the tag
 # is `v` + what `vtmux -V` prints). Writes target/dist/vtmux-v<version>-<target>.tar.gz
 # and its .sha256, and prints the tarball's path.
 set -euo pipefail
@@ -19,6 +19,7 @@ cd "$(dirname "$0")/.."
 
 target=${1:?usage: release-tarball.sh <target-name> [tag]}
 tag=${2:-}
+target_dir=${CARGO_TARGET_DIR:-target}
 
 case "$target" in
 *-linux-musl)
@@ -27,8 +28,11 @@ case "$target" in
   # `zig cc`, and no self-contained objects to clash with it. `zig cc`
   # refuses the Cortex-A53 erratum flag rustc gives aarch64 (as
   # cargo-zigbuild, it is dropped).
-  linker=$PWD/target/zig-cc-$target
-  mkdir -p target
+  case "$target_dir" in
+  /*) linker=$target_dir/zig-cc-$target ;;
+  *) linker=$PWD/$target_dir/zig-cc-$target ;;
+  esac
+  mkdir -p "$target_dir"
   cat >"$linker" <<EOF
 #!/bin/sh
 for a; do
@@ -42,7 +46,7 @@ EOF
   export "CARGO_TARGET_${env_target}_LINKER=$linker"
   export "CARGO_TARGET_${env_target}_RUSTFLAGS=-C link-self-contained=no"
   cargo build --release --locked -p vtmux --target "$target"
-  bin=target/$target/release/vtmux
+  bin=$target_dir/$target/release/vtmux
   # Static: no interpreter, no shared libraries.
   case "$(readelf -l -d "$bin")" in
   *INTERP* | *NEEDED*) echo "$bin is not static" >&2 && exit 1 ;;
@@ -50,11 +54,11 @@ EOF
   ;;
 *)
   cargo build --release --locked -p vtmux
-  bin=target/release/vtmux
+  bin=$target_dir/release/vtmux
   ;;
 esac
 
-# D25: as vtmux, `-V` prints `vtmux 3.8-beta1`; as tmux, `tmux 3.8`.
+# D25: as vtmux, `-V` prints `vtmux 3.8a`; as tmux, `tmux 3.8a`.
 version=$("$bin" -V)
 case "$version" in
 "vtmux "*) version=${version#vtmux } ;;
@@ -66,7 +70,7 @@ if [ -n "$tag" ] && [ "$tag" != "v$version" ]; then
 fi
 
 name=vtmux-v$version-$target
-stage=target/dist/$name
+stage=$target_dir/dist/$name
 rm -rf "$stage" "$stage.tar.gz" "$stage.tar.gz.sha256"
 mkdir -p "$stage/licenses"
 cp "$bin" "$stage/vtmux"
@@ -98,10 +102,10 @@ cp LICENSE README.md CHANGELOG.md "$stage/"
 cp third_party/libghostty-rs/LICENSE "$stage/licenses/libghostty-rs-LICENSE"
 cp third_party/libghostty-rs/libghostty-vt-sys/LICENSE-ghostty "$stage/licenses/ghostty-LICENSE"
 
-tar -C target/dist -czf "$stage.tar.gz" "$name"
+tar -C "$target_dir/dist" -czf "$stage.tar.gz" "$name"
 if command -v sha256sum >/dev/null; then
-  (cd target/dist && sha256sum "$name.tar.gz" >"$name.tar.gz.sha256")
+  (cd "$target_dir/dist" && sha256sum "$name.tar.gz" >"$name.tar.gz.sha256")
 else
-  (cd target/dist && shasum -a 256 "$name.tar.gz" >"$name.tar.gz.sha256")
+  (cd "$target_dir/dist" && shasum -a 256 "$name.tar.gz" >"$name.tar.gz.sha256")
 fi
 echo "$stage.tar.gz"

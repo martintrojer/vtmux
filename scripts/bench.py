@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Memory and CPU of the vtmux server against tmux 3.8 (docs/PERFORMANCE.md).
+"""Memory and CPU of the vtmux server against tmux 3.8a (docs/PERFORMANCE.md).
 
 Usage: mise exec -- python3 scripts/bench.py [scenario...]
        mise exec -- python3 scripts/bench.py --smoke    regression guard (scripts/bench_smoke.py)

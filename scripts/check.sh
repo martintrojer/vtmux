@@ -223,7 +223,8 @@ if [ "$parallel" = 1 ]; then
   while [ "$i" -lt "${#pids[@]}" ]; do
     status=0
     wait "${pids[$i]}" || status=$?
-    echo "check: ==== ${names[$i]}: exit $status in $(($(cat "$logs/$i.end") - ${starts[$i]})) s"
+    [ -s "$logs/$i.end" ] && end=$(cat "$logs/$i.end") || end=$(date +%s)
+    echo "check: ==== ${names[$i]}: exit $status in $((end - ${starts[$i]})) s"
     cat "$logs/$i"
     if [ "$status" != 0 ]; then failed="$failed; ${names[$i]}"; fi
     i=$((i + 1))

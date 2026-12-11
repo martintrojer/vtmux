@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Regenerates src/keys/defaults.in, the 3.8 default key bindings, from the
+# Regenerates src/keys/defaults.in, the 3.8a default key bindings, from the
 # reference tmux source tree (key-bindings.c `key_bindings_init`, the
 # `defaults[]` array and the DEFAULT_*_MENU macros it concatenates). The C
 # preprocessor and string-literal rules do the macro expansion, so the output
@@ -7,11 +7,11 @@
 #
 #   crates/vtmux-core/src/keys/gen_defaults.sh > crates/vtmux-core/src/keys/defaults.in
 #
-# Needs a C compiler and the tmux 3.8 source tree (`cargo xtask ref-tmux`
-# leaves it at ~/.cache/vtmux/tmux-3.8-src; override with VTMUX_TMUX_SRC).
+# Needs a C compiler and the tmux 3.8a source tree (default
+# ~/.cache/vtmux/tmux-3.8a-src; override with VTMUX_TMUX_SRC).
 set -euo pipefail
 
-SRC="${VTMUX_TMUX_SRC:-${XDG_CACHE_HOME:-$HOME/.cache}/vtmux/tmux-3.8-src}/key-bindings.c"
+SRC="${VTMUX_TMUX_SRC:-${XDG_CACHE_HOME:-$HOME/.cache}/vtmux/tmux-3.8a-src}/key-bindings.c"
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
 

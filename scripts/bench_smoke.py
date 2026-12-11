@@ -10,7 +10,7 @@ Gated metrics (all vtmux):
   history_spec_rss_mb RSS after 150k lines of scrollback (bench-history-memory.sh spec)
       limit = baseline + max(25%, 8 MB). RSS is nearly deterministic for one binary and input.
   cpu_ratio_plain, cpu_ratio_sgr
-      server CPU of vtmux / tmux 3.8 for the same pane output (throughput scenario, no client),
+      server CPU of vtmux / tmux 3.8a for the same pane output (throughput scenario, no client),
       measured in the same run. Limit = baseline ratio * 1.5.
 
 Why a ratio and not cachegrind instruction counts: both binaries run in the same job, so the ratio

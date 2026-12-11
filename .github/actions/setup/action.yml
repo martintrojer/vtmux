@@ -1,8 +1,8 @@
 name: setup
-description: Zig, Rust, the reference tmux 3.8 build and the caches (shared by the ci.yml and release.yml jobs)
+description: Zig, Rust, the reference tmux 3.8a build and the caches (shared by the ci.yml and release.yml jobs)
 inputs:
   reference-tmux:
-    description: Build the reference tmux 3.8 (the gate needs it; a release build and the lint stage do not)
+    description: Build the reference tmux 3.8a (the gate needs it; a release build and the lint stage do not)
     default: "true"
   rust-cache:
     description: Restore and save target/ and the Ghostty build (a release build starts clean)
@@ -71,7 +71,7 @@ runs:
           target/*/*/build/vtmux-ghostty-vt-sys-*/out
           target/ghostty-zig-tests
         key: ghostty-${{ runner.os }}-${{ runner.arch }}-zig${{ inputs.zig-version }}-${{ hashFiles('third_party/libghostty-rs/libghostty-vt-sys/build.rs', 'third_party/libghostty-rs/libghostty-vt-sys/patches/**', 'Cargo.lock', 'Cargo.toml', 'rust-toolchain.toml') }}-${{ inputs.cache-key }}
-    - name: Reference tmux 3.8 build dependencies
+    - name: Reference tmux 3.8a build dependencies
       if: inputs.reference-tmux == 'true'
       shell: bash
       run: |
@@ -81,7 +81,7 @@ runs:
         else
           brew install libevent ncurses pkg-config utf8proc jemalloc
         fi
-    - name: Reference tmux 3.8 cache
+    - name: Reference tmux 3.8a cache
       if: inputs.reference-tmux == 'true'
       uses: actions/cache@v4
       with:
