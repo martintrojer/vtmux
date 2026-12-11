@@ -3009,9 +3009,10 @@ impl Server {
         let secs = self
             .model
             .number_option(TreeId::Session(s), "lock-after-time");
-        if let Ok(secs @ 1..) = u64::try_from(secs) {
-            self.lock_timers
-                .insert(s, Instant::now() + Duration::from_secs(secs));
+        if let Ok(secs @ 1..) = u64::try_from(secs)
+            && let Some(at) = Instant::now().checked_add(Duration::from_secs(secs))
+        {
+            self.lock_timers.insert(s, at);
         }
     }
 
@@ -3204,14 +3205,17 @@ impl Server {
             self.expire_repeat(now);
         }
         for (event, raw) in events {
-            let Some(c) = self.clients.get_mut(&id).filter(|c| c.attached.is_some()) else {
+            let Some(c) = self
+                .clients
+                .get_mut(&id)
+                .filter(|c| c.attached.is_some() && !c.suspended)
+            else {
                 break;
             };
             match event {
                 crate::input::Event::Ignore => {}
                 crate::input::Event::Mouse(m, bytes) => {
                     self.handle_mouse_input(id, m, bytes, false);
-                    self.cmdq_process();
                 }
                 crate::input::Event::Clipboard(..)
                 | crate::input::Event::PixelSize(..)
@@ -3285,13 +3289,9 @@ impl Server {
                     }
                 }
                 crate::input::Event::Key(key) => {
-                    // server_client_handle_key0 (server-client.c:1781-1880):
-                    // a message and the prompt see the key at once; drain
-                    // cmdq after each key so a binding that opens a prompt,
-                    // popup, or menu takes effect before subsequent keys in
-                    // the same input batch (tmux 3.8a #5782).
+                    // server_client_handle_key0: open overlays and prompts
+                    // see the key now. Queued keys recheck when they run.
                     self.handle_key0(id, crate::key_dispatch::KeyKind::Key(key, raw), None);
-                    self.cmdq_process();
                 }
             }
         }
@@ -3593,7 +3593,6 @@ impl Server {
         t == "screen" || t.starts_with("screen-")
     }
 
-    #[allow(clippy::too_many_lines)] // one render per client, step by step
     fn render_clients(&mut self) {
         // Work from here on (during the render or after it) is drawn by
         // the next render, so it is not "since the last render".
@@ -5721,7 +5720,11 @@ impl Server {
         // environ_for_session (environ.c:243-250): TERM from default-terminal.
         child.set("TERM", &self.default_terminal(), false);
         child.set("TERM_PROGRAM", "tmux", false);
-        child.set("TERM_PROGRAM_VERSION", "3.8", false);
+        child.set(
+            "TERM_PROGRAM_VERSION",
+            vtmux_core::version::TMUX_VERSION,
+            false,
+        );
         child.set("COLORTERM", "truecolor", false);
         child.set(
             "TMUX",
@@ -7217,6 +7220,8 @@ struct WindowDrawing {
 mod tests {
     use super::Server;
     use crate::mode::prompt::tests::setup;
+    use std::time::{Duration, Instant};
+    use vtmux_core::options::TreeId;
 
     /// A script's lines are read [`super::CLIENT_READ_BUDGET`] a turn
     /// like any client's input: the lines past it wait for the next turns,
@@ -7910,6 +7915,106 @@ mod tests {
     }
 
     /// The characters a frame draws, without its control sequences.
+    fn queue_input_commands(server: &mut super::Server, id: super::ClientId, commands: &str) {
+        let calls = vtmux_core::cmd::parse_string(commands, &mut vtmux_core::cmd::NoEnv).unwrap();
+        server.client_append(Some(id), calls.calls);
+        server.cmdq_process();
+    }
+
+    #[test]
+    fn queued_input_reaches_prompt_after_run_shell() {
+        for (command, input) in [
+            ("command-prompt", &b"abc\r"[..]),
+            ("confirm-before", &b"y"[..]),
+        ] {
+            let (mut server, _, s, _, dir) = setup();
+            let (id, _peer) = attach_test_client(&mut server, s, &dir);
+            queue_input_commands(
+                &mut server,
+                id,
+                &format!("run-shell -d 1; {command} 'set -g @chosen yes'"),
+            );
+            server.on_client_input(id, input).unwrap();
+            assert!(server.clients[&id].status.prompt().is_none());
+            server.jobs_timers(Instant::now() + Duration::from_secs(2));
+            server.cmdq_process();
+            assert!(
+                server.clients[&id].status.prompt().is_none(),
+                "{command} is still waiting"
+            );
+            assert!(
+                server
+                    .model
+                    .options
+                    .get(TreeId::Session(s), "@chosen")
+                    .is_some()
+            );
+            std::fs::remove_dir_all(dir).unwrap();
+        }
+    }
+
+    #[test]
+    fn queued_input_reaches_menu_after_run_shell() {
+        for (flags, input) in [("", &b"y"[..]), ("-M", &b"\x1b[<0;2;2M\x1b[<0;2;2m"[..])] {
+            let (mut server, _, s, _, dir) = setup();
+            let (id, _peer) = attach_test_client(&mut server, s, &dir);
+            let (_, w, _) = server.model.current_of(s).unwrap();
+            queue_input_commands(
+                &mut server,
+                id,
+                &format!(
+                    "run-shell -d 1; display-menu {flags} -x 0 -y 3 'Choose me' y 'set -g @chosen yes'"
+                ),
+            );
+            assert!(server.window_menu(w).is_none());
+            server.on_client_input(id, input).unwrap();
+            server.jobs_timers(Instant::now() + Duration::from_secs(2));
+            server.cmdq_process();
+            assert!(
+                server.window_menu(w).is_none(),
+                "the queued input did not select the item ({flags})"
+            );
+            assert!(
+                server
+                    .model
+                    .options
+                    .get(TreeId::Session(s), "@chosen")
+                    .is_some()
+            );
+            std::fs::remove_dir_all(dir).unwrap();
+        }
+    }
+
+    #[test]
+    fn same_batch_input_stops_after_lock_or_suspend() {
+        for command in ["lock-client", "suspend-client"] {
+            for delay in ["", "run-shell -d 1; "] {
+                let (mut server, _, s, _, dir) = setup();
+                let (id, _peer) = attach_test_client(&mut server, s, &dir);
+                queue_input_commands(
+                    &mut server,
+                    id,
+                    &format!(
+                        "bind -n x {{ {delay}{command} }}; bind -n z {{ set -g @leaked yes }}"
+                    ),
+                );
+                server.on_client_input(id, b"xz").unwrap();
+                server.jobs_timers(Instant::now() + Duration::from_secs(2));
+                server.cmdq_process();
+                assert!(server.clients[&id].suspended, "{command}");
+                assert!(
+                    server
+                        .model
+                        .options
+                        .get(TreeId::Session(s), "@leaked")
+                        .is_none(),
+                    "{delay}{command} let another key through"
+                );
+                std::fs::remove_dir_all(dir).unwrap();
+            }
+        }
+    }
+
     fn drawn_text(frame: &str) -> String {
         let mut text = String::new();
         let mut chars = frame.chars();

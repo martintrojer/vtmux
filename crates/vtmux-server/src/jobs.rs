@@ -286,7 +286,11 @@ impl Server {
         if self.cfg_finished {
             env.set("TERM", &self.default_terminal(), false);
             env.set("TERM_PROGRAM", "tmux", false);
-            env.set("TERM_PROGRAM_VERSION", "3.8", false);
+            env.set(
+                "TERM_PROGRAM_VERSION",
+                vtmux_core::version::TMUX_VERSION,
+                false,
+            );
             env.set("COLORTERM", "truecolor", false);
         }
         let idx = session.map_or_else(|| "-1".to_owned(), |s| s.0.to_string());

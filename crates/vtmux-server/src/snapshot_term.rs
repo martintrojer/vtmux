@@ -1167,9 +1167,30 @@ fn held_link(row: &snap::Row, link: u16) -> Option<std::sync::Arc<vt::Link>> {
     Some(vt::Link::restored(number, &String::from_utf8_lossy(&l.uri)))
 }
 
+#[test]
+fn held_screen_rejects_invalid_dimensions() {
+    for (cols, rows) in [(0, 1), (10_001, 1), (1, 10_001), (1, 0), (10_000, 500)] {
+        let held = snap::term::SyncHold {
+            cols,
+            rows: vec![snap::Row::default(); rows],
+            ..snap::term::SyncHold::default()
+        };
+        assert!(sync_in(&held).is_err(), "accepted {cols} by {rows}");
+    }
+}
+
 fn sync_in(h: &snap::term::SyncHold) -> Result<(vt::Snapshot, Duration), TermError> {
     let cols = narrow::<u16>(h.cols, "held screen width")?;
-    let mut cells = Vec::with_capacity(usize::from(cols) * h.rows.len());
+    let rows = narrow::<u16>(h.rows.len() as u64, "held screen height")?;
+    let size = crate::resize::WINDOW_MINIMUM..=crate::resize::WINDOW_MAXIMUM;
+    if !size.contains(&u32::from(cols)) || !size.contains(&u32::from(rows)) {
+        return Err(bad("held screen dimensions"));
+    }
+    let count = usize::from(cols)
+        .checked_mul(usize::from(rows))
+        .filter(|&count| count as u64 <= crate::resize::FRAME_CELLS)
+        .ok_or_else(|| bad("held screen cell count"))?;
+    let mut cells = Vec::with_capacity(count);
     for row in &h.rows {
         for col in 0..usize::from(cols) {
             let c = row.cells.get(col).copied().unwrap_or_default();
@@ -1193,7 +1214,7 @@ fn sync_in(h: &snap::term::SyncHold) -> Result<(vt::Snapshot, Duration), TermErr
     };
     let screen = vt::Snapshot {
         cols,
-        rows: narrow::<u16>(h.rows.len() as u64, "held screen height")?,
+        rows,
         cells,
         wrapped: h.rows.iter().map(|r| r.wrapped).collect(),
         cursor,

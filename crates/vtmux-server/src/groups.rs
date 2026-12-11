@@ -169,7 +169,6 @@ impl Model {
     /// window and the last-window stack by index. A window that loses its
     /// last link goes (unless held by a kill in progress); its panes wait
     /// in [`Model::dropped`] for the server to close.
-    #[allow(clippy::missing_panics_doc)] // members are live sessions
     pub fn group_sync1(&mut self, target: SessionId, s: SessionId) {
         let Some(t) = self.sessions.get(&target) else {
             return;

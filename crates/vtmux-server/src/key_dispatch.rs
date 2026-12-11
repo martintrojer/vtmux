@@ -38,6 +38,8 @@ use crate::target::Origin;
 pub struct KeyEvent {
     pub client: ClientId,
     pub kind: KeyKind,
+    /// The key was already offered behind a waiting prompt (#5782).
+    pub(crate) offered: bool,
 }
 
 #[derive(Debug)]
@@ -440,14 +442,46 @@ impl Server {
         kind: KeyKind,
         after: Option<StepId>,
     ) -> Option<StepId> {
-        let c = self.clients.get_mut(&id).filter(|c| c.attached.is_some())?;
-        // server-client.c:1785: a read-only client's messages and prompts
-        // are not fed by keys.
-        let read_only = c.flags.read_only;
-        if !read_only && c.status.key() {
+        if self.check_key(id, &kind, true) {
             return None;
         }
-        let core = match &kind {
+        let mut batch = NewBatch::new(
+            commands::Item::new(None, PathBuf::new()),
+            Vec::new(),
+            End::Quiet,
+        );
+        batch.before.push(Work::Key(KeyEvent {
+            client: id,
+            kind,
+            offered: false,
+        }));
+        match after {
+            // cmdq_insert_after: the key's End step follows it, so the
+            // next key goes after that and a binding (inserted after the
+            // key step) runs before the next key.
+            Some(after) => self.cmdq_insert_batch(after, batch),
+            None => self.cmdq_append(Some(id), batch),
+        }
+    }
+
+    /// The immediate handlers in server-client.c:server_client_handle_key0.
+    /// A key already offered behind a waiting prompt skips the prompt on
+    /// its normal queue turn, but still rechecks the other handlers.
+    pub(crate) fn check_key(&mut self, id: ClientId, kind: &KeyKind, offer_prompt: bool) -> bool {
+        let Some(c) = self
+            .clients
+            .get_mut(&id)
+            .filter(|c| c.attached.is_some() && !c.suspended)
+        else {
+            return true;
+        };
+        if c.flags.read_only {
+            return false;
+        }
+        if c.status.key() {
+            return true;
+        }
+        let core = match kind {
             KeyKind::Key(k, _) => k.to_core(),
             KeyKind::Paste(true) => Key::PASTE_START,
             KeyKind::Paste(false) => Key::PASTE_END,
@@ -457,49 +491,19 @@ impl Server {
         // (the queue may be waiting on the popup's command). A popup takes
         // every mouse event too, raw: it drags the popup or goes to its job
         // (popup_key_cb).
-        let mouse = match &kind {
-            KeyKind::Mouse { input, .. } => Some(*input),
+        let mouse = match kind {
+            KeyKind::Mouse { input, .. } => Some(input),
             _ => None,
         };
-        if !read_only && self.popup_key(id, core, mouse.as_ref()) {
-            return None;
-        }
-        // server-client.c:1805: a key closes a dead pane kept by
-        // remain-on-exit key / failed-key.
-        if !read_only && self.dead_pane_key(id, core) {
-            return None;
-        }
-        if !read_only && self.modal_key(id, &kind, core) {
-            return None;
-        }
-        // server-client.c:1824: the window's menu, before the prompt.
-        let mouse = match &kind {
-            KeyKind::Mouse { input, .. } => Some(*input),
-            _ => None,
-        };
-        if !read_only && self.menu_key(id, core, mouse.as_ref()) {
-            return None;
-        }
-        if let Some(m) = &mouse {
-            if !read_only && self.prompts_mouse(id, m) {
-                return None;
-            }
-        } else if !read_only && self.prompts_key(id, core) {
-            return None;
-        }
-        let mut batch = NewBatch::new(
-            commands::Item::new(None, PathBuf::new()),
-            Vec::new(),
-            End::Quiet,
-        );
-        batch.before.push(Work::Key(KeyEvent { client: id, kind }));
-        match after {
-            // cmdq_insert_after: the key's End step follows it, so the
-            // next key goes after that and a binding (inserted after the
-            // key step) runs before the next key.
-            Some(after) => self.cmdq_insert_batch(after, batch),
-            None => self.cmdq_append(Some(id), batch),
-        }
+        self.popup_key(id, core, mouse)
+            || self.dead_pane_key(id, core)
+            || self.modal_key(id, kind, core)
+            || self.menu_key(id, core, mouse)
+            || (offer_prompt
+                && match mouse {
+                    Some(m) => self.prompts_mouse(id, m),
+                    None => self.prompts_key(id, core),
+                })
     }
 
     /// server-client.c:1807-1822: Escape or C-c kills a `new-pane -OD`
@@ -546,7 +550,14 @@ impl Server {
         // (cmd-queue.c:745-746).
         self.cmd_number = self.cmd_number.wrapping_add(1);
         let id = event.client;
-        let Some(c) = self.clients.get_mut(&id).filter(|c| c.attached.is_some()) else {
+        if self.check_key(id, &event.kind, !event.offered) {
+            return;
+        }
+        let Some(c) = self
+            .clients
+            .get_mut(&id)
+            .filter(|c| c.attached.is_some() && !c.suspended)
+        else {
             return;
         };
         match &event.kind {
@@ -555,9 +566,7 @@ impl Server {
                 bytes,
                 double,
             } => {
-                let (input, double) = (*input, *double);
-                let bytes = bytes.clone();
-                self.fire_mouse(step, id, input, &bytes, double);
+                self.fire_mouse(step, id, *input, bytes, *double);
             }
             &KeyKind::Paste(start) => {
                 c.pasting = start;
@@ -584,12 +593,7 @@ impl Server {
                 }
             }
             KeyKind::Key(key, raw) => {
-                let (key, pasting, read_only) = (*key, c.pasting, c.flags.read_only);
-                // server-client.c (tmux 3.8a #5782): an earlier key in the same
-                // input batch may have opened a prompt via cmdq.
-                if !read_only && self.prompts_key(id, key.to_core()) {
-                    return;
-                }
+                let (key, pasting) = (*key, c.pasting);
                 self.touch_client(id);
                 // server_client_update_latest (server-client.c:1708-1709)
                 // runs before the bound commands, which are queued after
@@ -631,7 +635,11 @@ impl Server {
         bytes: &[u8],
         double: bool,
     ) {
-        let Some(c) = self.clients.get(&id) else {
+        let Some(c) = self
+            .clients
+            .get(&id)
+            .filter(|c| c.attached.is_some() && !c.suspended)
+        else {
             return;
         };
         let (pasting, read_only) = (c.pasting, c.flags.read_only);

@@ -2,7 +2,7 @@
 //! upgrade carries (D27). The parts are plain data; the
 //! server turns them into the snapshot's records and back.
 
-use super::{Entry, OptionValue, OptionsStore, TreeId, monitor, table, vtmux};
+use super::{Entry, Kind, OptionValue, OptionsStore, TreeId, Value, monitor, table, vtmux};
 use crate::ids::{PaneId, WindowId};
 
 /// Everything an [`OptionsStore`] holds: each tree's own entries (by name,
@@ -89,8 +89,8 @@ impl OptionsStore {
         }
     }
 
-    /// A store from [`StoreParts`]. An option this build does not know
-    /// (removed since the snapshot was written) is dropped.
+    /// A store from [`StoreParts`]. Unknown options and numbers outside
+    /// the current definition's bounds are dropped.
     #[must_use]
     pub fn import(parts: StoreParts) -> Self {
         let defaults = super::Defaults {
@@ -108,7 +108,19 @@ impl OptionsStore {
                 if def.is_none() && !name.starts_with('@') {
                     continue;
                 }
-                o.insert(&name, Entry { def, value });
+                let valid = |v: &Value| match v {
+                    Value::Number(n) => {
+                        matches!(def.map(|d| d.kind), Some(Kind::Number { min, max })
+                        if (i64::from(min)..=i64::from(max)).contains(n))
+                    }
+                    _ => true,
+                };
+                if match &value {
+                    OptionValue::Single(v) => valid(v),
+                    OptionValue::Array(items) => items.iter().all(|(_, v)| valid(v)),
+                } {
+                    o.insert(&name, Entry { def, value });
+                }
             }
         }
         store.pane_window = parts.pane_window.into_iter().collect();
@@ -144,7 +156,34 @@ fn tree_key(t: TreeId) -> (u8, u32) {
 mod tests {
     use super::*;
     use crate::ids::SessionId;
-    use crate::options::Value;
+
+    #[test]
+    fn import_discards_numbers_outside_the_option_range() {
+        let tree = TreeId::GlobalSession;
+        for (number, expected) in [
+            (-1, None),
+            (0, Some(0)),
+            (2_147_483_647, Some(2_147_483_647)),
+            (i64::MAX, None),
+        ] {
+            let store = OptionsStore::import(StoreParts {
+                trees: vec![(
+                    tree,
+                    vec![(
+                        "lock-after-time".into(),
+                        OptionValue::Single(Value::Number(number)),
+                    )],
+                )],
+                ..StoreParts::default()
+            });
+            assert_eq!(
+                store.get(tree, "lock-after-time").map(|entry| &entry.value),
+                expected
+                    .map(|n| OptionValue::Single(Value::Number(n)))
+                    .as_ref()
+            );
+        }
+    }
 
     #[test]
     fn a_store_survives_export_and_import() {

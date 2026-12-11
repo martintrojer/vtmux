@@ -110,7 +110,7 @@ fn since(now: Instant, t: Instant) -> u64 {
 }
 
 fn after(now: Instant, ms: u64) -> Instant {
-    now + Duration::from_millis(ms)
+    now.checked_add(Duration::from_millis(ms)).unwrap_or(now)
 }
 
 fn before(now: Instant, ms: u64) -> Instant {
@@ -265,7 +265,7 @@ fn options_out(entries: &[(String, OptionValue)]) -> Vec<snap::OptionEntry> {
 
 /// The entries of one tree. An entry whose value this build can't read
 /// (an option whose type changed) is dropped: the tree's parent, or the
-/// default, shows through.
+/// default, shows through. `OptionsStore::import` checks numeric bounds.
 fn options_in(entries: &[snap::OptionEntry]) -> Vec<(String, OptionValue)> {
     entries
         .iter()
@@ -596,6 +596,26 @@ fn invalid(what: String) -> io::Error {
 /// tmux's `WINDOW_MAXIMUM` (tmux.h): no window, pane or popup is larger.
 const SIZE_MAX: u32 = 10_000;
 
+#[test]
+fn validate_rejects_nearly_exhausted_ids() {
+    for next in [u32::MAX - 1, u32::MAX] {
+        for kind in 0..4 {
+            let mut snapshot = snap::Snapshot::default();
+            let s = &mut snapshot.server;
+            *[
+                &mut s.next_session,
+                &mut s.next_window,
+                &mut s.next_pane,
+                &mut s.next_client,
+            ][kind] = next;
+            assert!(
+                validate(&snapshot).is_err(),
+                "counter {kind} accepted {next}"
+            );
+        }
+    }
+}
+
 /// What [`snap::Snapshot::check`] leaves to the server: the id counters
 /// are past every id in use (or ids would be handed out twice and a new
 /// window or pane would replace an old one), every session has a window
@@ -609,13 +629,14 @@ pub(super) fn validate(s: &snap::Snapshot) -> io::Result<()> {
         _ => Ok(()),
     };
     let sv = &s.server;
-    // An allocator at the top would panic on its next id.
+    // Refuse counters within one allocation of exhausting the id space.
     for (what, next) in [
         ("session", sv.next_session),
         ("window", sv.next_window),
         ("pane", sv.next_pane),
+        ("client", sv.next_client),
     ] {
-        if next == u32::MAX {
+        if next >= u32::MAX - 1 {
             return Err(invalid(format!("next {what} id exhausted")));
         }
     }

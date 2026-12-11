@@ -135,6 +135,18 @@ const SWITCH_BACK_LIMIT: Duration = Duration::from_secs(30);
 
 /// At most this much of a dry run's stderr is kept for the message.
 const MESSAGE_LIMIT: usize = 64 * 1024;
+/// Bound the input before the snapshot decoder can apply its own limits.
+const SNAPSHOT_FILE_LIMIT: u64 = 128 << 20;
+
+fn check_snapshot_file_size(len: u64) -> io::Result<()> {
+    if len > SNAPSHOT_FILE_LIMIT {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "snapshot file exceeds 128 MiB",
+        ));
+    }
+    Ok(())
+}
 
 /// `bytes` in an anonymous file, its offset at the end: a `memfd` on
 /// Linux, elsewhere a file created in `dir` (the socket directory, private
@@ -144,6 +156,9 @@ const MESSAGE_LIMIT: usize = 64 * 1024;
 /// # Errors
 /// The file can't be created or written.
 pub fn memfile(dir: &Path, bytes: &[u8]) -> io::Result<OwnedFd> {
+    // The final snapshot can grow after the dry run. Don't exec a file
+    // that the new image cannot even read for rollback.
+    check_snapshot_file_size(bytes.len() as u64)?;
     #[cfg(any(target_os = "linux", target_os = "android"))]
     let fd = {
         let _ = dir;
@@ -191,12 +206,24 @@ fn unlinked_file(dir: &Path) -> io::Result<OwnedFd> {
 /// The read fails.
 pub fn read_all(fd: BorrowedFd<'_>) -> io::Result<Vec<u8>> {
     let file = std::fs::File::from(fd.try_clone_to_owned()?);
+    let stat = file.metadata()?;
+    if !stat.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "snapshot is not a regular file",
+        ));
+    }
+    check_snapshot_file_size(stat.len())?;
     let mut out = Vec::new();
     let mut buf = vec![0; 1 << 20];
     loop {
-        match file.read_at(&mut buf, out.len() as u64) {
+        let offset = out.len() as u64;
+        match file.read_at(&mut buf, offset) {
             Ok(0) => return Ok(out),
-            Ok(n) => out.extend_from_slice(&buf[..n]),
+            Ok(n) => {
+                check_snapshot_file_size(offset + n as u64)?;
+                out.extend_from_slice(&buf[..n]);
+            }
             Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
             Err(e) => return Err(e),
         }
@@ -528,7 +555,8 @@ impl DryRun {
             self.outcome = Some(outcome.clone());
             return Ok(Some(outcome));
         }
-        if let Some(e) = &mut self.err
+        if Instant::now() < self.end
+            && let Some(e) = &mut self.err
             && !drain(e, &mut self.said)
         {
             self.err = None;
@@ -795,7 +823,9 @@ pub fn release_free_memory() {
 /// [`MESSAGE_LIMIT`]); whether it is still open.
 fn drain(pipe: &mut std::process::ChildStderr, said: &mut Vec<u8>) -> bool {
     let mut buf = [0; 4096];
-    loop {
+    // Count attempts (including interruptions), not just saved bytes: a
+    // child can keep the pipe readable even after we have enough stderr.
+    for _ in 0..16 {
         match pipe.read(&mut buf) {
             Ok(0) => return false,
             Ok(n) => {
@@ -807,6 +837,7 @@ fn drain(pipe: &mut std::process::ChildStderr, said: &mut Vec<u8>) -> bool {
             Err(_) => return false,
         }
     }
+    true
 }
 
 /// Whether child `pid` has ended, leaving it unreaped (`WNOWAIT`), so its
@@ -1192,6 +1223,14 @@ mod tests {
         assert_eq!(read_all(fd.as_fd()).unwrap(), bytes);
         assert!(fcntl_getfd(&fd).unwrap().contains(FdFlags::CLOEXEC));
         assert_eq!(std::fs::read_dir(&d.0).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn reader_rejects_a_snapshot_past_its_size_limit() {
+        let d = dir();
+        let file = std::fs::File::from(unlinked_file(&d.0).unwrap());
+        file.set_len(SNAPSHOT_FILE_LIMIT + 1).unwrap();
+        assert!(read_all(file.as_fd()).is_err());
     }
 
     #[test]

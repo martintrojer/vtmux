@@ -102,6 +102,12 @@ pub struct StepState {
     pub formats: Vec<(String, String)>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Wait {
+    External,
+    Prompt,
+}
+
 #[derive(Debug)]
 struct Step {
     id: StepId,
@@ -111,7 +117,7 @@ struct Step {
     group: u64,
     work: Option<Work>,
     fired: bool,
-    waiting: bool,
+    waiting: Option<Wait>,
     /// Continued before the step said it waits: it does not wait.
     woken: bool,
 }
@@ -193,7 +199,7 @@ impl Cmdq {
                         source: source.clone(),
                     }),
                     fired: false,
-                    waiting: false,
+                    waiting: None,
                     woken: false,
                 });
             }
@@ -210,7 +216,7 @@ impl Cmdq {
             group: 0,
             work: Some(work),
             fired: false,
-            waiting: false,
+            waiting: None,
             woken: false,
         }
     }
@@ -241,7 +247,7 @@ impl Cmdq {
         {
             // An item not fired yet has nothing to continue.
             if step.fired {
-                step.waiting = false;
+                step.waiting = None;
                 step.woken = true;
                 self.dirty = true;
             }
@@ -634,7 +640,11 @@ impl Server {
             let Some(front) = self.cmdq.queues.get_mut(&q).and_then(|s| s.front_mut()) else {
                 return progressed;
             };
-            if front.waiting {
+            if let Some(waiting) = front.waiting {
+                if waiting == Wait::Prompt && self.offer_prompt_key(q) {
+                    progressed = true;
+                    continue;
+                }
                 return progressed;
             }
             let (id, batch, group) = (front.id, front.batch, front.group);
@@ -650,7 +660,7 @@ impl Server {
                     self.flush_item(&mut item);
                     self.cmdq.batches.insert(batch, item);
                     if !done {
-                        self.set_waiting(q, id);
+                        self.set_waiting(q, id, Wait::External);
                         return progressed;
                     }
                 }
@@ -658,6 +668,14 @@ impl Server {
                 front.fired = true;
                 front.woken = false;
                 let work = front.work.take();
+                let wait_kind = match &work {
+                    Some(Work::Command { call, .. })
+                        if matches!(call.entry.name, "command-prompt" | "confirm-before") =>
+                    {
+                        Wait::Prompt
+                    }
+                    _ => Wait::External,
+                };
                 progressed = true;
                 self.cmdq.current = Some((q, id));
                 self.cmdq.current_state = state.clone().map(|st| (q, st));
@@ -675,7 +693,7 @@ impl Server {
                         .and_then(|s| s.iter().find(|s| s.id == id))
                         .is_some_and(|s| s.woken);
                     if !woken {
-                        self.set_waiting(q, id);
+                        self.set_waiting(q, id, wait_kind);
                         return progressed;
                     }
                     // Already continued (file I/O done at once): finish
@@ -691,14 +709,45 @@ impl Server {
         }
     }
 
-    fn set_waiting(&mut self, q: QueueId, id: StepId) {
+    /// tmux 3.8a `cmd-queue.c`: `cmdq_prompt_key` and `cmdq_offer_key` (#5782).
+    /// A waiting prompt can consume an already queued key; a key it does
+    /// not take stays in its original position for normal dispatch.
+    fn offer_prompt_key(&mut self, q: QueueId) -> bool {
+        let Some(step) = self.cmdq.queues.get_mut(&q).and_then(|steps| {
+            steps
+                .iter_mut()
+                .skip(1)
+                .take_while(|s| s.waiting.is_none())
+                .find(|s| matches!(&s.work, Some(Work::Key(event)) if !event.offered))
+        }) else {
+            return false;
+        };
+        let (id, Some(Work::Key(mut event))) = (step.id, step.work.take()) else {
+            return false;
+        };
+        let consumed = self.check_key(event.client, &event.kind, true);
+        if let Some(steps) = self.cmdq.queues.get_mut(&q)
+            && let Some(i) = steps.iter().position(|s| s.id == id)
+        {
+            if consumed {
+                // The quiet batch's end will clean up its item in order.
+                steps.remove(i);
+            } else {
+                event.offered = true;
+                steps[i].work = Some(Work::Key(event));
+            }
+        }
+        true
+    }
+
+    fn set_waiting(&mut self, q: QueueId, id: StepId, waiting: Wait) {
         if let Some(s) = self
             .cmdq
             .queues
             .get_mut(&q)
             .and_then(|s| s.iter_mut().find(|s| s.id == id))
         {
-            s.waiting = true;
+            s.waiting = Some(waiting);
         }
     }
 

@@ -205,7 +205,6 @@ pub struct Queries {
 }
 
 #[derive(Default)]
-#[allow(clippy::struct_excessive_bools, reason = "tmux's TTY_* flags")]
 pub struct Decoder {
     bytes: Vec<u8>,
     pending: Option<Instant>,
@@ -254,9 +253,14 @@ impl Decoder {
         self.colours_until = Some(now + QUERY_TIMEOUT);
         self.colours_answered = (false, false);
     }
-    /// The size queries went to the terminal (tty.c `tty_resize`).
+    /// The size queries went to the terminal (tty.c `tty_resize`),
+    /// restarting the timer for all outstanding queries
+    /// (`tty_start_start_timer`). Do not reopen already answered queries.
     pub fn winsize_sent(&mut self, now: Instant) {
-        self.winsize_until = Some(now + QUERY_TIMEOUT);
+        let until = now + QUERY_TIMEOUT;
+        self.winsize_until = Some(until);
+        self.queries_until = self.queries_until.map(|_| until);
+        self.colours_until = self.colours_until.map(|_| until);
     }
     /// Whether the size queries are out (`TTY_WINSIZEQUERY`).
     #[must_use]
@@ -1810,9 +1814,8 @@ mod tests {
         d.feed(b"\x1b[4;480;800t");
         assert_eq!(d.drain(expired + ms(10)), vec![Event::Ignore]);
 
-        // 3. Clearing on client stop/reset drops it, while start-timer expiry
-        //    does not cancel an unexpired resize query (which expires on its
-        //    own deadline).
+        // 3. Client stop clears the size query. A new resize restarts the
+        //    shared timer for outstanding startup and colour queries.
         let mut d = Decoder::default();
         d.winsize_sent(now);
         d.clear_winsize_query();
@@ -1825,9 +1828,11 @@ mod tests {
         d.query_sent(now);
         let resize_at = now + ms(4000);
         d.winsize_sent(resize_at);
-        assert!(d.queries_expired());
+        let deadline = resize_at + ms(5000);
+        assert_eq!(d.start_deadline(), Some(deadline));
+        assert_eq!(d.queries().colours_until, Some(deadline));
         assert!(d.winsize_query(now + ms(5000)));
-        assert!(!d.winsize_query(resize_at + ms(5000)));
+        assert!(!d.winsize_query(deadline));
     }
 
     /// A lone Escape that arrived before `winsize_until` keeps its 500 ms

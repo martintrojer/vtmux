@@ -653,6 +653,7 @@ impl Server {
         let (x, y) = c.cell_pixels;
         let now = Instant::now();
         if (x == 0 || y == 0) && c.term.is_some() && !c.decoder.winsize_query(now) {
+            // tty.c:tty_resize restarts the shared terminal query timer.
             c.decoder.winsize_sent(now);
             self.send(id, &ServerMsg::Frame(b"\x1b[18t\x1b[14t".to_vec()));
         }

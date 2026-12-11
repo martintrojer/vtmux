@@ -59,10 +59,14 @@ use crate::sys::upgrade as sys;
 /// - `lacks <feature>`: the dry run reads as a build that lacks that
 ///   [`snap::Meta::requires`] name (a build before it, a downgrade), and
 ///   refuses a stream that requires it with that build's error.
-const FAIL_HOOK: &str = "VTMUX_TEST_RESUME_FAIL";
-
+#[cfg(debug_assertions)]
 fn hook() -> Option<String> {
-    std::env::var(FAIL_HOOK).ok()
+    std::env::var("VTMUX_TEST_RESUME_FAIL").ok()
+}
+
+#[cfg(not(debug_assertions))]
+fn hook() -> Option<String> {
+    None
 }
 
 /// What this binary reads beyond [`snap::KNOWN_FEATURES`]: history pages
@@ -111,9 +115,9 @@ pub fn check_snapshot(fd: RawFd) -> Result<String, String> {
     // A panic is reported as the message, not printed on the stderr the
     // message is read from.
     std::panic::set_hook(Box::new(|_| {}));
-    let fd = sys::inherited(fd).map_err(|e| format!("snapshot descriptor {fd}: {e}"))?;
-    let bytes = sys::read_all(fd.as_fd()).map_err(|e| format!("reading the snapshot: {e}"))?;
-    check_bytes(&bytes)?;
+    let file = sys::inherited(fd).map_err(|e| format!("snapshot descriptor {fd}: {e}"))?;
+    let bytes = sys::read_all(file.as_fd()).map_err(|e| format!("reading the snapshot: {e}"))?;
+    check_bytes(&bytes, Some(fd))?;
     let digest = snap::digest(&bytes).ok_or_else(|| "no snapshot header".to_owned())?;
     Ok(sys::acknowledgement(&digest))
 }
@@ -121,8 +125,9 @@ pub fn check_snapshot(fd: RawFd) -> Result<String, String> {
 /// [`check_snapshot`] on the stream's bytes: decode, then the rebuild
 /// [`resume`] runs, every descriptor the snapshot names replaced by a
 /// fresh socket of this process's own.
-fn check_bytes(bytes: &[u8]) -> Result<(), String> {
+fn check_bytes(bytes: &[u8], snapshot_fd: Option<RawFd>) -> Result<(), String> {
     let s = decode_unchecked(bytes)?;
+    validate_fds(snapshot_fd, &s.meta, &s.descriptors)?;
     if let Some(name) = hook().as_deref().and_then(|h| h.strip_prefix("lacks "))
         && s.meta.requires.iter().any(|r| r == name)
     {
@@ -190,21 +195,30 @@ fn guarded(rebuild: impl FnOnce() -> io::Result<Server>) -> Result<Server, Strin
     }
 }
 
-/// The header record of a stream, read alone, for a switch back when the
-/// rest does not decode.
-fn writer_meta(bytes: &[u8]) -> Option<snap::Meta> {
+/// The metadata and FD table, read without interpreting the other records
+/// so a damaged snapshot can still switch back. Require the entire table
+/// before adopting even the requester's or the rollback executable's FD.
+fn writer_meta(bytes: &[u8], snapshot_fd: RawFd) -> Option<snap::Meta> {
+    let version = snap::version(bytes).ok()?;
     let body = bytes.get(snap::HEADER_LEN..)?;
-    if snap::version(bytes).ok()? > snap::FORMAT_VERSION {
+    let len = u64::from_le_bytes(bytes[12..20].try_into().ok()?);
+    if !(snap::MIN_VERSION..=snap::FORMAT_VERSION).contains(&version) || len != body.len() as u64 {
         return None;
     }
-    let cx = snap::wire::Ctx::for_input(snap::version(bytes).ok()?, body.len());
+    let cx = snap::wire::Ctx::for_input(version, body.len());
     let mut r = snap::wire::Reader::new(body);
-    while let Ok(Some((tag, field))) = r.field() {
-        if tag == 1 {
-            return <snap::Meta as snap::wire::Value>::get(field, &cx).ok();
+    let mut meta = snap::Meta::default();
+    let mut descriptors = Vec::new();
+    // Snapshot's top-level fields (vtmux-snapshot/src/lib.rs).
+    while let Some((tag, field)) = r.field().ok()? {
+        match tag {
+            1 => snap::wire::one::get(&mut meta, field, &cx).ok()?,
+            7 => snap::wire::many::get(&mut descriptors, field, &cx).ok()?,
+            _ => {}
         }
     }
-    None
+    validate_fds(Some(snapshot_fd), &meta, &descriptors).ok()?;
+    Some(meta)
 }
 
 /// The binary a snapshot was written by, when its path is absolute.
@@ -441,8 +455,17 @@ pub fn resume(snapshot_fd: RawFd, switched_back: bool, socket: Option<&Path>) ->
     // the first attempt's failure, but the descriptors, the requester and
     // the last resort's sessions still come from the stream.
     let mut decoded = decode_unchecked(&bytes);
+    let meta = match &decoded {
+        Ok(s) => match validate_fds(Some(snapshot_fd), &s.meta, &s.descriptors) {
+            Ok(()) => Some(s.meta.clone()),
+            Err(e) => {
+                decoded = Err(e);
+                None
+            }
+        },
+        Err(_) => writer_meta(&bytes, snapshot_fd),
+    };
     let checked = decoded.as_ref().map_err(Clone::clone).and_then(check);
-    let meta = (decoded.as_ref().ok().map(|s| s.meta.clone())).or_else(|| writer_meta(&bytes));
     // Every descriptor the snapshot names, taken once for every attempt,
     // and the executable of the image before, for the switch back.
     let kept = decoded.as_ref().map(adopt).unwrap_or_default();
@@ -565,6 +588,30 @@ pub fn resume(snapshot_fd: RawFd, switched_back: bool, socket: Option<&Path>) ->
         .chain(sys::inherit_rest())
         .collect();
     serve_held(held, &why)
+}
+
+/// Verify ownership is unambiguous before any descriptor named by the
+/// snapshot is adopted (or replaced with a placeholder in the dry run).
+fn validate_fds(
+    snapshot_fd: Option<RawFd>,
+    meta: &snap::Meta,
+    descriptors: &[snap::Descriptor],
+) -> Result<(), String> {
+    let mut seen = std::collections::BTreeSet::new();
+    for fd in snapshot_fd
+        .into_iter()
+        .chain(handshake_fd(meta.requester.as_ref()))
+        .chain(meta.binary_fd)
+        .chain(descriptors.iter().map(|d| d.fd))
+    {
+        if fd < 3 {
+            return Err(format!("invalid inherited descriptor {fd}"));
+        }
+        if !seen.insert(fd) {
+            return Err(format!("duplicate inherited descriptor {fd}"));
+        }
+    }
+    Ok(())
 }
 
 /// Every descriptor in `s`'s table that is open, taken by this image.
@@ -1075,7 +1122,7 @@ mod tests {
     /// The writer's binary and executable descriptor, from a stream
     /// whose rest is damaged.
     fn writer(bytes: &[u8]) -> Option<(Option<PathBuf>, Option<i32>)> {
-        writer_meta(bytes).map(|m| (writer_binary(&m), m.binary_fd))
+        writer_meta(bytes, 6).map(|m| (writer_binary(&m), m.binary_fd))
     }
 
     #[test]
@@ -1103,6 +1150,26 @@ mod tests {
         assert!(decode(&bytes).is_err());
         assert_eq!(writer(&bytes), want);
         assert_eq!(writer(b"garbage"), None);
+    }
+
+    #[test]
+    fn damaged_stream_cannot_name_a_rollback_fd_already_in_the_table() {
+        let s = snap::Snapshot {
+            meta: snap::Meta {
+                binary: "/opt/vtmux/old".into(),
+                binary_fd: Some(9),
+                ..snap::Meta::default()
+            },
+            descriptors: vec![snap::Descriptor {
+                fd: 9,
+                role: snap::Role::Listener(()),
+            }],
+            ..snap::Snapshot::default()
+        };
+        let mut bytes = snap::encode(&s);
+        bytes[snap::HEADER_LEN - 1] ^= 1;
+        assert!(decode(&bytes).is_err());
+        assert!(writer(&bytes).is_none());
     }
 
     /// The dry run's limit grows with the history it imports as rows, a
@@ -1215,7 +1282,36 @@ mod tests {
                 .any(|d| d.role == snap::Role::Listener(()))
         );
 
-        assert_eq!(check_bytes(&snap::encode(&taken)), Ok(()));
+        assert_eq!(check_bytes(&snap::encode(&taken), None), Ok(()));
+        let fd = taken.descriptors[0].fd;
+        let mut bad = taken.clone();
+        bad.descriptors[0].fd = 2;
+        assert!(
+            check_bytes(&snap::encode(&bad), None).is_err(),
+            "stderr is reserved"
+        );
+        assert!(
+            check_bytes(&snap::encode(&taken), Some(fd)).is_err(),
+            "snapshot FD collision"
+        );
+        bad = taken.clone();
+        bad.meta.requester = Some(snap::Requester::Handshake(fd));
+        assert!(
+            check_bytes(&snap::encode(&bad), None).is_err(),
+            "requester FD collision"
+        );
+        bad.meta.requester = None;
+        bad.meta.binary_fd = Some(fd);
+        assert!(
+            check_bytes(&snap::encode(&bad), None).is_err(),
+            "rollback FD collision"
+        );
+        bad.meta.binary_fd = None;
+        bad.descriptors.push(bad.descriptors[0].clone());
+        assert!(
+            check_bytes(&snap::encode(&bad), None).is_err(),
+            "duplicate table FD"
+        );
         assert!(socket.exists());
         if let Some(link) = &shim {
             assert!(std::fs::symlink_metadata(link).is_ok(), "shim removed");
@@ -1224,7 +1320,7 @@ mod tests {
         let mut no_listener = taken.clone();
         no_listener.descriptors.clear();
         assert_eq!(
-            check_bytes(&snap::encode(&no_listener)),
+            check_bytes(&snap::encode(&no_listener), None),
             Err("no listening socket kept".to_owned())
         );
         // A `vtmux-persist` checkpoint (3.8-beta3 and before) is no
@@ -1237,7 +1333,7 @@ mod tests {
             checkpoint.meta.purpose = purpose;
             checkpoint.descriptors.clear();
             assert_eq!(
-                check_bytes(&snap::encode(&checkpoint)),
+                check_bytes(&snap::encode(&checkpoint), None),
                 Err(format!("not an upgrade snapshot: {purpose:?}"))
             );
         }
@@ -1325,7 +1421,7 @@ mod tests {
             ..snap::Snapshot::default()
         };
         assert_eq!(
-            check_bytes(&snap::encode(&s)),
+            check_bytes(&snap::encode(&s), None),
             Err(
                 "malformed snapshot: history page sizes don't add up, in %1's terminal \
                  state: leave copy mode in %2 and view mode in %3 and run vtmux-upgrade \
@@ -1398,7 +1494,7 @@ mod tests {
         s.panes[1].term.as_mut().unwrap().primary.history = vec![bad];
         s.panes[2].term.as_mut().unwrap().cols += 1;
         let bytes = snap::encode(&s);
-        let refused = check_bytes(&bytes).unwrap_err();
+        let refused = check_bytes(&bytes, None).unwrap_err();
         assert_eq!(
             refused,
             format!(

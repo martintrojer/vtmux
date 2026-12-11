@@ -112,37 +112,45 @@ pub fn fork_daemon() -> io::Result<Forked> {
 /// on macOS). tmux keeps them.
 #[must_use]
 pub fn close_inherited(listener: UnixListener, starter: UnixStream) -> (UnixListener, UnixStream) {
-    use std::os::fd::{FromRawFd, IntoRawFd};
+    use std::os::fd::{AsRawFd, FromRawFd};
     const LISTENER_FD: libc::c_int = 3;
     const STARTER_FD: libc::c_int = 4;
-    let lfd = listener.into_raw_fd();
-    let sfd = starter.into_raw_fd();
-    // SAFETY: the daemon is single-threaded and owns `lfd` and `sfd`; each
-    // is first moved above the two targets (so a dup2 to one target never
-    // closes the other descriptor), then dup2'd into place; close_from(5)
-    // leaves stdio, the listener and the starter, and nothing else in the
-    // process holds a descriptor it still uses.
-    unsafe {
-        let high = libc::c_int::max(lfd, sfd).max(STARTER_FD) + 1;
-        let lhigh = libc::fcntl(lfd, libc::F_DUPFD, high);
-        let shigh = libc::fcntl(sfd, libc::F_DUPFD, high);
-        if lhigh == -1 || shigh == -1 {
-            return (UnixListener::from_raw_fd(lfd), UnixStream::from_raw_fd(sfd));
+    // Save both descriptors above the targets before closing the originals.
+    let high = listener
+        .as_raw_fd()
+        .max(starter.as_raw_fd())
+        .max(STARTER_FD)
+        + 1;
+    let Ok(lhigh) = rustix::io::fcntl_dupfd_cloexec(&listener, high) else {
+        return (listener, starter);
+    };
+    let Ok(shigh) = rustix::io::fcntl_dupfd_cloexec(&starter, high) else {
+        return (listener, starter);
+    };
+    drop((listener, starter));
+    // SAFETY: this is the single-threaded daemon right after fork. The
+    // targets have no owners and the saved descriptors cannot alias them.
+    let (listener, starter) = unsafe {
+        if libc::dup2(lhigh.as_raw_fd(), LISTENER_FD) == -1 {
+            return (lhigh.into(), shigh.into());
         }
-        libc::close(lfd);
-        libc::close(sfd);
-        libc::dup2(lhigh, LISTENER_FD);
-        libc::dup2(shigh, STARTER_FD);
-        super::pty::close_from(STARTER_FD + 1, super::pty::fd_limit());
         let listener = UnixListener::from_raw_fd(LISTENER_FD);
-        let starter = UnixStream::from_raw_fd(STARTER_FD);
-        // dup2 clears close-on-exec: set it again, so nothing the server
-        // starts inherits the sockets; only a live upgrade clears it, for
-        // the descriptors it keeps (sys::upgrade).
-        let _ = rustix::io::fcntl_setfd(&listener, rustix::io::FdFlags::CLOEXEC);
-        let _ = rustix::io::fcntl_setfd(&starter, rustix::io::FdFlags::CLOEXEC);
-        (listener, starter)
+        if libc::dup2(shigh.as_raw_fd(), STARTER_FD) == -1 {
+            return (lhigh.into(), shigh.into());
+        }
+        (listener, UnixStream::from_raw_fd(STARTER_FD))
+    };
+    // dup2 clears close-on-exec. Keep the saved sockets if it can't be set.
+    let cloexec = rustix::io::FdFlags::CLOEXEC;
+    if rustix::io::fcntl_setfd(&listener, cloexec).is_err()
+        || rustix::io::fcntl_setfd(&starter, cloexec).is_err()
+    {
+        return (lhigh.into(), shigh.into());
     }
+    drop((lhigh, shigh));
+    // SAFETY: the daemon has no other live descriptor owners.
+    unsafe { super::pty::close_from(STARTER_FD + 1, super::pty::fd_limit()) };
+    (listener, starter)
 }
 
 /// What `client_get_lock` (client.c:80-100) found.

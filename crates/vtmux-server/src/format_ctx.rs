@@ -508,7 +508,6 @@ impl<'a> Ctx<'a> {
         })
     }
 
-    #[allow(clippy::too_many_lines)] // one arm per variable
     fn rollup_name(&self, in_scope: impl Fn(&crate::model::Pane) -> bool) -> String {
         let states = self
             .model
