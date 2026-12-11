@@ -1,5 +1,5 @@
 {
-  "tmux_version": "3.8",
+  "tmux_version": "3.8a",
   "recorded_host": "<HOST>",
   "name": "prompt_complete",
   "inputs": {
@@ -414,7 +414,7 @@
           "",
           "",
           "",
-          "\\e[30m\\e[43m:set -g sta\\e[39m"
+          "\\e[30m\\e[43m:set -g sta\\e[4m start-server status status-bg status-fg status-f"
         ],
         "cursor": [
           11,
@@ -450,7 +450,7 @@
           "",
           "",
           "",
-          "\\e[30m\\e[43m:  ne\\e[39m"
+          "\\e[30m\\e[43m:  ne\\e[4m new-pane new-session new-window next-layout next-windo"
         ],
         "cursor": [
           5,

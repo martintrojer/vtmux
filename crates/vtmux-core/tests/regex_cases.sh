@@ -4,7 +4,7 @@
 # Isolated process: tmux.c:403 sets LC_CTYPE to en_US.UTF-8 or C.UTF-8, leaving
 # LC_COLLATE at C. ctypes owns the regex_t storage; no FFI enters the Rust core.
 set -euo pipefail
-REF="${VTMUX_REFERENCE_TMUX:-${XDG_CACHE_HOME:-$HOME/.cache}/vtmux/tmux-3.8/bin/tmux}"
+REF="${VTMUX_REFERENCE_TMUX:-${XDG_CACHE_HOME:-$HOME/.cache}/vtmux/tmux-3.8a/bin/tmux}"
 env -i PATH=/usr/bin:/bin HOME=/ SHELL=/bin/sh LANG=C.UTF-8 REF="$REF" CASE_KIND="${1:-regex}" python3 - <<'PY'
 import ctypes, json, os, shutil, subprocess, tempfile
 libc = ctypes.CDLL('libc.so.6')

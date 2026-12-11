@@ -23,7 +23,7 @@ const LIMIT: Duration = Duration::from_secs(20);
 
 fn reference() -> PathBuf {
     let tmux = std::env::var_os("VTMUX_REFERENCE_TMUX").map_or_else(
-        || PathBuf::from(std::env::var_os("HOME").unwrap()).join(".cache/vtmux/tmux-3.8/bin/tmux"),
+        || PathBuf::from(std::env::var_os("HOME").unwrap()).join(".cache/vtmux/tmux-3.8a/bin/tmux"),
         PathBuf::from,
     );
     assert!(tmux.exists(), "reference tmux missing: {}", tmux.display());

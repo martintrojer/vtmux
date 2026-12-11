@@ -19,7 +19,7 @@ cleared) and are killed on exit. Env: EMU_FUZZ_IGNORE (formats, `capture` or `al
 compared; `tail`: the SGR, SO and SI codes ending a captured line are dropped, as they
 follow tmux's `cellsize`, which vtmux models (compat/DIVERGENCES.md D-027);
 comma-separated), VTMUX (target/debug/vtmux), VTMUX_REFERENCE_TMUX
-(~/.cache/vtmux/tmux-3.8/bin/tmux).
+(~/.cache/vtmux/tmux-3.8a/bin/tmux).
 
 `--gen round2` (round 2) picks one of the focused generators per seed (seed modulo
 their count; `--gen <name>` runs one): `charsets` (G0-G3 designations, SI/SO, SS2/SS3,
@@ -49,7 +49,7 @@ VTMUX = os.environ.get("VTMUX", os.path.join(ROOT, "target/debug/vtmux"))
 TMUX = os.environ.get(
     "VTMUX_REFERENCE_TMUX",
     os.path.join(os.environ.get("XDG_CACHE_HOME", os.path.expanduser("~/.cache")),
-                 "vtmux/tmux-3.8/bin/tmux"),
+                 "vtmux/tmux-3.8a/bin/tmux"),
 )
 
 FORMATS = [

@@ -21,7 +21,7 @@
 # `rows_nosession()` come from a second server that has no session.
 set -euo pipefail
 
-REF="${VTMUX_REFERENCE_TMUX:-${XDG_CACHE_HOME:-$HOME/.cache}/vtmux/tmux-3.8/bin/tmux}"
+REF="${VTMUX_REFERENCE_TMUX:-${XDG_CACHE_HOME:-$HOME/.cache}/vtmux/tmux-3.8a/bin/tmux}"
 # A private socket (-S, not TMUX_TMPDIR: that would show in the server's
 # environment, which the goldens list): a server leaves its socket file behind,
 # and the default dir is the owner's (/tmp/tmux-<uid>).

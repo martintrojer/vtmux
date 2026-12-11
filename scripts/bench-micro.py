@@ -244,7 +244,7 @@ def main():
     for n in names:
         if n not in SCEN:
             sys.exit(f"unknown scenario {n} (one of: {' '.join(SCEN)})")
-    ref = os.environ.get("VTMUX_REFERENCE_TMUX") or os.path.expanduser("~/.cache/vtmux/tmux-3.8/bin/tmux")
+    ref = os.environ.get("VTMUX_REFERENCE_TMUX") or os.path.expanduser("~/.cache/vtmux/tmux-3.8a/bin/tmux")
     bins = {"tmux": ref}
     if os.environ.get("BASE"):
         bins["base"] = os.path.abspath(os.environ["BASE"])

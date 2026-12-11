@@ -42,7 +42,7 @@ fn reference() -> Option<PathBuf> {
     let cache = std::env::var_os("XDG_CACHE_HOME")
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".cache")))?;
-    let bin = cache.join("vtmux/tmux-3.8/bin/tmux");
+    let bin = cache.join("vtmux/tmux-3.8a/bin/tmux");
     bin.exists().then_some(bin)
 }
 
@@ -1218,14 +1218,14 @@ fn own_name() {
         )
     );
     let v = w.raw(&["-V"]);
-    assert_eq!(v.stdout, "vtmux 3.8-rc3\n");
+    assert_eq!(v.stdout, "vtmux 3.8a-rc1\n");
     assert!(
         w.raw(&["-Z"])
             .stderr
             .starts_with("vtmux: unknown option -- Z\nusage: vtmux ")
     );
     let (_keep, as_tmux) = vtmux_as_tmux();
-    assert_eq!(World::new(&as_tmux).raw(&["-V"]).stdout, "tmux 3.8\n");
+    assert_eq!(World::new(&as_tmux).raw(&["-V"]).stdout, "tmux 3.8a\n");
     // D-073: -D (no fork) is refused.
     let d = w.raw(&["-D"]);
     assert_eq!(d.stderr, "not implemented in vtmux yet: -D\n");
@@ -1274,7 +1274,7 @@ fn version_formats() {
     let w = World::new(&vtmux_bin());
     w.run(&["new", "-d", "-s", "a", "cat", "-"]);
     let r = w.run(&["display", "-p", "#{version} #{vtmux_version}"]);
-    assert_eq!((r.code, r.stdout.as_str()), (0, "3.8 3.8-rc3\n"));
+    assert_eq!((r.code, r.stdout.as_str()), (0, "3.8a 3.8a-rc1\n"));
     let r = w.run(&[
         "if-shell",
         "-F",

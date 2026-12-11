@@ -332,7 +332,7 @@ impl Drop for Attached {
 fn bins() -> Vec<PathBuf> {
     let mut bins = vec![PathBuf::from(env!("CARGO_BIN_EXE_vtmux"))];
     let reference = std::env::var_os("VTMUX_REFERENCE_TMUX").map_or_else(
-        || PathBuf::from(std::env::var_os("HOME").unwrap()).join(".cache/vtmux/tmux-3.8/bin/tmux"),
+        || PathBuf::from(std::env::var_os("HOME").unwrap()).join(".cache/vtmux/tmux-3.8a/bin/tmux"),
         PathBuf::from,
     );
     assert!(

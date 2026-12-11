@@ -1,5 +1,5 @@
 {
-  "tmux_version": "3.8",
+  "tmux_version": "3.8a",
   "recorded_host": "<HOST>",
   "name": "reflow_wide_tab",
   "inputs": {
@@ -63,6 +63,17 @@
         ]
       },
       {
+        "divergence": {
+          "id": "D-081",
+          "expect": {
+            "kind": "cli",
+            "stdout": "3 7,1\n",
+            "stderr": "",
+            "exit": 0
+          }
+        }
+      },
+      {
         "run": [
           "display",
           "-p",
@@ -70,6 +81,17 @@
           "more:",
           "#{history_size} #{cursor_x},#{cursor_y}"
         ]
+      },
+      {
+        "divergence": {
+          "id": "D-081",
+          "expect": {
+            "kind": "cli",
+            "stdout": "ab\n\tcd\tx\n\n\n\n\n",
+            "stderr": "",
+            "exit": 0
+          }
+        }
       },
       {
         "run": [
@@ -80,6 +102,17 @@
           "-t",
           "more:"
         ]
+      },
+      {
+        "divergence": {
+          "id": "D-081",
+          "expect": {
+            "kind": "cli",
+            "stdout": "ab\n\t\n\ncd\n\tx\n\n\n\n\n",
+            "stderr": "",
+            "exit": 0
+          }
+        }
       },
       {
         "run": [
@@ -101,6 +134,17 @@
         ]
       },
       {
+        "divergence": {
+          "id": "D-081",
+          "expect": {
+            "kind": "cli",
+            "stdout": "7 1,1\n",
+            "stderr": "",
+            "exit": 0
+          }
+        }
+      },
+      {
         "run": [
           "display",
           "-p",
@@ -108,6 +152,17 @@
           "more:",
           "#{history_size} #{cursor_x},#{cursor_y}"
         ]
+      },
+      {
+        "divergence": {
+          "id": "D-081",
+          "expect": {
+            "kind": "cli",
+            "stdout": "ab\n\tcd\tx\n\n\n\n\n",
+            "stderr": "",
+            "exit": 0
+          }
+        }
       },
       {
         "run": [
@@ -118,6 +173,17 @@
           "-t",
           "more:"
         ]
+      },
+      {
+        "divergence": {
+          "id": "D-081",
+          "expect": {
+            "kind": "cli",
+            "stdout": "ab\n\n\n\t\n\ncd\n\t\n\nx\n\n\n\n\n",
+            "stderr": "",
+            "exit": 0
+          }
+        }
       },
       {
         "run": [
@@ -139,6 +205,17 @@
         ]
       },
       {
+        "divergence": {
+          "id": "D-081",
+          "expect": {
+            "kind": "cli",
+            "stdout": "12 2,1\n",
+            "stderr": "",
+            "exit": 0
+          }
+        }
+      },
+      {
         "run": [
           "display",
           "-p",
@@ -146,6 +223,17 @@
           "more:",
           "#{history_size} #{cursor_x},#{cursor_y}"
         ]
+      },
+      {
+        "divergence": {
+          "id": "D-081",
+          "expect": {
+            "kind": "cli",
+            "stdout": "ab\n\tcd\tx\n\n\n\n\n",
+            "stderr": "",
+            "exit": 0
+          }
+        }
       },
       {
         "run": [
@@ -156,6 +244,17 @@
           "-t",
           "more:"
         ]
+      },
+      {
+        "divergence": {
+          "id": "D-081",
+          "expect": {
+            "kind": "cli",
+            "stdout": "ab\n\n\n\n\n\t\n\nc\nd\n\n\n\t\n\nx\n\n\n\n\n",
+            "stderr": "",
+            "exit": 0
+          }
+        }
       },
       {
         "run": [
@@ -177,6 +276,17 @@
         ]
       },
       {
+        "divergence": {
+          "id": "D-081",
+          "expect": {
+            "kind": "cli",
+            "stdout": "10 1,1\n",
+            "stderr": "",
+            "exit": 0
+          }
+        }
+      },
+      {
         "run": [
           "display",
           "-p",
@@ -184,6 +294,17 @@
           "more:",
           "#{history_size} #{cursor_x},#{cursor_y}"
         ]
+      },
+      {
+        "divergence": {
+          "id": "D-081",
+          "expect": {
+            "kind": "cli",
+            "stdout": "ab\n\tcd\tx\n\n\n\n\n",
+            "stderr": "",
+            "exit": 0
+          }
+        }
       },
       {
         "run": [
@@ -194,6 +315,17 @@
           "-t",
           "more:"
         ]
+      },
+      {
+        "divergence": {
+          "id": "D-081",
+          "expect": {
+            "kind": "cli",
+            "stdout": "ab\n\n\n\n\n\n\n\t\n\ncd\n\t\nx\n\n\n\n\n",
+            "stderr": "",
+            "exit": 0
+          }
+        }
       },
       {
         "run": [
@@ -273,6 +405,17 @@
         ]
       },
       {
+        "divergence": {
+          "id": "D-081",
+          "expect": {
+            "kind": "cli",
+            "stdout": "4 1,0\n",
+            "stderr": "",
+            "exit": 0
+          }
+        }
+      },
+      {
         "run": [
           "display",
           "-p",
@@ -280,6 +423,17 @@
           "text:",
           "#{history_size} #{cursor_x},#{cursor_y}"
         ]
+      },
+      {
+        "divergence": {
+          "id": "D-081",
+          "expect": {
+            "kind": "cli",
+            "stdout": "ab\tc\n\n\n\n\n\n",
+            "stderr": "",
+            "exit": 0
+          }
+        }
       },
       {
         "run": [
@@ -290,6 +444,17 @@
           "-t",
           "text:"
         ]
+      },
+      {
+        "divergence": {
+          "id": "D-081",
+          "expect": {
+            "kind": "cli",
+            "stdout": "ab\n\n\t\n\nc\n\n\n\n\n\n",
+            "stderr": "",
+            "exit": 0
+          }
+        }
       },
       {
         "run": [
@@ -445,6 +610,17 @@
         ]
       },
       {
+        "divergence": {
+          "id": "D-081",
+          "expect": {
+            "kind": "cli",
+            "stdout": "5 3,0\n",
+            "stderr": "",
+            "exit": 0
+          }
+        }
+      },
+      {
         "run": [
           "display",
           "-p",
@@ -452,6 +628,17 @@
           "two:",
           "#{history_size} #{cursor_x},#{cursor_y}"
         ]
+      },
+      {
+        "divergence": {
+          "id": "D-081",
+          "expect": {
+            "kind": "cli",
+            "stdout": "\t\tz\n\n\n\n\n\n",
+            "stderr": "",
+            "exit": 0
+          }
+        }
       },
       {
         "run": [
@@ -462,6 +649,17 @@
           "-t",
           "two:"
         ]
+      },
+      {
+        "divergence": {
+          "id": "D-081",
+          "expect": {
+            "kind": "cli",
+            "stdout": "\t\n\n\n\t\n\nz\n\n\n\n\n\n",
+            "stderr": "",
+            "exit": 0
+          }
+        }
       },
       {
         "run": [
@@ -483,6 +681,17 @@
         ]
       },
       {
+        "divergence": {
+          "id": "D-081",
+          "expect": {
+            "kind": "cli",
+            "stdout": "11 2,0\n",
+            "stderr": "",
+            "exit": 0
+          }
+        }
+      },
+      {
         "run": [
           "display",
           "-p",
@@ -490,6 +699,17 @@
           "two:",
           "#{history_size} #{cursor_x},#{cursor_y}"
         ]
+      },
+      {
+        "divergence": {
+          "id": "D-081",
+          "expect": {
+            "kind": "cli",
+            "stdout": "\t\tz\n\n\n\n\n\n",
+            "stderr": "",
+            "exit": 0
+          }
+        }
       },
       {
         "run": [
@@ -500,6 +720,17 @@
           "-t",
           "two:"
         ]
+      },
+      {
+        "divergence": {
+          "id": "D-081",
+          "expect": {
+            "kind": "cli",
+            "stdout": "\n\n\t\n\n\n\n\n\n\t\n\n\nz\n\n\n\n\n\n",
+            "stderr": "",
+            "exit": 0
+          }
+        }
       },
       {
         "run": [
@@ -521,6 +752,17 @@
         ]
       },
       {
+        "divergence": {
+          "id": "D-081",
+          "expect": {
+            "kind": "cli",
+            "stdout": "0 17,0\n",
+            "stderr": "",
+            "exit": 0
+          }
+        }
+      },
+      {
         "run": [
           "display",
           "-p",
@@ -528,6 +770,17 @@
           "two:",
           "#{history_size} #{cursor_x},#{cursor_y}"
         ]
+      },
+      {
+        "divergence": {
+          "id": "D-081",
+          "expect": {
+            "kind": "cli",
+            "stdout": "\t\tz\n\n\n\n\n\n",
+            "stderr": "",
+            "exit": 0
+          }
+        }
       },
       {
         "run": [
@@ -538,6 +791,17 @@
           "-t",
           "two:"
         ]
+      },
+      {
+        "divergence": {
+          "id": "D-081",
+          "expect": {
+            "kind": "cli",
+            "stdout": "\t\tz\n\n\n\n\n\n",
+            "stderr": "",
+            "exit": 0
+          }
+        }
       },
       {
         "run": [
@@ -617,6 +881,17 @@
         ]
       },
       {
+        "divergence": {
+          "id": "D-081",
+          "expect": {
+            "kind": "cli",
+            "stdout": "2 2,1\n",
+            "stderr": "",
+            "exit": 0
+          }
+        }
+      },
+      {
         "run": [
           "display",
           "-p",
@@ -634,6 +909,17 @@
           "-t",
           "hist:"
         ]
+      },
+      {
+        "divergence": {
+          "id": "D-081",
+          "expect": {
+            "kind": "cli",
+            "stdout": "\t\n\n\nbb\n\n\n\n\n",
+            "stderr": "",
+            "exit": 0
+          }
+        }
       },
       {
         "run": [
@@ -675,6 +961,17 @@
         ]
       },
       {
+        "divergence": {
+          "id": "D-081",
+          "expect": {
+            "kind": "cli",
+            "stdout": "8 1,1\n",
+            "stderr": "",
+            "exit": 0
+          }
+        }
+      },
+      {
         "run": [
           "display",
           "-p",
@@ -682,6 +979,17 @@
           "joined:",
           "#{history_size} #{cursor_x},#{cursor_y}"
         ]
+      },
+      {
+        "divergence": {
+          "id": "D-081",
+          "expect": {
+            "kind": "cli",
+            "stdout": "\t\t\tga\t\n\n\n\n\n",
+            "stderr": "",
+            "exit": 0
+          }
+        }
       },
       {
         "run": [
@@ -692,6 +1000,17 @@
           "-t",
           "joined:"
         ]
+      },
+      {
+        "divergence": {
+          "id": "D-081",
+          "expect": {
+            "kind": "cli",
+            "stdout": "\t\n\n\n\t\n\n\t\nga\n\t\n\n\n\n\n\n\n",
+            "stderr": "",
+            "exit": 0
+          }
+        }
       },
       {
         "run": [
@@ -713,6 +1032,17 @@
         ]
       },
       {
+        "divergence": {
+          "id": "D-081",
+          "expect": {
+            "kind": "cli",
+            "stdout": "17 3,1\n",
+            "stderr": "",
+            "exit": 0
+          }
+        }
+      },
+      {
         "run": [
           "display",
           "-p",
@@ -720,6 +1050,17 @@
           "joined:",
           "#{history_size} #{cursor_x},#{cursor_y}"
         ]
+      },
+      {
+        "divergence": {
+          "id": "D-081",
+          "expect": {
+            "kind": "cli",
+            "stdout": "\t\t\tga\t\n\n\n\n\n",
+            "stderr": "",
+            "exit": 0
+          }
+        }
       },
       {
         "run": [
@@ -730,6 +1071,17 @@
           "-t",
           "joined:"
         ]
+      },
+      {
+        "divergence": {
+          "id": "D-081",
+          "expect": {
+            "kind": "cli",
+            "stdout": "\n\n\t\n\n\n\n\n\n\t\n\n\n\n\t\nga\n\n\n\t\n\n\n\n\n\n\n",
+            "stderr": "",
+            "exit": 0
+          }
+        }
       },
       {
         "run": [
@@ -751,6 +1103,17 @@
         ]
       },
       {
+        "divergence": {
+          "id": "D-081",
+          "expect": {
+            "kind": "cli",
+            "stdout": "27 2,1\n",
+            "stderr": "",
+            "exit": 0
+          }
+        }
+      },
+      {
         "run": [
           "display",
           "-p",
@@ -758,6 +1121,17 @@
           "joined:",
           "#{history_size} #{cursor_x},#{cursor_y}"
         ]
+      },
+      {
+        "divergence": {
+          "id": "D-081",
+          "expect": {
+            "kind": "cli",
+            "stdout": "\t\t\tga\t\n\n\n\n\n",
+            "stderr": "",
+            "exit": 0
+          }
+        }
       },
       {
         "run": [
@@ -768,6 +1142,17 @@
           "-t",
           "joined:"
         ]
+      },
+      {
+        "divergence": {
+          "id": "D-081",
+          "expect": {
+            "kind": "cli",
+            "stdout": "\n\n\n\n\t\n\n\n\n\n\n\n\n\n\t\n\n\n\n\n\t\n\nga\n\n\n\n\n\t\n\n\n\n\n\n\n\n",
+            "stderr": "",
+            "exit": 0
+          }
+        }
       },
       {
         "run": [
@@ -789,6 +1174,17 @@
         ]
       },
       {
+        "divergence": {
+          "id": "D-081",
+          "expect": {
+            "kind": "cli",
+            "stdout": "22 1,1\n",
+            "stderr": "",
+            "exit": 0
+          }
+        }
+      },
+      {
         "run": [
           "display",
           "-p",
@@ -796,6 +1192,17 @@
           "joined:",
           "#{history_size} #{cursor_x},#{cursor_y}"
         ]
+      },
+      {
+        "divergence": {
+          "id": "D-081",
+          "expect": {
+            "kind": "cli",
+            "stdout": "\t\t\tga\t\n\n\n\n\n",
+            "stderr": "",
+            "exit": 0
+          }
+        }
       },
       {
         "run": [
@@ -806,6 +1213,17 @@
           "-t",
           "joined:"
         ]
+      },
+      {
+        "divergence": {
+          "id": "D-081",
+          "expect": {
+            "kind": "cli",
+            "stdout": "\n\n\n\n\n\n\t\n\n\n\n\n\t\n\n\t\nga\n\n\n\n\n\n\n\t\n\n\n\n\n\n\n",
+            "stderr": "",
+            "exit": 0
+          }
+        }
       },
       {
         "run": [
@@ -943,6 +1361,17 @@
         ]
       },
       {
+        "divergence": {
+          "id": "D-081",
+          "expect": {
+            "kind": "cli",
+            "stdout": "12 2,2\n",
+            "stderr": "",
+            "exit": 0
+          }
+        }
+      },
+      {
         "run": [
           "display",
           "-p",
@@ -950,6 +1379,17 @@
           "padtab:",
           "#{history_size} #{cursor_x},#{cursor_y}"
         ]
+      },
+      {
+        "divergence": {
+          "id": "D-081",
+          "expect": {
+            "kind": "cli",
+            "stdout": "cabeaaddddb\thdbfg\tgaceefec\t字字\t\t\n\n",
+            "stderr": "",
+            "exit": 0
+          }
+        }
       },
       {
         "run": [
@@ -960,6 +1400,17 @@
           "-t",
           "padtab:"
         ]
+      },
+      {
+        "divergence": {
+          "id": "D-081",
+          "expect": {
+            "kind": "cli",
+            "stdout": "cabea\nadddd\nb\n\t\nhdbfg\n\t\n\ngace\nefec\n\t字\n字\n\t\n\t\n\n\n\n",
+            "stderr": "",
+            "exit": 0
+          }
+        }
       },
       {
         "run": [
@@ -981,6 +1432,17 @@
         ]
       },
       {
+        "divergence": {
+          "id": "D-081",
+          "expect": {
+            "kind": "cli",
+            "stdout": "33 1,2\n",
+            "stderr": "",
+            "exit": 0
+          }
+        }
+      },
+      {
         "run": [
           "display",
           "-p",
@@ -988,6 +1450,17 @@
           "padtab:",
           "#{history_size} #{cursor_x},#{cursor_y}"
         ]
+      },
+      {
+        "divergence": {
+          "id": "D-081",
+          "expect": {
+            "kind": "cli",
+            "stdout": "cabeaaddddb\thdbfg\tgaceefec\t字字\t\t\n\n",
+            "stderr": "",
+            "exit": 0
+          }
+        }
       },
       {
         "run": [
@@ -998,6 +1471,17 @@
           "-t",
           "padtab:"
         ]
+      },
+      {
+        "divergence": {
+          "id": "D-081",
+          "expect": {
+            "kind": "cli",
+            "stdout": "ca\nbe\naa\ndd\ndd\nb\n\t\n\n\nhd\nbf\ng\n\n\n\t\n\n\n\nga\nce\nef\nec\n\t\n\n字\n字\n\t\n\n\n\n\n\t\n\n\n\n\n\n",
+            "stderr": "",
+            "exit": 0
+          }
+        }
       },
       {
         "run": [
@@ -1039,6 +1523,17 @@
         ]
       },
       {
+        "divergence": {
+          "id": "D-081",
+          "expect": {
+            "kind": "cli",
+            "stdout": "21 2,3\n",
+            "stderr": "",
+            "exit": 0
+          }
+        }
+      },
+      {
         "run": [
           "display",
           "-p",
@@ -1046,6 +1541,17 @@
           "full:",
           "#{history_size} #{cursor_x},#{cursor_y}"
         ]
+      },
+      {
+        "divergence": {
+          "id": "D-081",
+          "expect": {
+            "kind": "cli",
+            "stdout": "gbbgddhagafahgbhg\t字c\t\n字dddge\tgaae\t\n\tcfegccgbfc\n\n\n\n",
+            "stderr": "",
+            "exit": 0
+          }
+        }
       },
       {
         "run": [
@@ -1056,6 +1562,17 @@
           "-t",
           "full:"
         ]
+      },
+      {
+        "divergence": {
+          "id": "D-081",
+          "expect": {
+            "kind": "cli",
+            "stdout": "gbb\ngdd\nhag\nafa\nhgb\nhg\n\t\n字c\n\n\t\n\n\n字d\nddg\ne\tg\naae\n\t\n\n\t\n\n\ncf\negc\ncgb\nfc\n\n\n\n",
+            "stderr": "",
+            "exit": 0
+          }
+        }
       },
       {
         "run": [
@@ -1077,6 +1594,17 @@
         ]
       },
       {
+        "divergence": {
+          "id": "D-081",
+          "expect": {
+            "kind": "cli",
+            "stdout": "37 1,3\n",
+            "stderr": "",
+            "exit": 0
+          }
+        }
+      },
+      {
         "run": [
           "display",
           "-p",
@@ -1084,6 +1612,17 @@
           "full:",
           "#{history_size} #{cursor_x},#{cursor_y}"
         ]
+      },
+      {
+        "divergence": {
+          "id": "D-081",
+          "expect": {
+            "kind": "cli",
+            "stdout": "gbbgddhagafahgbhg\t字c\t\n字dddge\tgaae\t\n\tcfegccgbfc\n\n\n\n",
+            "stderr": "",
+            "exit": 0
+          }
+        }
       },
       {
         "run": [
@@ -1094,6 +1633,17 @@
           "-t",
           "full:"
         ]
+      },
+      {
+        "divergence": {
+          "id": "D-081",
+          "expect": {
+            "kind": "cli",
+            "stdout": "gb\nbg\ndd\nha\nga\nfa\nhg\nbh\ng\n\t\n字\nc\n\n\n\n\t\n\n\n字\ndd\ndg\ne\t\nga\nae\n\n\n\t\n\n\n\n\n\t\n\n\n\nc\nfe\ngc\ncg\nbf\nc\n\n\n\n",
+            "stderr": "",
+            "exit": 0
+          }
+        }
       },
       {
         "run": [
@@ -1115,6 +1665,17 @@
         ]
       },
       {
+        "divergence": {
+          "id": "D-081",
+          "expect": {
+            "kind": "cli",
+            "stdout": "20 1,3\n",
+            "stderr": "",
+            "exit": 0
+          }
+        }
+      },
+      {
         "run": [
           "display",
           "-p",
@@ -1122,6 +1683,17 @@
           "full:",
           "#{history_size} #{cursor_x},#{cursor_y}"
         ]
+      },
+      {
+        "divergence": {
+          "id": "D-081",
+          "expect": {
+            "kind": "cli",
+            "stdout": "gbbgddhagafahgbhg\t字c\t\n字dddge\tgaae\t\n\tcfegccgbfc\n\n\n\n",
+            "stderr": "",
+            "exit": 0
+          }
+        }
       },
       {
         "run": [
@@ -1132,6 +1704,17 @@
           "-t",
           "full:"
         ]
+      },
+      {
+        "divergence": {
+          "id": "D-081",
+          "expect": {
+            "kind": "cli",
+            "stdout": "gbbg\nddha\ngafa\nhgbh\ng\t\n字c\n\n\n\t\n\n字dd\ndge\t\ngaae\n\t\n\n\n\n\n\t\n\nc\nfegc\ncgbf\nc\n\n\n\n",
+            "stderr": "",
+            "exit": 0
+          }
+        }
       },
       {
         "run": [
@@ -1192,28 +1775,10 @@
       }
     },
     {
-      "step": 5,
-      "observation": {
-        "kind": "cli",
-        "stdout": "4 5,1\n",
-        "stderr": "",
-        "exit": 0
-      }
-    },
-    {
       "step": 6,
       "observation": {
         "kind": "cli",
-        "stdout": "ab\n\tcd\tx\n\n\n\n\n",
-        "stderr": "",
-        "exit": 0
-      }
-    },
-    {
-      "step": 7,
-      "observation": {
-        "kind": "cli",
-        "stdout": "ab\n\t\n\ncd\n\t\nx\n\n\n\n\n",
+        "stdout": "2 7,1\n",
         "stderr": "",
         "exit": 0
       }
@@ -1222,16 +1787,7 @@
       "step": 8,
       "observation": {
         "kind": "cli",
-        "stdout": "",
-        "stderr": "",
-        "exit": 0
-      }
-    },
-    {
-      "step": 9,
-      "observation": {
-        "kind": "cli",
-        "stdout": "7 1,1\n",
+        "stdout": "ab\n\t\tx\n\n\n\n\n",
         "stderr": "",
         "exit": 0
       }
@@ -1240,22 +1796,13 @@
       "step": 10,
       "observation": {
         "kind": "cli",
-        "stdout": "ab\n\tcd\tx\n\n\n\n\n",
+        "stdout": "ab\n\t\n\n\tx\n\n\n\n\n",
         "stderr": "",
         "exit": 0
       }
     },
     {
       "step": 11,
-      "observation": {
-        "kind": "cli",
-        "stdout": "ab\n\n\n\t\n\ncd\n\t\n\nx\n\n\n\n\n",
-        "stderr": "",
-        "exit": 0
-      }
-    },
-    {
-      "step": 12,
       "observation": {
         "kind": "cli",
         "stdout": "",
@@ -1267,16 +1814,7 @@
       "step": 13,
       "observation": {
         "kind": "cli",
-        "stdout": "12 2,1\n",
-        "stderr": "",
-        "exit": 0
-      }
-    },
-    {
-      "step": 14,
-      "observation": {
-        "kind": "cli",
-        "stdout": "ab\n\tcd\tx\n\n\n\n\n",
+        "stdout": "6 6,1\n",
         "stderr": "",
         "exit": 0
       }
@@ -1285,16 +1823,7 @@
       "step": 15,
       "observation": {
         "kind": "cli",
-        "stdout": "ab\n\n\n\n\n\t\n\nc\nd\n\n\n\t\n\nx\n\n\n\n\n",
-        "stderr": "",
-        "exit": 0
-      }
-    },
-    {
-      "step": 16,
-      "observation": {
-        "kind": "cli",
-        "stdout": "",
+        "stdout": "ab\n\tcd\t\n\n\n\n\n",
         "stderr": "",
         "exit": 0
       }
@@ -1303,7 +1832,7 @@
       "step": 17,
       "observation": {
         "kind": "cli",
-        "stdout": "10 6,1\n",
+        "stdout": "ab\n\n\n\t\n\ncd\n\t\n\n\n\n\n\n",
         "stderr": "",
         "exit": 0
       }
@@ -1312,16 +1841,7 @@
       "step": 18,
       "observation": {
         "kind": "cli",
-        "stdout": "ab\n\tcd\tx\n\n\n\n\n",
-        "stderr": "",
-        "exit": 0
-      }
-    },
-    {
-      "step": 19,
-      "observation": {
-        "kind": "cli",
-        "stdout": "ab\n\n\n\n\n\n\n\t\n\ncd\n\t\nx\n\n\n\n\n",
+        "stdout": "",
         "stderr": "",
         "exit": 0
       }
@@ -1330,16 +1850,7 @@
       "step": 20,
       "observation": {
         "kind": "cli",
-        "stdout": "",
-        "stderr": "",
-        "exit": 0
-      }
-    },
-    {
-      "step": 21,
-      "observation": {
-        "kind": "cli",
-        "stdout": "1 7,1\n",
+        "stdout": "11 2,1\n",
         "stderr": "",
         "exit": 0
       }
@@ -1348,16 +1859,7 @@
       "step": 22,
       "observation": {
         "kind": "cli",
-        "stdout": "ab\n\tcd\tx\n\n\n\n\n",
-        "stderr": "",
-        "exit": 0
-      }
-    },
-    {
-      "step": 23,
-      "observation": {
-        "kind": "cli",
-        "stdout": "ab\n\tcd\n\tx\n\n\n\n\n",
+        "stdout": "ab\n\tc\tx\n\n\n\n\n",
         "stderr": "",
         "exit": 0
       }
@@ -1366,7 +1868,7 @@
       "step": 24,
       "observation": {
         "kind": "cli",
-        "stdout": "",
+        "stdout": "ab\n\n\n\n\n\t\n\nc\n\n\n\t\n\nx\n\n\n\n\n",
         "stderr": "",
         "exit": 0
       }
@@ -1381,28 +1883,10 @@
       }
     },
     {
-      "step": 26,
-      "observation": {
-        "kind": "cli",
-        "stdout": "",
-        "stderr": "",
-        "exit": 0
-      }
-    },
-    {
       "step": 27,
       "observation": {
         "kind": "cli",
-        "stdout": "4 1,0\n",
-        "stderr": "",
-        "exit": 0
-      }
-    },
-    {
-      "step": 28,
-      "observation": {
-        "kind": "cli",
-        "stdout": "ab\tc\n\n\n\n\n\n",
+        "stdout": "9 6,1\n",
         "stderr": "",
         "exit": 0
       }
@@ -1411,16 +1895,7 @@
       "step": 29,
       "observation": {
         "kind": "cli",
-        "stdout": "ab\n\n\t\n\nc\n\n\n\n\n\n",
-        "stderr": "",
-        "exit": 0
-      }
-    },
-    {
-      "step": 30,
-      "observation": {
-        "kind": "cli",
-        "stdout": "",
+        "stdout": "ab\n\t\tx\n\n\n\n\n",
         "stderr": "",
         "exit": 0
       }
@@ -1429,7 +1904,7 @@
       "step": 31,
       "observation": {
         "kind": "cli",
-        "stdout": "6 3,0\n",
+        "stdout": "ab\n\n\n\n\n\n\n\t\n\n\t\nx\n\n\n\n\n",
         "stderr": "",
         "exit": 0
       }
@@ -1438,7 +1913,7 @@
       "step": 32,
       "observation": {
         "kind": "cli",
-        "stdout": "ab\tc\n\n\n\n\n\n",
+        "stdout": "",
         "stderr": "",
         "exit": 0
       }
@@ -1447,7 +1922,7 @@
       "step": 33,
       "observation": {
         "kind": "cli",
-        "stdout": "ab\n\n\n\n\t\n\nc\n\n\n\n\n\n",
+        "stdout": "0 17,1\n",
         "stderr": "",
         "exit": 0
       }
@@ -1456,7 +1931,7 @@
       "step": 34,
       "observation": {
         "kind": "cli",
-        "stdout": "",
+        "stdout": "ab\n\tcd\tx\n\n\n\n\n",
         "stderr": "",
         "exit": 0
       }
@@ -1465,7 +1940,7 @@
       "step": 35,
       "observation": {
         "kind": "cli",
-        "stdout": "1 5,0\n",
+        "stdout": "ab\n\tcd\tx\n\n\n\n\n",
         "stderr": "",
         "exit": 0
       }
@@ -1474,7 +1949,7 @@
       "step": 36,
       "observation": {
         "kind": "cli",
-        "stdout": "ab\tc\n\n\n\n\n\n",
+        "stdout": "",
         "stderr": "",
         "exit": 0
       }
@@ -1483,7 +1958,7 @@
       "step": 37,
       "observation": {
         "kind": "cli",
-        "stdout": "ab\t\nc\n\n\n\n\n\n",
+        "stdout": "",
         "stderr": "",
         "exit": 0
       }
@@ -1498,28 +1973,10 @@
       }
     },
     {
-      "step": 39,
-      "observation": {
-        "kind": "cli",
-        "stdout": "",
-        "stderr": "",
-        "exit": 0
-      }
-    },
-    {
       "step": 40,
       "observation": {
         "kind": "cli",
-        "stdout": "",
-        "stderr": "",
-        "exit": 0
-      }
-    },
-    {
-      "step": 41,
-      "observation": {
-        "kind": "cli",
-        "stdout": "3 7,0\n",
+        "stdout": "3 6,0\n",
         "stderr": "",
         "exit": 0
       }
@@ -1528,16 +1985,7 @@
       "step": 42,
       "observation": {
         "kind": "cli",
-        "stdout": "\t\tz\n\n\n\n\n\n",
-        "stderr": "",
-        "exit": 0
-      }
-    },
-    {
-      "step": 43,
-      "observation": {
-        "kind": "cli",
-        "stdout": "\t\n\n\t\nz\n\n\n\n\n\n",
+        "stdout": "ab\t\n\n\n\n\n\n",
         "stderr": "",
         "exit": 0
       }
@@ -1546,7 +1994,7 @@
       "step": 44,
       "observation": {
         "kind": "cli",
-        "stdout": "",
+        "stdout": "ab\n\n\t\n\n\n\n\n\n\n",
         "stderr": "",
         "exit": 0
       }
@@ -1555,7 +2003,7 @@
       "step": 45,
       "observation": {
         "kind": "cli",
-        "stdout": "5 3,0\n",
+        "stdout": "",
         "stderr": "",
         "exit": 0
       }
@@ -1564,7 +2012,7 @@
       "step": 46,
       "observation": {
         "kind": "cli",
-        "stdout": "\t\tz\n\n\n\n\n\n",
+        "stdout": "6 3,0\n",
         "stderr": "",
         "exit": 0
       }
@@ -1573,7 +2021,7 @@
       "step": 47,
       "observation": {
         "kind": "cli",
-        "stdout": "\t\n\n\n\t\n\nz\n\n\n\n\n\n",
+        "stdout": "ab\tc\n\n\n\n\n\n",
         "stderr": "",
         "exit": 0
       }
@@ -1582,7 +2030,7 @@
       "step": 48,
       "observation": {
         "kind": "cli",
-        "stdout": "",
+        "stdout": "ab\n\n\n\n\t\n\nc\n\n\n\n\n\n",
         "stderr": "",
         "exit": 0
       }
@@ -1591,7 +2039,7 @@
       "step": 49,
       "observation": {
         "kind": "cli",
-        "stdout": "11 2,0\n",
+        "stdout": "",
         "stderr": "",
         "exit": 0
       }
@@ -1600,7 +2048,7 @@
       "step": 50,
       "observation": {
         "kind": "cli",
-        "stdout": "\t\tz\n\n\n\n\n\n",
+        "stdout": "0 9,0\n",
         "stderr": "",
         "exit": 0
       }
@@ -1609,7 +2057,7 @@
       "step": 51,
       "observation": {
         "kind": "cli",
-        "stdout": "\n\n\t\n\n\n\n\n\n\t\n\n\nz\n\n\n\n\n\n",
+        "stdout": "ab\tc\n\n\n\n\n\n",
         "stderr": "",
         "exit": 0
       }
@@ -1618,7 +2066,7 @@
       "step": 52,
       "observation": {
         "kind": "cli",
-        "stdout": "",
+        "stdout": "ab\tc\n\n\n\n\n\n",
         "stderr": "",
         "exit": 0
       }
@@ -1627,7 +2075,7 @@
       "step": 53,
       "observation": {
         "kind": "cli",
-        "stdout": "1 9,0\n",
+        "stdout": "",
         "stderr": "",
         "exit": 0
       }
@@ -1636,7 +2084,7 @@
       "step": 54,
       "observation": {
         "kind": "cli",
-        "stdout": "\t\tz\n\n\n\n\n\n",
+        "stdout": "",
         "stderr": "",
         "exit": 0
       }
@@ -1645,7 +2093,7 @@
       "step": 55,
       "observation": {
         "kind": "cli",
-        "stdout": "\t\n\tz\n\n\n\n\n\n",
+        "stdout": "",
         "stderr": "",
         "exit": 0
       }
@@ -1654,7 +2102,7 @@
       "step": 56,
       "observation": {
         "kind": "cli",
-        "stdout": "",
+        "stdout": "1 9,0\n",
         "stderr": "",
         "exit": 0
       }
@@ -1663,7 +2111,7 @@
       "step": 57,
       "observation": {
         "kind": "cli",
-        "stdout": "",
+        "stdout": "\t\tz\n\n\n\n\n\n",
         "stderr": "",
         "exit": 0
       }
@@ -1672,7 +2120,7 @@
       "step": 58,
       "observation": {
         "kind": "cli",
-        "stdout": "",
+        "stdout": "\t\n\tz\n\n\n\n\n\n",
         "stderr": "",
         "exit": 0
       }
@@ -1681,16 +2129,7 @@
       "step": 59,
       "observation": {
         "kind": "cli",
-        "stdout": "1 2,1\n",
-        "stderr": "",
-        "exit": 0
-      }
-    },
-    {
-      "step": 60,
-      "observation": {
-        "kind": "cli",
-        "stdout": "\t\nbb\n\n\n\n\n",
+        "stdout": "",
         "stderr": "",
         "exit": 0
       }
@@ -1699,16 +2138,7 @@
       "step": 61,
       "observation": {
         "kind": "cli",
-        "stdout": "\t\n\nbb\n\n\n\n\n",
-        "stderr": "",
-        "exit": 0
-      }
-    },
-    {
-      "step": 62,
-      "observation": {
-        "kind": "cli",
-        "stdout": "",
+        "stdout": "3 8,0\n",
         "stderr": "",
         "exit": 0
       }
@@ -1717,16 +2147,7 @@
       "step": 63,
       "observation": {
         "kind": "cli",
-        "stdout": "4 2,1\n",
-        "stderr": "",
-        "exit": 0
-      }
-    },
-    {
-      "step": 64,
-      "observation": {
-        "kind": "cli",
-        "stdout": "\t\nbb\n\n\n\n\n",
+        "stdout": "\t\t\n\n\n\n\n\n",
         "stderr": "",
         "exit": 0
       }
@@ -1735,7 +2156,7 @@
       "step": 65,
       "observation": {
         "kind": "cli",
-        "stdout": "\n\n\t\n\n\nbb\n\n\n\n\n",
+        "stdout": "\t\n\n\t\n\n\n\n\n\n\n",
         "stderr": "",
         "exit": 0
       }
@@ -1750,28 +2171,10 @@
       }
     },
     {
-      "step": 67,
-      "observation": {
-        "kind": "cli",
-        "stdout": "",
-        "stderr": "",
-        "exit": 0
-      }
-    },
-    {
       "step": 68,
       "observation": {
         "kind": "cli",
-        "stdout": "",
-        "stderr": "",
-        "exit": 0
-      }
-    },
-    {
-      "step": 69,
-      "observation": {
-        "kind": "cli",
-        "stdout": "8 1,1\n",
+        "stdout": "11 0,0\n",
         "stderr": "",
         "exit": 0
       }
@@ -1780,16 +2183,7 @@
       "step": 70,
       "observation": {
         "kind": "cli",
-        "stdout": "\t\t\tga\t\n\n\n\n\n",
-        "stderr": "",
-        "exit": 0
-      }
-    },
-    {
-      "step": 71,
-      "observation": {
-        "kind": "cli",
-        "stdout": "\t\n\n\n\t\n\n\t\nga\n\t\n\n\n\n\n\n\n",
+        "stdout": "\t\n\t\n\n\n\n\n\n\n",
         "stderr": "",
         "exit": 0
       }
@@ -1798,7 +2192,7 @@
       "step": 72,
       "observation": {
         "kind": "cli",
-        "stdout": "",
+        "stdout": "\n\n\t\n\n\n\n\n\n\t\n\n\n\n\n\n\n\n\n",
         "stderr": "",
         "exit": 0
       }
@@ -1807,16 +2201,7 @@
       "step": 73,
       "observation": {
         "kind": "cli",
-        "stdout": "18 3,1\n",
-        "stderr": "",
-        "exit": 0
-      }
-    },
-    {
-      "step": 74,
-      "observation": {
-        "kind": "cli",
-        "stdout": "\t\t\tga\t\n\n\n\n\n",
+        "stdout": "",
         "stderr": "",
         "exit": 0
       }
@@ -1825,16 +2210,7 @@
       "step": 75,
       "observation": {
         "kind": "cli",
-        "stdout": "\n\n\t\n\n\n\n\n\n\t\n\n\n\n\t\ng\na\n\n\n\t\n\n\n\n\n\n\n",
-        "stderr": "",
-        "exit": 0
-      }
-    },
-    {
-      "step": 76,
-      "observation": {
-        "kind": "cli",
-        "stdout": "",
+        "stdout": "3 0,0\n",
         "stderr": "",
         "exit": 0
       }
@@ -1843,16 +2219,7 @@
       "step": 77,
       "observation": {
         "kind": "cli",
-        "stdout": "29 2,1\n",
-        "stderr": "",
-        "exit": 0
-      }
-    },
-    {
-      "step": 78,
-      "observation": {
-        "kind": "cli",
-        "stdout": "\t\t\tga\t\n\n\n\n\n",
+        "stdout": "\t\n\n\tz\n\n\n\n\n\n\n",
         "stderr": "",
         "exit": 0
       }
@@ -1861,7 +2228,7 @@
       "step": 79,
       "observation": {
         "kind": "cli",
-        "stdout": "\n\n\n\n\t\n\n\n\n\n\n\n\n\n\t\n\n\n\n\n\n\n\t\n\nga\n\n\n\n\n\t\n\n\n\n\n\n\n\n",
+        "stdout": "\t\n\n\tz\n\n\n\n\n\n\n",
         "stderr": "",
         "exit": 0
       }
@@ -1879,7 +2246,7 @@
       "step": 81,
       "observation": {
         "kind": "cli",
-        "stdout": "18 1,1\n",
+        "stdout": "",
         "stderr": "",
         "exit": 0
       }
@@ -1888,7 +2255,7 @@
       "step": 82,
       "observation": {
         "kind": "cli",
-        "stdout": "\t\t\tga\t\n\n\n\n\n",
+        "stdout": "",
         "stderr": "",
         "exit": 0
       }
@@ -1897,7 +2264,7 @@
       "step": 83,
       "observation": {
         "kind": "cli",
-        "stdout": "\n\n\n\n\n\n\t\n\n\n\n\n\t\n\n\t\nga\n\n\n\t\n\n\n\n\n\n\n",
+        "stdout": "0 2,1\n",
         "stderr": "",
         "exit": 0
       }
@@ -1906,7 +2273,7 @@
       "step": 84,
       "observation": {
         "kind": "cli",
-        "stdout": "",
+        "stdout": "\t\nbb\n\n\n\n\n",
         "stderr": "",
         "exit": 0
       }
@@ -1915,7 +2282,7 @@
       "step": 85,
       "observation": {
         "kind": "cli",
-        "stdout": "",
+        "stdout": "\t\nbb\n\n\n\n\n",
         "stderr": "",
         "exit": 0
       }
@@ -1930,19 +2297,10 @@
       }
     },
     {
-      "step": 87,
-      "observation": {
-        "kind": "cli",
-        "stdout": "1 1,0\n",
-        "stderr": "",
-        "exit": 0
-      }
-    },
-    {
       "step": 88,
       "observation": {
         "kind": "cli",
-        "stdout": "字\n\n\n\n\n\n",
+        "stdout": "1 2,1\n",
         "stderr": "",
         "exit": 0
       }
@@ -1951,16 +2309,7 @@
       "step": 89,
       "observation": {
         "kind": "cli",
-        "stdout": "字\n\n\n\n\n\n\n",
-        "stderr": "",
-        "exit": 0
-      }
-    },
-    {
-      "step": 90,
-      "observation": {
-        "kind": "cli",
-        "stdout": "",
+        "stdout": "\t\nbb\n\n\n\n\n",
         "stderr": "",
         "exit": 0
       }
@@ -1969,7 +2318,7 @@
       "step": 91,
       "observation": {
         "kind": "cli",
-        "stdout": "0 2,0\n",
+        "stdout": "\t\n\nbb\n\n\n\n\n",
         "stderr": "",
         "exit": 0
       }
@@ -1978,7 +2327,7 @@
       "step": 92,
       "observation": {
         "kind": "cli",
-        "stdout": "字\n\n\n\n\n\n",
+        "stdout": "",
         "stderr": "",
         "exit": 0
       }
@@ -1987,7 +2336,7 @@
       "step": 93,
       "observation": {
         "kind": "cli",
-        "stdout": "字\n\n\n\n\n\n",
+        "stdout": "",
         "stderr": "",
         "exit": 0
       }
@@ -2002,28 +2351,10 @@
       }
     },
     {
-      "step": 95,
-      "observation": {
-        "kind": "cli",
-        "stdout": "",
-        "stderr": "",
-        "exit": 0
-      }
-    },
-    {
       "step": 96,
       "observation": {
         "kind": "cli",
-        "stdout": "",
-        "stderr": "",
-        "exit": 0
-      }
-    },
-    {
-      "step": 97,
-      "observation": {
-        "kind": "cli",
-        "stdout": "14 2,2\n",
+        "stdout": "4 6,1\n",
         "stderr": "",
         "exit": 0
       }
@@ -2032,16 +2363,7 @@
       "step": 98,
       "observation": {
         "kind": "cli",
-        "stdout": "cabeaaddddb\thdbfg\tgaceefec\t字字\t\t\n\n",
-        "stderr": "",
-        "exit": 0
-      }
-    },
-    {
-      "step": 99,
-      "observation": {
-        "kind": "cli",
-        "stdout": "cabea\nadddd\nb\n\t\nh\ndbfg\n\t\n\ngace\nefec\n\t\n字字\n\t\n\n\t\n\n\n\n",
+        "stdout": "\t\t\t\n\n\n\n\n",
         "stderr": "",
         "exit": 0
       }
@@ -2050,7 +2372,7 @@
       "step": 100,
       "observation": {
         "kind": "cli",
-        "stdout": "",
+        "stdout": "\t\n\n\t\n\n\t\n\n\n\n\n\n",
         "stderr": "",
         "exit": 0
       }
@@ -2059,16 +2381,7 @@
       "step": 101,
       "observation": {
         "kind": "cli",
-        "stdout": "38 1,2\n",
-        "stderr": "",
-        "exit": 0
-      }
-    },
-    {
-      "step": 102,
-      "observation": {
-        "kind": "cli",
-        "stdout": "cabeaaddddb\thdbfg\tgaceefec\t字字\t\t\n\n",
+        "stdout": "",
         "stderr": "",
         "exit": 0
       }
@@ -2077,16 +2390,7 @@
       "step": 103,
       "observation": {
         "kind": "cli",
-        "stdout": "ca\nbe\naa\ndd\ndd\nb\n\n\n\t\n\n\nhd\nbf\ng\n\n\n\t\n\n\n\nga\nce\nef\nec\n\t\n\n字\n\n字\n\n\n\t\n\n\n\n\n\t\n\n\n\n\n\n",
-        "stderr": "",
-        "exit": 0
-      }
-    },
-    {
-      "step": 104,
-      "observation": {
-        "kind": "cli",
-        "stdout": "",
+        "stdout": "14 0,0\n",
         "stderr": "",
         "exit": 0
       }
@@ -2095,16 +2399,7 @@
       "step": 105,
       "observation": {
         "kind": "cli",
-        "stdout": "",
-        "stderr": "",
-        "exit": 0
-      }
-    },
-    {
-      "step": 106,
-      "observation": {
-        "kind": "cli",
-        "stdout": "",
+        "stdout": "\t\n\tga\t\n\n\n\n\n",
         "stderr": "",
         "exit": 0
       }
@@ -2113,7 +2408,7 @@
       "step": 107,
       "observation": {
         "kind": "cli",
-        "stdout": "22 2,3\n",
+        "stdout": "\n\n\t\n\n\n\n\n\n\t\n\nga\n\n\n\t\n\n\n\n\n\n\n",
         "stderr": "",
         "exit": 0
       }
@@ -2122,16 +2417,7 @@
       "step": 108,
       "observation": {
         "kind": "cli",
-        "stdout": "gbbgddhagafahgbhg\t字c\t\n字dddge\tgaae\t\n\tcfegccgbfc\n\n\n\n",
-        "stderr": "",
-        "exit": 0
-      }
-    },
-    {
-      "step": 109,
-      "observation": {
-        "kind": "cli",
-        "stdout": "gbb\ngdd\nhag\nafa\nhgb\nhg\n\t\n字\nc\n\t\n\n\n字\nddd\nge\t\ngaa\ne\n\t\n\n\t\n\n\ncf\negc\ncgb\nfc\n\n\n\n",
+        "stdout": "",
         "stderr": "",
         "exit": 0
       }
@@ -2140,16 +2426,7 @@
       "step": 110,
       "observation": {
         "kind": "cli",
-        "stdout": "",
-        "stderr": "",
-        "exit": 0
-      }
-    },
-    {
-      "step": 111,
-      "observation": {
-        "kind": "cli",
-        "stdout": "38 1,3\n",
+        "stdout": "22 0,0\n",
         "stderr": "",
         "exit": 0
       }
@@ -2158,16 +2435,7 @@
       "step": 112,
       "observation": {
         "kind": "cli",
-        "stdout": "gbbgddhagafahgbhg\t字c\t\n字dddge\tgaae\t\n\tcfegccgbfc\n\n\n\n",
-        "stderr": "",
-        "exit": 0
-      }
-    },
-    {
-      "step": 113,
-      "observation": {
-        "kind": "cli",
-        "stdout": "gb\nbg\ndd\nha\nga\nfa\nhg\nbh\ng\n\t\n\n字\nc\n\n\n\t\n\n\n字\nd\ndd\nge\n\tg\naa\ne\n\n\n\t\n\n\n\n\n\t\n\n\n\nc\nfe\ngc\ncg\nbf\nc\n\n\n\n",
+        "stdout": "\t\n\n\t\t\t\n\n\n\n\n",
         "stderr": "",
         "exit": 0
       }
@@ -2176,7 +2444,7 @@
       "step": 114,
       "observation": {
         "kind": "cli",
-        "stdout": "",
+        "stdout": "\n\n\n\n\t\n\n\n\n\n\n\n\n\t\n\n\n\t\n\n\n\n\n\n\t\n\n\n\n\n\n\n",
         "stderr": "",
         "exit": 0
       }
@@ -2185,16 +2453,7 @@
       "step": 115,
       "observation": {
         "kind": "cli",
-        "stdout": "24 1,3\n",
-        "stderr": "",
-        "exit": 0
-      }
-    },
-    {
-      "step": 116,
-      "observation": {
-        "kind": "cli",
-        "stdout": "gbbgddhagafahgbhg\t字c\t\n字dddge\tgaae\t\n\tcfegccgbfc\n\n\n\n",
+        "stdout": "",
         "stderr": "",
         "exit": 0
       }
@@ -2203,7 +2462,331 @@
       "step": 117,
       "observation": {
         "kind": "cli",
-        "stdout": "gbbg\nddha\ngafa\nhgbh\ng\t\n字c\n\n\n\n\n\t\n\n字d\nddge\n\tgaa\ne\n\t\n\n\n\n\n\n\t\n\nc\nfegc\ncgbf\nc\n\n\n\n",
+        "stdout": "23 0,1\n",
+        "stderr": "",
+        "exit": 0
+      }
+    },
+    {
+      "step": 119,
+      "observation": {
+        "kind": "cli",
+        "stdout": "\t\n\n\t\t\n\n\n\n\n",
+        "stderr": "",
+        "exit": 0
+      }
+    },
+    {
+      "step": 121,
+      "observation": {
+        "kind": "cli",
+        "stdout": "\n\n\n\n\n\n\t\n\n\n\n\n\n\n\n\n\t\n\n\n\n\n\n\n\n\t\n\n\n\n\n\n",
+        "stderr": "",
+        "exit": 0
+      }
+    },
+    {
+      "step": 122,
+      "observation": {
+        "kind": "cli",
+        "stdout": "",
+        "stderr": "",
+        "exit": 0
+      }
+    },
+    {
+      "step": 123,
+      "observation": {
+        "kind": "cli",
+        "stdout": "",
+        "stderr": "",
+        "exit": 0
+      }
+    },
+    {
+      "step": 124,
+      "observation": {
+        "kind": "cli",
+        "stdout": "",
+        "stderr": "",
+        "exit": 0
+      }
+    },
+    {
+      "step": 125,
+      "observation": {
+        "kind": "cli",
+        "stdout": "0 2,0\n",
+        "stderr": "",
+        "exit": 0
+      }
+    },
+    {
+      "step": 126,
+      "observation": {
+        "kind": "cli",
+        "stdout": "字\n\n\n\n\n\n",
+        "stderr": "",
+        "exit": 0
+      }
+    },
+    {
+      "step": 127,
+      "observation": {
+        "kind": "cli",
+        "stdout": "字\n\n\n\n\n\n",
+        "stderr": "",
+        "exit": 0
+      }
+    },
+    {
+      "step": 128,
+      "observation": {
+        "kind": "cli",
+        "stdout": "",
+        "stderr": "",
+        "exit": 0
+      }
+    },
+    {
+      "step": 129,
+      "observation": {
+        "kind": "cli",
+        "stdout": "0 2,0\n",
+        "stderr": "",
+        "exit": 0
+      }
+    },
+    {
+      "step": 130,
+      "observation": {
+        "kind": "cli",
+        "stdout": "字\n\n\n\n\n\n",
+        "stderr": "",
+        "exit": 0
+      }
+    },
+    {
+      "step": 131,
+      "observation": {
+        "kind": "cli",
+        "stdout": "字\n\n\n\n\n\n",
+        "stderr": "",
+        "exit": 0
+      }
+    },
+    {
+      "step": 132,
+      "observation": {
+        "kind": "cli",
+        "stdout": "",
+        "stderr": "",
+        "exit": 0
+      }
+    },
+    {
+      "step": 133,
+      "observation": {
+        "kind": "cli",
+        "stdout": "",
+        "stderr": "",
+        "exit": 0
+      }
+    },
+    {
+      "step": 134,
+      "observation": {
+        "kind": "cli",
+        "stdout": "",
+        "stderr": "",
+        "exit": 0
+      }
+    },
+    {
+      "step": 136,
+      "observation": {
+        "kind": "cli",
+        "stdout": "10 7,2\n",
+        "stderr": "",
+        "exit": 0
+      }
+    },
+    {
+      "step": 138,
+      "observation": {
+        "kind": "cli",
+        "stdout": "cabeaaddddb\thdbfg\tfec\t字字\t\t\n\n",
+        "stderr": "",
+        "exit": 0
+      }
+    },
+    {
+      "step": 140,
+      "observation": {
+        "kind": "cli",
+        "stdout": "cabea\nadddd\nb\n\t\nhdbfg\n\t\n\nfec\n\t字\n字\n\t\n\t\n\n\n",
+        "stderr": "",
+        "exit": 0
+      }
+    },
+    {
+      "step": 141,
+      "observation": {
+        "kind": "cli",
+        "stdout": "",
+        "stderr": "",
+        "exit": 0
+      }
+    },
+    {
+      "step": 143,
+      "observation": {
+        "kind": "cli",
+        "stdout": "29 0,0\n",
+        "stderr": "",
+        "exit": 0
+      }
+    },
+    {
+      "step": 145,
+      "observation": {
+        "kind": "cli",
+        "stdout": "cabeaaddddb\tbfg\tcee\nf\nec\t字\t\t\n\n\n\n",
+        "stderr": "",
+        "exit": 0
+      }
+    },
+    {
+      "step": 147,
+      "observation": {
+        "kind": "cli",
+        "stdout": "ca\nbe\naa\ndd\ndd\nb\n\t\n\nbf\ng\n\n\n\t\n\n\nce\ne\n\nf\nec\n\t\n\n字\n\t\n\n\n\n\t\n\n\n\n\n\n",
+        "stderr": "",
+        "exit": 0
+      }
+    },
+    {
+      "step": 148,
+      "observation": {
+        "kind": "cli",
+        "stdout": "",
+        "stderr": "",
+        "exit": 0
+      }
+    },
+    {
+      "step": 149,
+      "observation": {
+        "kind": "cli",
+        "stdout": "",
+        "stderr": "",
+        "exit": 0
+      }
+    },
+    {
+      "step": 150,
+      "observation": {
+        "kind": "cli",
+        "stdout": "",
+        "stderr": "",
+        "exit": 0
+      }
+    },
+    {
+      "step": 152,
+      "observation": {
+        "kind": "cli",
+        "stdout": "18 1,3\n",
+        "stderr": "",
+        "exit": 0
+      }
+    },
+    {
+      "step": 154,
+      "observation": {
+        "kind": "cli",
+        "stdout": "gbbgddhagafahgbhg\t字c\t\n字dddge\tgaae\t\n\tgccgbfc\n\n\n\n",
+        "stderr": "",
+        "exit": 0
+      }
+    },
+    {
+      "step": 156,
+      "observation": {
+        "kind": "cli",
+        "stdout": "gbb\ngdd\nhag\nafa\nhgb\nhg\n\t\n字c\n\n\t\n\n字d\nddg\ne\tg\naae\n\t\n\n\t\n\ngcc\ngbf\nc\n\n\n\n",
+        "stderr": "",
+        "exit": 0
+      }
+    },
+    {
+      "step": 157,
+      "observation": {
+        "kind": "cli",
+        "stdout": "",
+        "stderr": "",
+        "exit": 0
+      }
+    },
+    {
+      "step": 159,
+      "observation": {
+        "kind": "cli",
+        "stdout": "36 0,0\n",
+        "stderr": "",
+        "exit": 0
+      }
+    },
+    {
+      "step": 161,
+      "observation": {
+        "kind": "cli",
+        "stdout": "gbbgddhagafahgbhg\t字c\t\n字dddge\tgaae\t\n\te\ng\nccgbfc\n\n\n\n",
+        "stderr": "",
+        "exit": 0
+      }
+    },
+    {
+      "step": 163,
+      "observation": {
+        "kind": "cli",
+        "stdout": "gb\nbg\ndd\nha\nga\nfa\nhg\nbh\ng\n\t\n字\nc\n\n\n\n\t\n\n\n字\ndd\ndg\ne\t\nga\nae\n\n\n\t\n\n\n\n\n\t\n\n\ne\n\ng\ncc\ngb\nfc\n\n\n\n",
+        "stderr": "",
+        "exit": 0
+      }
+    },
+    {
+      "step": 164,
+      "observation": {
+        "kind": "cli",
+        "stdout": "",
+        "stderr": "",
+        "exit": 0
+      }
+    },
+    {
+      "step": 166,
+      "observation": {
+        "kind": "cli",
+        "stdout": "22 0,1\n",
+        "stderr": "",
+        "exit": 0
+      }
+    },
+    {
+      "step": 168,
+      "observation": {
+        "kind": "cli",
+        "stdout": "gbbgddhagafahgbhg\t字c\t\n字dddge\tgaae\t\n\te\ng\nccgbfc\n\n\n\n",
+        "stderr": "",
+        "exit": 0
+      }
+    },
+    {
+      "step": 170,
+      "observation": {
+        "kind": "cli",
+        "stdout": "gbbg\nddha\ngafa\nhgbh\ng\t\n字c\n\n\n\t\n\n字dd\ndge\t\ngaae\n\t\n\n\n\n\n\n\t\n\ne\n\ng\nccgb\nfc\n\n\n\n",
         "stderr": "",
         "exit": 0
       }

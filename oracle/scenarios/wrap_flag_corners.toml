@@ -28,8 +28,11 @@ steps = [
   { run = ["resize-window", "-t", "elnone", "-x", "5"] },
   { run = ["wait-for", "-S", "elnoneb"] },
   { wait_for = "elnonec" },
+  { divergence = { id = "D-081", expect = { kind = "cli", stdout = "2 0,2\n", stderr = "", exit = 0 } } },
   { run = ["display", "-p", "-t", "elnone:", "#{history_size} #{cursor_x},#{cursor_y}"] },
+  { divergence = { id = "D-081", expect = { kind = "cli", stdout = "1\n2\n3\n4\n\n\t\n", stderr = "", exit = 0 } } },
   { run = ["capture-pane", "-pJ", "-S", "-", "-t", "elnone:"] },
+  { divergence = { id = "D-081", expect = { kind = "cli", stdout = "1\n2\n3\n4\n\n\t\n\n\n", stderr = "", exit = 0 } } },
   { run = ["capture-pane", "-p", "-S", "-", "-t", "elnone:"] },
   # elred: the same in red
   { run = ["new", "-d", "-s", "elred", "-n", "w", "-x", "20", "-y", "6", "sh", "-c", "printf '1\\r\\n2\\r\\n3\\r\\n4\\r\\nab\\r\\n\\t'; tmux wait-for -S elred; tmux wait-for elredb; printf '\\033[41m\\033[3;1H\\033[2K\\033[m'; tmux wait-for -S elredc; exec cat"] },
@@ -38,8 +41,11 @@ steps = [
   { run = ["resize-window", "-t", "elred", "-x", "5"] },
   { run = ["wait-for", "-S", "elredb"] },
   { wait_for = "elredc" },
+  { divergence = { id = "D-081", expect = { kind = "cli", stdout = "2 0,2\n", stderr = "", exit = 0 } } },
   { run = ["display", "-p", "-t", "elred:", "#{history_size} #{cursor_x},#{cursor_y}"] },
+  { divergence = { id = "D-081", expect = { kind = "cli", stdout = "1\n2\n3\n4\n\n\t\n", stderr = "", exit = 0 } } },
   { run = ["capture-pane", "-pJ", "-S", "-", "-t", "elred:"] },
+  { divergence = { id = "D-081", expect = { kind = "cli", stdout = "1\n2\n3\n4\n\n\t\n\n\n", stderr = "", exit = 0 } } },
   { run = ["capture-pane", "-p", "-S", "-", "-t", "elred:"] },
   # soc: ED 2 after the second row of the wrapped line was erased
   { run = ["new", "-d", "-s", "soc", "-n", "w", "-x", "10", "-y", "6", "sh", "-c", "printf 'aaaaaaaaaabbb\\033[2;1H\\033[3X\\033[2J'; tmux wait-for -S soc; exec cat"] },

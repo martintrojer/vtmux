@@ -1,5 +1,5 @@
 {
-  "tmux_version": "3.8",
+  "tmux_version": "3.8a",
   "recorded_host": "<HOST>",
   "name": "ech_keeps_a_wrapped_line_wrapped",
   "inputs": {

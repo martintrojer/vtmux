@@ -37,7 +37,7 @@ use crate::ref_tmux;
 use runner::Item;
 use scenario::{Observation, Scenario, Step};
 
-const TMUX_VERSION: &str = "3.8";
+const TMUX_VERSION: &str = "3.8a";
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 

@@ -28,7 +28,7 @@
 #                    visible through #{current_file})
 set -euo pipefail
 
-REF="${VTMUX_REFERENCE_TMUX:-${XDG_CACHE_HOME:-$HOME/.cache}/vtmux/tmux-3.8/bin/tmux}"
+REF="${VTMUX_REFERENCE_TMUX:-${XDG_CACHE_HOME:-$HOME/.cache}/vtmux/tmux-3.8a/bin/tmux}"
 HERE="$(cd "$(dirname "$0")" && pwd)"
 OUT="$HERE/../src/options/golden"
 SOCK="vtmux-options-cases-$$"

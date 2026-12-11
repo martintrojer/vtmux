@@ -4,7 +4,7 @@
 
 /// The tmux version vtmux reports as `tmux -V` and `#{version}` (D21): the
 /// bare release plugins gate on.
-pub const TMUX_VERSION: &str = "3.8";
+pub const TMUX_VERSION: &str = "3.8a";
 
 /// The display version of this build, from the workspace's Cargo version.
 #[must_use]

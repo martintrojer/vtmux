@@ -42,6 +42,9 @@ status = "pass"
 [tests."choose-client.sh"]
 status = "pass"
 
+[tests."choose-tree-menu-lost.sh"]
+status = "pass"
+
 [tests."choose-tree.sh"]
 status = "pass"
 
@@ -258,7 +261,8 @@ status = "pass"
 status = "pass"
 
 [tests."input-raw-edit.sh"]
-status = "pass"
+status = "xfail"
+reason = "upstream tmux 3.8a commit f9b4ce5f changed compact GRID_FLAG_PADDING cells in grid_get_cell1 from data=(1,1,!) to data=(0,0,) without updating this regress script; fails identically on reference tmux 3.8a"
 
 [tests."input-raw-history.sh"]
 status = "pass"
@@ -273,7 +277,8 @@ status = "pass"
 status = "pass"
 
 [tests."input-raw-unicode.sh"]
-status = "pass"
+status = "xfail"
+reason = "upstream tmux 3.8a commit f9b4ce5f changed compact GRID_FLAG_PADDING cells in grid_get_cell1 from data=(1,1,!) to data=(0,0,) without updating this regress script; fails identically on reference tmux 3.8a"
 
 [tests."input-raw-wrap.sh"]
 status = "pass"
@@ -302,6 +307,9 @@ status = "pass"
 [tests."json.sh"]
 status = "pass"
 
+[tests."key-batch.sh"]
+status = "pass"
+
 [tests."kill-session-process-exit.sh"]
 status = "pass"
 
@@ -317,6 +325,9 @@ status = "pass"
 [tests."layout-set.sh"]
 status = "pass"
 
+[tests."layout-spread.sh"]
+status = "pass"
+
 [tests."lifecycle-deferred.sh"]
 status = "pass"
 
@@ -324,6 +335,9 @@ status = "pass"
 status = "pass"
 
 [tests."list-keys-sort-name.sh"]
+status = "pass"
+
+[tests."menu-live-output.sh"]
 status = "pass"
 
 [tests."menu-mouse.sh"]
@@ -396,6 +410,9 @@ status = "pass"
 status = "pass"
 
 [tests."respawn-pane-control-lag.sh"]
+status = "pass"
+
+[tests."respawn-pane-empty.sh"]
 status = "pass"
 
 [tests."run-shell-cwd.sh"]
@@ -472,6 +489,9 @@ status = "pass"
 [tests."split-window-wait-kill.sh"]
 status = "pass"
 
+[tests."status-menu.sh"]
+status = "pass"
+
 [tests."style-trim.sh"]
 status = "pass"
 
@@ -514,7 +534,13 @@ status = "pass"
 [tests."tty-draw-line.sh"]
 status = "pass"
 
+[tests."tty-keys-winsize.sh"]
+status = "pass"
+
 [tests."tty-keys.sh"]
+status = "pass"
+
+[tests."tty-palette-bright.sh"]
 status = "pass"
 
 [tests."utf8-test.sh"]

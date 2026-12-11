@@ -1687,7 +1687,7 @@ def main():
         if "history" in scenarios:
             subprocess.run(["cargo", "build", "--release", "-q", "-p", "vtmux-vt", "--example", "history_retention"], cwd=ROOT, check=True)
     ref = os.environ.get("VTMUX_REFERENCE_TMUX") or os.path.join(
-        os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache"), "vtmux/tmux-3.8/bin/tmux")
+        os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache"), "vtmux/tmux-3.8a/bin/tmux")
     if not os.access(ref, os.X_OK):
         sys.exit(f"no reference tmux at {ref} (cargo xtask ref-tmux)")
     bins = {"tmux": ref}

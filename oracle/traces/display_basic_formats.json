@@ -1,5 +1,5 @@
 {
-  "tmux_version": "3.8",
+  "tmux_version": "3.8a",
   "recorded_host": "<HOST>",
   "name": "display_basic_formats",
   "inputs": {
@@ -94,7 +94,7 @@
       "step": 3,
       "observation": {
         "kind": "cli",
-        "stdout": "20x5 3.8\n",
+        "stdout": "20x5 3.8a\n",
         "stderr": "",
         "exit": 0
       }

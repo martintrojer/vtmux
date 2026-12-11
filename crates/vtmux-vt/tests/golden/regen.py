@@ -19,7 +19,7 @@ Outputs (written by this script):
   expected the reference output, escaped the same way as `bytes`
 
 Run it with the reference tmux: $VTMUX_REFERENCE_TMUX or
-~/.cache/vtmux/tmux-3.8/bin/tmux. Needs python3. No sleeps: the pane signals
+~/.cache/vtmux/tmux-3.8a/bin/tmux. Needs python3. No sleeps: the pane signals
 `wait-for ready` once its bytes are written.
 """
 import os, subprocess, sys, tempfile, shlex, glob
@@ -27,7 +27,7 @@ import os, subprocess, sys, tempfile, shlex, glob
 HERE = os.path.dirname(os.path.abspath(__file__))
 REF = os.environ.get("VTMUX_REFERENCE_TMUX") or os.path.join(
     os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache"),
-    "vtmux/tmux-3.8/bin/tmux")
+    "vtmux/tmux-3.8a/bin/tmux")
 
 # Raw-mode reply reader: writes the query bytes, reads the reply up to the
 # terminator byte, prints it hex-encoded, then signals wait-for.

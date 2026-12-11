@@ -1,5 +1,5 @@
 {
-  "tmux_version": "3.8",
+  "tmux_version": "3.8a",
   "recorded_host": "<HOST>",
   "name": "list_sessions_order_and_format",
   "inputs": {

@@ -14,7 +14,7 @@
 # Format: `### name`, the file's lines, `---`, output lines, `exit=N`, `%%`.
 set -euo pipefail
 
-REF="${VTMUX_REFERENCE_TMUX:-${XDG_CACHE_HOME:-$HOME/.cache}/vtmux/tmux-3.8/bin/tmux}"
+REF="${VTMUX_REFERENCE_TMUX:-${XDG_CACHE_HOME:-$HOME/.cache}/vtmux/tmux-3.8a/bin/tmux}"
 HERE="$(cd "$(dirname "$0")" && pwd)"
 OUT="$HERE/../src/cmd/golden/if.txt"
 SOCK="vtmux-if-cases-$$"

@@ -1,5 +1,5 @@
 {
-  "tmux_version": "3.8",
+  "tmux_version": "3.8a",
   "recorded_host": "<HOST>",
   "name": "reflow_tmux_quirks",
   "inputs": {
@@ -63,6 +63,17 @@
         ]
       },
       {
+        "divergence": {
+          "id": "D-081",
+          "expect": {
+            "kind": "cli",
+            "stdout": "3 7,1\n",
+            "stderr": "",
+            "exit": 0
+          }
+        }
+      },
+      {
         "run": [
           "display",
           "-p",
@@ -81,6 +92,17 @@
         ]
       },
       {
+        "divergence": {
+          "id": "D-081",
+          "expect": {
+            "kind": "cli",
+            "stdout": "7 1,1\n",
+            "stderr": "",
+            "exit": 0
+          }
+        }
+      },
+      {
         "run": [
           "display",
           "-p",
@@ -88,6 +110,17 @@
           "tabwide:",
           "#{history_size} #{cursor_x},#{cursor_y}"
         ]
+      },
+      {
+        "divergence": {
+          "id": "D-081",
+          "expect": {
+            "kind": "cli",
+            "stdout": "ab\n\n\n\t\n\ncd\n\t\n\nx\n\n\n\n\n",
+            "stderr": "",
+            "exit": 0
+          }
+        }
       },
       {
         "run": [
@@ -157,17 +190,6 @@
         ]
       },
       {
-        "divergence": {
-          "id": "D-041",
-          "expect": {
-            "kind": "cli",
-            "stdout": "1 2,1\n",
-            "stderr": "",
-            "exit": 0
-          }
-        }
-      },
-      {
         "run": [
           "display",
           "-p",
@@ -175,17 +197,6 @@
           "lostwrap:",
           "#{history_size} #{cursor_x},#{cursor_y}"
         ]
-      },
-      {
-        "divergence": {
-          "id": "D-041",
-          "expect": {
-            "kind": "cli",
-            "stdout": "abclklongwordlongword longwordlongword 字漢😀\n\n\n\n\n",
-            "stderr": "",
-            "exit": 0
-          }
-        }
       },
       {
         "run": [
@@ -246,19 +257,10 @@
       }
     },
     {
-      "step": 5,
-      "observation": {
-        "kind": "cli",
-        "stdout": "4 5,1\n",
-        "stderr": "",
-        "exit": 0
-      }
-    },
-    {
       "step": 6,
       "observation": {
         "kind": "cli",
-        "stdout": "",
+        "stdout": "2 7,1\n",
         "stderr": "",
         "exit": 0
       }
@@ -267,16 +269,7 @@
       "step": 7,
       "observation": {
         "kind": "cli",
-        "stdout": "7 1,1\n",
-        "stderr": "",
-        "exit": 0
-      }
-    },
-    {
-      "step": 8,
-      "observation": {
-        "kind": "cli",
-        "stdout": "ab\n\n\n\t\n\ncd\n\t\n\nx\n\n\n\n\n",
+        "stdout": "",
         "stderr": "",
         "exit": 0
       }
@@ -285,16 +278,7 @@
       "step": 9,
       "observation": {
         "kind": "cli",
-        "stdout": "",
-        "stderr": "",
-        "exit": 0
-      }
-    },
-    {
-      "step": 10,
-      "observation": {
-        "kind": "cli",
-        "stdout": "",
+        "stdout": "6 6,1\n",
         "stderr": "",
         "exit": 0
       }
@@ -303,7 +287,7 @@
       "step": 11,
       "observation": {
         "kind": "cli",
-        "stdout": "",
+        "stdout": "ab\n\n\n\t\n\ncd\n\t\n\n\n\n\n\n",
         "stderr": "",
         "exit": 0
       }
@@ -312,7 +296,7 @@
       "step": 12,
       "observation": {
         "kind": "cli",
-        "stdout": "4 2,1\n",
+        "stdout": "",
         "stderr": "",
         "exit": 0
       }
@@ -321,7 +305,7 @@
       "step": 13,
       "observation": {
         "kind": "cli",
-        "stdout": "abclklongwordlongword longwordlongword 字漢😀\n\n\n\n\n",
+        "stdout": "",
         "stderr": "",
         "exit": 0
       }
@@ -336,10 +320,28 @@
       }
     },
     {
+      "step": 15,
+      "observation": {
+        "kind": "cli",
+        "stdout": "3 9,1\n",
+        "stderr": "",
+        "exit": 0
+      }
+    },
+    {
       "step": 16,
       "observation": {
         "kind": "cli",
-        "stdout": "1 20,0\n",
+        "stdout": "abclklongwordlongword longwordlongword 字漢😀\n\n\n\n\n",
+        "stderr": "",
+        "exit": 0
+      }
+    },
+    {
+      "step": 17,
+      "observation": {
+        "kind": "cli",
+        "stdout": "",
         "stderr": "",
         "exit": 0
       }
@@ -348,7 +350,16 @@
       "step": 18,
       "observation": {
         "kind": "cli",
-        "stdout": "abclklongwordlongword longwordlongword 字漢\n😀\n\n\n\n\n",
+        "stdout": "0 22,1\n",
+        "stderr": "",
+        "exit": 0
+      }
+    },
+    {
+      "step": 19,
+      "observation": {
+        "kind": "cli",
+        "stdout": "abclklongwordlongword longwordlongword 字漢😀\n\n\n\n\n",
         "stderr": "",
         "exit": 0
       }

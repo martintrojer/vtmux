@@ -33,7 +33,7 @@ from concurrent.futures import ThreadPoolExecutor
 HERE = os.path.dirname(os.path.abspath(__file__))
 OUT = os.path.join(HERE, '..', 'src', 'term_features', 'golden', 'cases.tsv')
 REF = os.environ.get('VTMUX_REFERENCE_TMUX') or os.path.join(
-    os.environ.get('XDG_CACHE_HOME', os.path.expanduser('~/.cache')), 'vtmux/tmux-3.8/bin/tmux')
+    os.environ.get('XDG_CACHE_HOME', os.path.expanduser('~/.cache')), 'vtmux/tmux-3.8a/bin/tmux')
 # A private socket dir: a server leaves its socket file behind, and the default
 # dir is the owner's /tmp/tmux-<uid>.
 SOCKDIR = tempfile.mkdtemp(prefix='vtmux-sock.', dir='/tmp')

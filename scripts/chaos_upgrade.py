@@ -20,7 +20,7 @@ at random. Invariants checked:
   - every client's screen equal to a fresh attach of the same size.
 
 Attached clients run in panes of an observer server (the reference tmux
-3.8, ~/.cache/vtmux/tmux-3.8/bin/tmux or $VTMUX_REFERENCE_TMUX), whose
+3.8, ~/.cache/vtmux/tmux-3.8a/bin/tmux or $VTMUX_REFERENCE_TMUX), whose
 `capture-pane -e` is the client's screen. Every server runs under a private
 TMUX_TMPDIR and -L label (rvchaos*, rvobs*), killed on exit.
 
@@ -44,7 +44,7 @@ REF = os.environ.get(
     "VTMUX_REFERENCE_TMUX",
     os.path.join(
         os.environ.get("XDG_CACHE_HOME", os.path.expanduser("~/.cache")),
-        "vtmux/tmux-3.8/bin/tmux",
+        "vtmux/tmux-3.8a/bin/tmux",
     ),
 )
 SIZES = [(80, 24), (120, 40), (60, 20), (200, 50)]

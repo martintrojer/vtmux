@@ -19,7 +19,7 @@
 # @pct, @nopct, @zero and session_name=s, as `ctx()` in time.rs.
 set -euo pipefail
 
-REF="${VTMUX_REFERENCE_TMUX:-${XDG_CACHE_HOME:-$HOME/.cache}/vtmux/tmux-3.8/bin/tmux}"
+REF="${VTMUX_REFERENCE_TMUX:-${XDG_CACHE_HOME:-$HOME/.cache}/vtmux/tmux-3.8a/bin/tmux}"
 SOCK="vtmux-time-cases-$$"
 # A private socket dir: a server leaves its socket file behind, and the default
 # dir is the owner's (/tmp/tmux-<uid>).

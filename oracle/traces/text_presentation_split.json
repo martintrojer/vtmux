@@ -1,5 +1,5 @@
 {
-  "tmux_version": "3.8",
+  "tmux_version": "3.8a",
   "recorded_host": "<HOST>",
   "name": "text_presentation_split",
   "inputs": {
@@ -337,7 +337,7 @@
           "✌ hello ✍ world|                  \\e[32m│\\e[39mright",
           "🕴🕵🖐🏋🏌⛹✍z|                         \\e[32m│\\e[39mright",
           "⛹‍♂z|                              \\e[32m│\\e[39mright",
-          "☝️z ✌🏿z|                           \\e[32m│\\e[39mright",
+          "☝️z ✌🏿z|                          \\e[32m│\\e[39mright",
           "✌XY cd|                           \\e[37m│\\e[39mright",
           "                                  \\e[37m│\\e[39mright",
           "                                  \\e[37m│\\e[39mright"

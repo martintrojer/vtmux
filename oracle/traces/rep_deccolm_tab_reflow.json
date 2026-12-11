@@ -1,5 +1,5 @@
 {
-  "tmux_version": "3.8",
+  "tmux_version": "3.8a",
   "recorded_host": "<HOST>",
   "name": "rep_deccolm_tab_reflow",
   "inputs": {
@@ -710,7 +710,7 @@
       "step": 33,
       "observation": {
         "kind": "cli",
-        "stdout": "1 2,0\n",
+        "stdout": "0 9,0\n",
         "stderr": "",
         "exit": 0
       }
@@ -719,7 +719,7 @@
       "step": 34,
       "observation": {
         "kind": "cli",
-        "stdout": "ab\t\nc\n\n\n\n\n\n\n\n",
+        "stdout": "ab\tc\n\n\n\n\n\n\n\n",
         "stderr": "",
         "exit": 0
       }

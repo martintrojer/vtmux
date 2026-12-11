@@ -1,5 +1,5 @@
 {
-  "tmux_version": "3.8",
+  "tmux_version": "3.8a",
   "recorded_host": "<HOST>",
   "name": "text_presentation_status",
   "inputs": {
@@ -324,7 +324,7 @@
           "",
           "",
           "",
-          "\\e[30m\\e[42mL🇯x \\e[4m0:a☝b🇯🇵c*\\e[0m\\e[42m                 \\e[30m✌🏿⛹‍♂☝️|R✌Q"
+          "\\e[30m\\e[42mL🇯x \\e[4m0:a☝b🇯🇵c*\\e[0m\\e[42m                 \\e[30m✌🏿⛹‍♂☝️|✌Q"
         ],
         "cursor": [
           0,

@@ -62,6 +62,8 @@ steps = [
   { run = ["new", "-d", "-s", "tabwide", "-n", "w", "-x", "20", "-y", "8", "sh", "-c", "printf 'ab\\r\\n\\tcd'; tmux wait-for -S tabwide; exec cat"] },
   { wait_for = "tabwide" },
   { run = ["resize-window", "-t", "tabwide", "-x", "7"] },
+  { divergence = { id = "D-081", expect = { kind = "cli", stdout = "2 2,1\n", stderr = "", exit = 0 } } },
   { run = ["display", "-p", "-t", "tabwide:", "#{history_size} #{cursor_x},#{cursor_y}"] },
+  { divergence = { id = "D-081", expect = { kind = "cli", stdout = "ab\n\t\n\ncd\n\n\n\n\n\n\n", stderr = "", exit = 0 } } },
   { run = ["capture-pane", "-p", "-S", "-", "-t", "tabwide:"] },
 ]

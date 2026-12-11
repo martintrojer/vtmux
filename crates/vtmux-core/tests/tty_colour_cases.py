@@ -18,7 +18,7 @@ atexit.register(shutil.rmtree, SOCKDIR, ignore_errors=True)
 HERE = os.path.dirname(os.path.abspath(__file__))
 OUT = os.path.join(HERE, '..', 'src', 'colour', 'tty_cases.tsv')
 REF = os.environ.get('VTMUX_REFERENCE_TMUX') or os.path.join(
-    os.environ.get('XDG_CACHE_HOME', os.path.expanduser('~/.cache')), 'vtmux/tmux-3.8/bin/tmux')
+    os.environ.get('XDG_CACHE_HOME', os.path.expanduser('~/.cache')), 'vtmux/tmux-3.8a/bin/tmux')
 TERMS = [('xterm', 8), ('xterm-16color', 16), ('xterm-88color', 88)]
 
 

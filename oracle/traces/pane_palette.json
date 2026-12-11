@@ -1,5 +1,5 @@
 {
-  "tmux_version": "3.8",
+  "tmux_version": "3.8a",
   "recorded_host": "<HOST>",
   "name": "pane_palette",
   "inputs": {
@@ -498,7 +498,7 @@
       "observation": {
         "kind": "screen",
         "rows": [
-          "\\e[38;5;46mR\\e[1m\\e[34mG\\e[0m\\e[35mB\\e[38;5;33mI\\e[48;5;46mK\\e[39m\\e[49mN\\e[1m\\e[32mY\\e[0m",
+          "\\e[38;5;46mR\\e[1m\\e[32mG\\e[0m\\e[35mB\\e[38;5;33mI\\e[48;5;46mK\\e[39m\\e[49mN\\e[1m\\e[38;5;226mY\\e[0m",
           "line2",
           "",
           "",
@@ -529,7 +529,7 @@
       "observation": {
         "kind": "screen",
         "rows": [
-          "\\e[38;5;46m\\e[48;5;46mR\\e[1m\\e[34mG\\e[0m\\e[35m\\e[48;5;46mB\\e[38;5;33mIK\\e[38;5;46mN\\e[1m\\e[32mY\\e[0m\\e[48;5;46m",
+          "\\e[38;5;46m\\e[48;5;46mR\\e[1m\\e[32mG\\e[0m\\e[35m\\e[48;5;46mB\\e[38;5;33mIK\\e[38;5;46mN\\e[1m\\e[38;5;226mY\\e[0m\\e[48;5;46m",
           "\\e[38;5;46mline2\\e[39m",
           "",
           "",
@@ -614,7 +614,7 @@
       "observation": {
         "kind": "screen",
         "rows": [
-          "\\e[34m  1 \\e[38;5;46m\\e[48;5;46mR\\e[1m\\e[34mG\\e[0m\\e[35m\\e[48;5;46mB\\e[38;5;33mIK\\e[38;5;46mN\\e[1m\\e[32mY\\e[0m\\e[48;5;46m                        \\e[31m\\e[42m[1/9]",
+          "\\e[34m  1 \\e[38;5;46m\\e[48;5;46mR\\e[1m\\e[32mG\\e[0m\\e[35m\\e[48;5;46mB\\e[38;5;33mIK\\e[38;5;46mN\\e[1m\\e[38;5;226mY\\e[0m\\e[48;5;46m                        \\e[31m\\e[42m[1/9]",
           "\\e[33m\\e[49m  0 \\e[38;5;46m\\e[48;5;46mline2\\e[38;5;196m\\e[44m",
           "\\e[34m\\e[49m  1\\e[39m\\e[48;5;46m",
           "\\e[34m\\e[49m  2\\e[39m\\e[48;5;46m",

@@ -332,7 +332,7 @@ main() {
 
   IDLE="${IDLE:-10}"
   VTMUX="${VTMUX:-target/release/vtmux}"
-  REF="${VTMUX_REFERENCE_TMUX:-${XDG_CACHE_HOME:-$HOME/.cache}/vtmux/tmux-3.8/bin/tmux}"
+  REF="${VTMUX_REFERENCE_TMUX:-${XDG_CACHE_HOME:-$HOME/.cache}/vtmux/tmux-3.8a/bin/tmux}"
   [ -x "$REF" ] || { echo "no reference tmux at $REF (cargo xtask ref-tmux)" >&2; exit 1; }
 
   cargo build --release -q -p vtmux --bin vtmux

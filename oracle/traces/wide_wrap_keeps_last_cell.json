@@ -1,5 +1,5 @@
 {
-  "tmux_version": "3.8",
+  "tmux_version": "3.8a",
   "recorded_host": "<HOST>",
   "name": "wide_wrap_keeps_last_cell",
   "inputs": {
@@ -171,7 +171,7 @@
       "step": 8,
       "observation": {
         "kind": "cli",
-        "stdout": "\u001b]8;;http://l/\u001b\\78\u001b[4m9\u001b[0m\u001b]8;;\u001b\\一y\n0123一\nw\n\n\n\n",
+        "stdout": "\u001b]8;;http://l/\u001b\\0123456\u001b]8;;\u001b\\\n78\u001b[4m9\u001b[0m一y\n0123一w\n\n\n\n",
         "stderr": "",
         "exit": 0
       }

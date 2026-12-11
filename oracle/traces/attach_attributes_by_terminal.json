@@ -1,5 +1,5 @@
 {
-  "tmux_version": "3.8",
+  "tmux_version": "3.8a",
   "recorded_host": "<HOST>",
   "name": "attach_attributes_by_terminal",
   "inputs": {
@@ -157,7 +157,7 @@
           "B\\e[1mb\\e[0m \\e[2md\\e[0m \\e[7mi\\e[0m \\e[4mu\\e[0m \\e[5mk\\e[0m \\e[7mr\\e[0m h s \\e[7mri\\e[0m",
           "",
           "",
-          "\\e[30m\\e[42m[a] \\e[4m0:w*\\e[0m\\e[42m"
+          "\\e[30m\\e[42m[a] 0:w*\\e[39m"
         ],
         "cursor": [
           0,

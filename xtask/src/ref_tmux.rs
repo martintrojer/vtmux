@@ -1,7 +1,7 @@
 //! Resolve (or build) the pinned reference tmux 3.8.
 //!
 //! Resolution order: `$VTMUX_REFERENCE_TMUX`, then the shared cache
-//! `${XDG_CACHE_HOME:-$HOME/.cache}/vtmux/tmux-3.8/bin/tmux`, then build it
+//! `${XDG_CACHE_HOME:-$HOME/.cache}/vtmux/tmux-3.8a/bin/tmux`, then build it
 //! from the release tarball. Layout under `<cache>/vtmux/`:
 //!
 //! - `dl/`        the verified tarball
@@ -28,10 +28,10 @@ use std::os::fd::AsFd;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 
-const VERSION_LINE: &str = "tmux 3.8";
-const URL: &str = "https://github.com/tmux/tmux/releases/download/3.8/tmux-3.8.tar.gz";
-const SHA256: &str = "e79c699c7e949dccd0a4a125e17b8d1261e311b16979dbc8eb34542f3966d82e";
-const TARBALL: &str = "tmux-3.8.tar.gz";
+const VERSION_LINE: &str = "tmux 3.8a";
+const URL: &str = "https://github.com/tmux/tmux/releases/download/3.8a/tmux-3.8a.tar.gz";
+const SHA256: &str = "fabf29af2d69e2760f3d07aed912f281907290a25ec4459e31e4b8cff154d0c9";
+const TARBALL: &str = "tmux-3.8a.tar.gz";
 
 const MISSING_DEPS_HINT: &str = "\
 configure failed. tmux needs libevent, ncurses, pkg-config and yacc (bison); install them:
@@ -98,7 +98,7 @@ pub fn reference_tmux() -> Result<PathBuf> {
         return Ok(p);
     }
     let root = cache_root()?;
-    let bin = root.join("tmux-3.8/bin/tmux");
+    let bin = root.join("tmux-3.8a/bin/tmux");
     // Lock-free fast path: a published prefix is only ever replaced under the
     // lock, so a pass here is trustworthy and a failure just falls through.
     if bin.exists() && check_version(&bin).is_ok() {
@@ -248,7 +248,7 @@ impl Drop for RemoveOnDrop {
 fn build(root: &Path, url: &str, _lock: &File) -> Result<()> {
     let dl = root.join("dl");
     let build_root = root.join("build");
-    let prefix = root.join("tmux-3.8");
+    let prefix = root.join("tmux-3.8a");
     let io = |what: &str, e: io::Error| RefTmuxError(format!("{what}: {e}"));
     fs::create_dir_all(&dl).map_err(|e| io("create dl dir", e))?;
     // We hold the lock, so anything left in `build/` belongs to a dead run.
@@ -268,7 +268,7 @@ fn build(root: &Path, url: &str, _lock: &File) -> Result<()> {
             .arg(&build),
         "tar",
     )?;
-    let src = build.join("tmux-3.8");
+    let src = build.join("tmux-3.8a");
 
     eprintln!("ref-tmux: configure (prefix {})", prefix.display());
     let mut configure = Command::new("./configure");
@@ -425,8 +425,8 @@ mod tests {
 
     #[test]
     fn configure_ignores_a_host_vlock() {
-        let args = configure_args(Path::new("/x/tmux-3.8"));
-        assert_eq!(args, ["--prefix=/x/tmux-3.8", "ac_cv_prog_found_vlock=no"]);
+        let args = configure_args(Path::new("/x/tmux-3.8a"));
+        assert_eq!(args, ["--prefix=/x/tmux-3.8a", "ac_cv_prog_found_vlock=no"]);
     }
 
     #[test]
@@ -438,7 +438,7 @@ mod tests {
         let lock = File::create(root.join("ref-tmux.lock")).unwrap();
         lock.lock().unwrap();
         for _ in 0..2 {
-            let r = build(&root, "file:///nonexistent/tmux-3.8.tar.gz", &lock);
+            let r = build(&root, "file:///nonexistent/tmux-3.8a.tar.gz", &lock);
             assert!(r.is_err());
             let left: Vec<_> = fs::read_dir(root.join("build")).unwrap().collect();
             assert!(left.is_empty(), "build dir not empty: {left:?}");
@@ -451,7 +451,7 @@ mod tests {
     #[test]
     fn publish_replaces_wrong_version_prefix() {
         let root = temp_root("publish");
-        let prefix = root.join("tmux-3.8");
+        let prefix = root.join("tmux-3.8a");
         let staged = root.join("stage");
         fake_tmux(&prefix, "tmux 3.7");
         fake_tmux(&staged, VERSION_LINE);

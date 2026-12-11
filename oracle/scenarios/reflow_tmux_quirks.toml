@@ -15,9 +15,12 @@ steps = [
   { run = ["new", "-d", "-s", "tabwide", "-n", "w", "-x", "20", "-y", "6", "sh", "-c", "printf 'ab\\r\\n\\tcd\\tx'; tmux wait-for -S tabwide; exec cat"] },
   { wait_for = "tabwide" },
   { run = ["resize-window", "-t", "tabwide", "-x", "7"] },
+  { divergence = { id = "D-081", expect = { kind = "cli", stdout = "3 7,1\n", stderr = "", exit = 0 } } },
   { run = ["display", "-p", "-t", "tabwide:", "#{history_size} #{cursor_x},#{cursor_y}"] },
   { run = ["resize-window", "-t", "tabwide", "-x", "5"] },
+  { divergence = { id = "D-081", expect = { kind = "cli", stdout = "7 1,1\n", stderr = "", exit = 0 } } },
   { run = ["display", "-p", "-t", "tabwide:", "#{history_size} #{cursor_x},#{cursor_y}"] },
+  { divergence = { id = "D-081", expect = { kind = "cli", stdout = "ab\n\n\n\t\n\ncd\n\t\n\nx\n\n\n\n\n", stderr = "", exit = 0 } } },
   { run = ["capture-pane", "-p", "-S", "-", "-t", "tabwide:"] },
   # lostwrap: 39 characters and three wide ones on 40 columns, narrowed to 9, widened to 23
   { run = ["new", "-d", "-s", "lostwrap", "-n", "w", "-x", "40", "-y", "6", "sh", "-c", "printf 'abclklongwordlongword longwordlongword \\345\\255\\227\\346\\274\\242\\360\\237\\230\\200'; tmux wait-for -S lostwrap; exec cat"] },
@@ -26,8 +29,6 @@ steps = [
   { run = ["display", "-p", "-t", "lostwrap:", "#{history_size} #{cursor_x},#{cursor_y}"] },
   { run = ["capture-pane", "-pJ", "-S", "-", "-t", "lostwrap:"] },
   { run = ["resize-window", "-t", "lostwrap", "-x", "23"] },
-  { divergence = { id = "D-041", expect = { kind = "cli", stdout = "1 2,1\n", stderr = "", exit = 0 } } },
   { run = ["display", "-p", "-t", "lostwrap:", "#{history_size} #{cursor_x},#{cursor_y}"] },
-  { divergence = { id = "D-041", expect = { kind = "cli", stdout = "abclklongwordlongword longwordlongword 字漢😀\n\n\n\n\n", stderr = "", exit = 0 } } },
   { run = ["capture-pane", "-pJ", "-S", "-", "-t", "lostwrap:"] },
 ]

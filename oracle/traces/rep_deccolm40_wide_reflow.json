@@ -1,5 +1,5 @@
 {
-  "tmux_version": "3.8",
+  "tmux_version": "3.8a",
   "recorded_host": "<HOST>",
   "name": "rep_deccolm40_wide_reflow",
   "inputs": {
@@ -357,6 +357,17 @@
         ]
       },
       {
+        "divergence": {
+          "id": "D-081",
+          "expect": {
+            "kind": "cli",
+            "stdout": "2 2,1\n",
+            "stderr": "",
+            "exit": 0
+          }
+        }
+      },
+      {
         "run": [
           "display",
           "-p",
@@ -364,6 +375,17 @@
           "tabwide:",
           "#{history_size} #{cursor_x},#{cursor_y}"
         ]
+      },
+      {
+        "divergence": {
+          "id": "D-081",
+          "expect": {
+            "kind": "cli",
+            "stdout": "ab\n\t\n\ncd\n\n\n\n\n\n\n",
+            "stderr": "",
+            "exit": 0
+          }
+        }
       },
       {
         "run": [
@@ -530,7 +552,7 @@
       "step": 17,
       "observation": {
         "kind": "cli",
-        "stdout": "4 4,2 9\n",
+        "stdout": "2 3,2 9\n",
         "stderr": "",
         "exit": 0
       }
@@ -539,7 +561,7 @@
       "step": 18,
       "observation": {
         "kind": "cli",
-        "stdout": "一abcdef\nghijklmno\np\nabcdefg一\n\nabcdefg一\nhij\n\n\n\n\n\n",
+        "stdout": "一abcdefg\nhijklmnop\nabcdefg一\nabcdefg一\nhij\n\n\n\n\n\n",
         "stderr": "",
         "exit": 0
       }
@@ -549,9 +571,9 @@
       "observation": {
         "kind": "screen",
         "rows": [
-          "",
           "abcdefg一",
-          " hij",
+          "abcdefg一",
+          "hij",
           "",
           "",
           "",
@@ -559,7 +581,7 @@
           ""
         ],
         "cursor": [
-          4,
+          3,
           2
         ]
       }
@@ -613,7 +635,7 @@
       "step": 26,
       "observation": {
         "kind": "cli",
-        "stdout": "1 7,6\n",
+        "stdout": "1 6,6\n",
         "stderr": "",
         "exit": 0
       }
@@ -622,7 +644,7 @@
       "step": 27,
       "observation": {
         "kind": "cli",
-        "stdout": "\n\n\n\n\n\nfam 👨‍👩‍👧 a\nnd more\n\n",
+        "stdout": "\n\n\n\n\n\nfam 👨‍👩‍👧 an\nd more\n\n",
         "stderr": "",
         "exit": 0
       }
@@ -637,12 +659,12 @@
           "",
           "",
           "",
-          "fam 👨‍👩‍👧 a",
-          "nd more",
+          "fam 👨‍👩‍👧 an",
+          "d more",
           ""
         ],
         "cursor": [
-          7,
+          6,
           6
         ]
       }
@@ -760,19 +782,19 @@
       }
     },
     {
-      "step": 41,
+      "step": 42,
       "observation": {
         "kind": "cli",
-        "stdout": "2 2,1\n",
+        "stdout": "1 9,1\n",
         "stderr": "",
         "exit": 0
       }
     },
     {
-      "step": 42,
+      "step": 44,
       "observation": {
         "kind": "cli",
-        "stdout": "ab\n\t\n\ncd\n\n\n\n\n\n\n",
+        "stdout": "ab\n\t\n\n\n\n\n\n\n\n",
         "stderr": "",
         "exit": 0
       }

@@ -1,5 +1,5 @@
 {
-  "tmux_version": "3.8",
+  "tmux_version": "3.8a",
   "recorded_host": "<HOST>",
   "name": "empty_pane_screen",
   "inputs": {
@@ -265,19 +265,19 @@
       "observation": {
         "kind": "screen",
         "rows": [
-          "",
-          "",
-          "",
-          "",
-          "\\e[32m─────────────────────\\e[37m───────────────────",
-          "",
-          "",
-          "",
-          "",
+          "                    \\e[32m│\\e[39m",
+          "                    \\e[32m│\\e[39m",
+          "                    \\e[32m│\\e[39m",
+          "                    \\e[32m│\\e[39m",
+          "                    \\e[32m├───────────────────",
+          "\\e[39m                    \\e[37m│\\e[39m",
+          "                    \\e[37m│\\e[39m",
+          "                    \\e[37m│\\e[39m",
+          "                    \\e[37m│\\e[39m",
           "\\e[30m\\e[42m[a] \\e[4m0:w*\\e[0m\\e[42m                               \\e[30mx"
         ],
         "cursor": [
-          0,
+          21,
           0
         ]
       }
@@ -286,7 +286,7 @@
       "step": 16,
       "observation": {
         "kind": "cli",
-        "stdout": "%1 empty 0\n%2 empty 0\n",
+        "stdout": "%0 empty 0\n%1 empty 0\n%2 empty 0\n",
         "stderr": "",
         "exit": 0
       }

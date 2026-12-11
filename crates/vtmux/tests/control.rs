@@ -35,7 +35,7 @@ fn reference() -> PathBuf {
                     || PathBuf::from(std::env::var_os("HOME").expect("HOME")).join(".cache"),
                     PathBuf::from,
                 );
-                cache.join("vtmux/tmux-3.8/bin/tmux")
+                cache.join("vtmux/tmux-3.8a/bin/tmux")
             },
             PathBuf::from,
         );

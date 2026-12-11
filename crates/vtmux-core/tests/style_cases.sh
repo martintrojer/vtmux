@@ -4,7 +4,7 @@
 # from the reference tmux 3.8. Usage (from anywhere; names pick parts, default all):
 #   crates/vtmux-core/tests/style_cases.sh [colour] [style] [width] [cluster] [owner] [styled]
 # Needs the reference tmux ($VTMUX_REFERENCE_TMUX, default
-# ~/.cache/vtmux/tmux-3.8/bin/tmux; its source tree next to it as tmux-3.8-src, or
+# ~/.cache/vtmux/tmux-3.8a/bin/tmux; its source tree next to it as tmux-3.8-src, or
 # $VTMUX_REFERENCE_SRC), python3, gcc, and the en_US.UTF-8 locale (utf8.c asks for it
 # and glibc's wcwidth answers for it).
 #
@@ -38,7 +38,7 @@ set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 export SRC="$HERE/../src"
-REF="${VTMUX_REFERENCE_TMUX:-${XDG_CACHE_HOME:-$HOME/.cache}/vtmux/tmux-3.8/bin/tmux}"
+REF="${VTMUX_REFERENCE_TMUX:-${XDG_CACHE_HOME:-$HOME/.cache}/vtmux/tmux-3.8a/bin/tmux}"
 export REF
 export TMUX_SRC="${VTMUX_REFERENCE_SRC:-$(cd "$(dirname "$REF")/../.." && pwd)/tmux-3.8-src}"
 exec python3 - "$@" <<'PY'
