@@ -3465,13 +3465,18 @@ impl CopyMode {
     /// A copy mode from [`Self::export`].
     ///
     /// # Errors
-    /// A history page that does not decode.
+    /// The copy-mode dimensions exceed the window size limit, or a history
+    /// page does not decode.
     #[expect(clippy::too_many_lines, reason = "one field after another")]
     pub fn import(
         r: &vtmux_snapshot::CopyMode,
         now: Instant,
         pane: &vtmux_vt::PaneTerm,
     ) -> Result<Self, vtmux_snapshot::Error> {
+        use vtmux_core::layout::WINDOW_MAXIMUM;
+        if r.sx > WINDOW_MAXIMUM || r.sy > WINDOW_MAXIMUM {
+            return Err(vtmux_snapshot::Error::Malformed("copy mode too large"));
+        }
         let mut rows = Vec::new();
         for page in &r.history {
             page.each_row(|row| rows.push(row.clone()))?;

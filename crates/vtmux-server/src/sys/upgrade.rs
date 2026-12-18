@@ -235,14 +235,17 @@ static TAKEN: Mutex<BTreeSet<RawFd>> = Mutex::new(BTreeSet::new());
 
 /// Take ownership of descriptor `fd`, inherited across `execve` from the
 /// image before (the snapshot's descriptor table, or the snapshot itself),
-/// and set close-on-exec on it again. Call it only at startup, before the
-/// process has opened anything of its own: a number this process opened
-/// itself has an owner already. Standard input, output and error are
-/// refused, as is a number taken before.
+/// and set close-on-exec on it again.
+///
+/// Only the dry-run and resume startup paths may claim inherited numbers
+/// (D10), before opening unrelated owned descriptors or starting threads.
+/// Every number must name a descriptor passed across exec. This gives
+/// the wrapper exclusive ownership of an open descriptor once it checks
+/// the number and records the claim.
 ///
 /// # Errors
 /// `fd` is not open, is 0-2, or was taken already.
-pub fn inherited(fd: RawFd) -> io::Result<OwnedFd> {
+pub(crate) fn inherited(fd: RawFd) -> io::Result<OwnedFd> {
     if fd <= 2 {
         return Err(io::Error::other(format!(
             "descriptor {fd} is not inherited"

@@ -5,12 +5,14 @@ use std::io::{self, Read};
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use mio::unix::SourceFd;
 use mio::{Events, Interest, Poll, Token};
 use rustix::termios::Termios;
 use signal_hook::consts::{SIGCONT, SIGHUP, SIGINT, SIGTERM, SIGUSR1, SIGUSR2, SIGWINCH};
+use signal_hook::iterator::backend::SignalDelivery;
+use signal_hook::iterator::exfiltrator::SignalOnly;
 use signal_hook_mio::v1_0::Signals;
 use vtmux_core::protocol::{
     self, ClientMsg, ProtocolError, REATTACH_FLAG, REATTACH_LOGIN_ENV, REATTACH_SIGNAL_ENV,
@@ -32,10 +34,9 @@ pub struct Reattach {
     pub argv0: OsString,
     /// The socket it is connected through.
     pub socket: PathBuf,
-    /// The terminal size its `Hello` gave when it is itself a re-attach:
-    /// sent again only if the terminal has changed size since, so the
-    /// server sees no resize that did not happen.
-    pub sent_size: Option<(u32, u32)>,
+    /// The columns, rows, pixel width and pixel height sent in the
+    /// re-attach `Hello`. Send a resize if any of them changed since.
+    pub sent_size: Option<(u32, u32, u32, u32)>,
     /// `-l`, or `argv[0]` starting `-` (tmux.c:415-416, 459-460):
     /// `detach-client -E` runs a login shell.
     pub login: bool,
@@ -104,7 +105,11 @@ pub fn attach(stream: &mut UnixStream, how: &Reattach, sys: Sys) -> i32 {
     match run(stream, how, sys) {
         Ok(Leave::Exit { code, message, hup }) => {
             if let Some(message) = message {
-                crate::say(&format!("[{message}]"));
+                // The terminal is cooked again. Print the reason if stdout
+                // can take it without leaving a detached client blocked.
+                let line = format!("[{message}]\n");
+                let stdout = io::stdout();
+                let _ = with_nonblocking(stdout.as_fd(), |fd| write_some(fd, line.as_bytes()));
             }
             // client.c:414-416: MSG_DETACHKILL hangs up the parent (the
             // login shell, normally) once the reason is printed.
@@ -119,9 +124,8 @@ pub fn attach(stream: &mut UnixStream, how: &Reattach, sys: Sys) -> i32 {
             (sys.defaults)();
             exec(&shell, &command, how.login)
         }
-        // The terminal has taken every frame, and has its modes back unless
-        // the new binary takes it raw: the process becomes the new binary,
-        // on the same terminal.
+        // The process becomes the new binary. After a successful drain,
+        // the new image can take over the terminal while it is still raw.
         Ok(Leave::Upgrade {
             binary, token, raw, ..
         }) => reexec(&binary, &token, how, sys, raw),
@@ -257,6 +261,13 @@ fn reexec(binary: &Path, token: &str, how: &Reattach, sys: Sys, raw: Option<RawT
 }
 
 fn run(stream: &mut UnixStream, how: &Reattach, sys: Sys) -> io::Result<Leave> {
+    // Final teardown drain polls this separate signal pipe on EAGAIN so a
+    // termination signal arriving while stdout is stalled wakes it without
+    // interfering with the relay's own signal stream (attached clients ignore
+    // SIGINT).
+    let (read, write) = UnixStream::pair()?;
+    read.set_nonblocking(true)?;
+    let cancel = SignalDelivery::with_pipe(read, write, SignalOnly, [SIGTERM, SIGHUP])?;
     // Install signal handlers before entering raw mode: all returns drop the
     // tty guard, including SIGTERM/SIGHUP (client.c client_signal). SIGINT,
     // SIGUSR1 and SIGUSR2 go to proc_signal_cb and client_signal ignores
@@ -294,9 +305,8 @@ fn run(stream: &mut UnixStream, how: &Reattach, sys: Sys) -> io::Result<Leave> {
         SOCKET,
         Interest::READABLE,
     )?;
-    // O_NONBLOCK on the tty is shared by stdin and stdout (one open file
-    // description), so frames are buffered and written on writability, as
-    // tmux's bufferevents do ([`Output::arm`]).
+    // RawTty sets O_NONBLOCK on stdout, so frames are buffered and written
+    // on writability, as tmux's bufferevents do ([`Output::arm`]).
     stream.set_nonblocking(true)?;
     let mut out = Output::default();
     let result = relay(
@@ -309,19 +319,34 @@ fn run(stream: &mut UnixStream, how: &Reattach, sys: Sys) -> io::Result<Leave> {
         sys,
         pending,
     );
-    // Teardown escapes are in the buffer: deliver them before the guard
-    // restores termios.
-    let flushed = out.finish();
+    // Give queued teardown escapes a bounded chance to reach the terminal
+    // before restoring termios. Drain any signal bytes that initiated the
+    // detach so the teardown frame still gets a write attempt; only a new
+    // SIGTERM/SIGHUP arriving while stalled on EAGAIN cancels the wait.
+    drain_nonblocking(cancel.get_read().as_fd());
+    let flushed = if result.is_ok() {
+        out.finish_teardown(cancel.get_read().as_fd())
+    } else {
+        Ok(())
+    };
     let _ = stream.set_nonblocking(false);
     let mut result = result?;
-    flushed?;
-    if let Leave::Upgrade {
-        keep_raw: true,
-        raw: held,
-        ..
-    } = &mut result
+    if flushed.is_ok()
+        && let Leave::Upgrade {
+            keep_raw: true,
+            raw: held,
+            ..
+        } = &mut result
     {
         *held = Some(raw);
+    }
+    if let Err(e) = flushed
+        && !matches!(
+            e.kind(),
+            io::ErrorKind::Interrupted | io::ErrorKind::TimedOut
+        )
+    {
+        return Err(e);
     }
     Ok(result)
 }
@@ -374,11 +399,31 @@ impl Output {
         Ok(())
     }
 
-    /// Wait for the terminal to take everything (exit path).
+    /// Wait for the terminal to take everything (mid-session suspend/lock/stderr).
     fn finish(&mut self) -> io::Result<()> {
-        write_all_waiting(io::stdout().as_fd(), &self.stdout)?;
+        Self::write_waiting(io::stdout().as_fd(), &self.stdout)?;
         self.wrote(self.stdout.len());
         Ok(())
+    }
+
+    /// Give the terminal a bounded, interruptible chance to take the final
+    /// teardown queue before `RawTty` restores cooked mode.
+    fn finish_teardown(&mut self, cancel: BorrowedFd<'_>) -> io::Result<()> {
+        if self.stdout.is_empty() {
+            return Ok(());
+        }
+        with_nonblocking(io::stdout().as_fd(), |fd| {
+            write_all_bounded(fd, &self.stdout, Some(cancel))
+        })?;
+        self.wrote(self.stdout.len());
+        Ok(())
+    }
+
+    fn write_waiting(fd: BorrowedFd<'_>, bytes: &[u8]) -> io::Result<()> {
+        if bytes.is_empty() {
+            return Ok(());
+        }
+        with_nonblocking(fd, |fd| write_all_waiting(fd, bytes))
     }
 
     fn wrote(&mut self, n: usize) {
@@ -444,6 +489,24 @@ impl Output {
     }
 }
 
+/// Use nonblocking writes on a descriptor outside the raw tty guard.
+fn with_nonblocking<T>(
+    fd: BorrowedFd<'_>,
+    write: impl FnOnce(BorrowedFd<'_>) -> io::Result<T>,
+) -> io::Result<T> {
+    use rustix::fs::{OFlags, fcntl_getfl, fcntl_setfl};
+    let flags = fcntl_getfl(fd)?;
+    if flags.contains(OFlags::NONBLOCK) {
+        return write(fd);
+    }
+    fcntl_setfl(fd, flags | OFlags::NONBLOCK)?;
+    let result = write(fd);
+    let restored = fcntl_setfl(fd, flags);
+    let value = result?;
+    restored?;
+    Ok(value)
+}
+
 /// Write until done or `WouldBlock`; returns the bytes taken.
 fn write_some(fd: BorrowedFd<'_>, bytes: &[u8]) -> io::Result<usize> {
     let mut done = 0;
@@ -459,6 +522,12 @@ fn write_some(fd: BorrowedFd<'_>, bytes: &[u8]) -> io::Result<usize> {
     Ok(done)
 }
 
+/// Drain any already-queued bytes from a nonblocking descriptor.
+fn drain_nonblocking(fd: BorrowedFd<'_>) {
+    let mut buf = [0u8; 64];
+    while matches!(rustix::io::read(fd, &mut buf), Ok(n) if n > 0) {}
+}
+
 /// Write everything, polling for writability on `WouldBlock`.
 fn write_all_waiting(fd: BorrowedFd<'_>, mut bytes: &[u8]) -> io::Result<()> {
     use rustix::event::{PollFd, PollFlags};
@@ -471,6 +540,49 @@ fn write_all_waiting(fd: BorrowedFd<'_>, mut bytes: &[u8]) -> io::Result<()> {
                 Ok(_) | Err(rustix::io::Errno::INTR) => {}
                 Err(e) => return Err(e.into()),
             }
+        }
+    }
+    Ok(())
+}
+
+/// Like tmux's `tty_raw` (tty.c), give a final teardown write only a short
+/// time to finish, and wake immediately if a termination signal arrives while
+/// stalled on `EAGAIN`. The descriptor must be nonblocking.
+fn write_all_bounded(
+    fd: BorrowedFd<'_>,
+    mut bytes: &[u8],
+    cancel: Option<BorrowedFd<'_>>,
+) -> io::Result<()> {
+    use rustix::event::{PollFd, PollFlags, Timespec, poll};
+    let deadline = Instant::now() + Duration::from_millis(300);
+    let mut fds = [
+        PollFd::from_borrowed_fd(fd, PollFlags::OUT),
+        PollFd::from_borrowed_fd(cancel.unwrap_or(fd), PollFlags::IN),
+    ];
+    let len = 1 + usize::from(cancel.is_some());
+    while !bytes.is_empty() {
+        match rustix::io::write(fd, bytes) {
+            Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
+            Ok(n) => bytes = &bytes[n..],
+            Err(rustix::io::Errno::INTR) => {}
+            Err(rustix::io::Errno::AGAIN) => {
+                let left = deadline.saturating_duration_since(Instant::now());
+                if left.is_zero() {
+                    return Err(io::ErrorKind::TimedOut.into());
+                }
+                let timeout = Timespec::try_from(left).expect("short timeout fits a timespec");
+                match poll(&mut fds[..len], Some(&timeout)) {
+                    Ok(0) => return Err(io::ErrorKind::TimedOut.into()),
+                    Ok(_) => {
+                        if cancel.is_some() && !fds[1].revents().is_empty() {
+                            return Err(io::ErrorKind::Interrupted.into());
+                        }
+                    }
+                    Err(rustix::io::Errno::INTR) => {}
+                    Err(e) => return Err(e.into()),
+                }
+            }
+            Err(e) => return Err(e.into()),
         }
     }
     Ok(())
@@ -494,7 +606,11 @@ fn high_water() -> usize {
 /// 10 s and the rest of the typing went with it, nor a detach or `Exit`.
 /// tmux's server reads the terminal as libevent calls it, a read per
 /// event (tty.c `tty_read_callback`), the client's socket in between.
-fn read_stdin(stream: &mut UnixStream, more: &mut bool) -> io::Result<Option<Leave>> {
+fn read_stdin(
+    stream: &mut UnixStream,
+    more: &mut bool,
+    input_open: &mut bool,
+) -> io::Result<Option<Leave>> {
     let mut bytes = [0; 4096];
     *more = false;
     loop {
@@ -505,12 +621,11 @@ fn read_stdin(stream: &mut UnixStream, more: &mut bool) -> io::Result<Option<Lea
             // would.
             Ok(0) => return Ok(Some(Leave::exit(1, "lost tty"))),
             Ok(n) => {
-                // Once the server has written Exit it closes the socket, so
-                // the send fails (EPIPE, ECONNRESET) with the teardown and
-                // Exit still unread: as for an ack, it is no error. The
-                // input stops, so input that keeps coming can't keep the
-                // client from the socket, read on until Exit or EOF.
+                // The server can close after sending Exit, or a stalled
+                // send can close our write half. Stop consuming terminal
+                // input and keep reading for teardown and Exit or EOF.
                 if send(stream, &ClientMsg::Input(bytes[..n].to_vec())).is_err() {
+                    *input_open = false;
                     return Ok(None);
                 }
                 *more = true;
@@ -578,7 +693,7 @@ fn relay(
     signals: &mut Signals,
     out: &mut Output,
     raw: &RawTty,
-    sent_size: Option<(u32, u32)>,
+    sent_size: Option<(u32, u32, u32, u32)>,
     sys: Sys,
     pending: Option<i32>,
 ) -> io::Result<Leave> {
@@ -587,6 +702,7 @@ fn relay(
     // The terminal may have more typed: read once a turn
     // ([`read_stdin`]), the loop not waiting meanwhile.
     let mut typed = false;
+    let mut input_open = true;
     out.high_water = high_water();
     if sent_size.is_none() || sent_size != size().ok() {
         send_size(stream);
@@ -597,7 +713,7 @@ fn relay(
         return Ok(exit);
     }
     loop {
-        let wait = (typed && !socket.suspended).then_some(Duration::ZERO);
+        let wait = (typed && input_open && !socket.suspended).then_some(Duration::ZERO);
         match poll.poll(&mut events, wait) {
             Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
             result => result?,
@@ -649,8 +765,9 @@ fn relay(
             }
         }
         if typed
+            && input_open
             && !socket.suspended
-            && let Some(exit) = read_stdin(stream, &mut typed)?
+            && let Some(exit) = read_stdin(stream, &mut typed, &mut input_open)?
         {
             return Ok(exit);
         }
@@ -659,6 +776,16 @@ fn relay(
             && let Some(exit) = socket.pump(stream, out)?
         {
             return Ok(exit);
+        }
+        // A full terminal queue can keep the server's Exit unread. Once a
+        // termination signal has sent Detach, there is no reason to wait
+        // for the terminal to let the relay read it.
+        if socket.detach_sent && out.full() {
+            return Ok(Leave::Exit {
+                code: 1,
+                message: socket.signal_exit,
+                hup: false,
+            });
         }
         if socket.suspend_now {
             socket.suspend_now = false;
@@ -757,7 +884,7 @@ impl Socket {
                             ServerMsg::Stderr(b) => {
                                 // Keep ordering with frames already queued.
                                 out.finish()?;
-                                write_all_waiting(io::stderr().as_fd(), &b)?;
+                                Output::write_waiting(io::stderr().as_fd(), &b)?;
                             }
                             ServerMsg::Exit { code, message, hup } => {
                                 out.discard_to_last_frame();
@@ -818,10 +945,15 @@ fn tty_hung_up() -> bool {
         .is_ok_and(|n| n > 0 && fds[0].revents().contains(PollFlags::HUP))
 }
 
-/// The terminal's size, columns then rows.
-fn size() -> io::Result<(u32, u32)> {
+/// The terminal's size in cells and pixels.
+fn size() -> io::Result<(u32, u32, u32, u32)> {
     let ws = rustix::termios::tcgetwinsize(io::stdin())?;
-    Ok((u32::from(ws.ws_col), u32::from(ws.ws_row)))
+    Ok((
+        u32::from(ws.ws_col),
+        u32::from(ws.ws_row),
+        u32::from(ws.ws_xpixel),
+        u32::from(ws.ws_ypixel),
+    ))
 }
 
 /// `MSG_RESIZE`: the server reads the size itself (tty.c `tty_resize`),
@@ -829,16 +961,16 @@ fn size() -> io::Result<(u32, u32)> {
 /// Advisory, as an Input is: a server that has closed has its Exit on the
 /// socket.
 fn send_size(stream: &mut UnixStream) {
-    let Ok(ws) = rustix::termios::tcgetwinsize(io::stdin()) else {
+    let Ok((cols, rows, xpixel, ypixel)) = size() else {
         return;
     };
     let _ = send(
         stream,
         &ClientMsg::Resize {
-            cols: u32::from(ws.ws_col),
-            rows: u32::from(ws.ws_row),
-            xpixel: u32::from(ws.ws_xpixel),
-            ypixel: u32::from(ws.ws_ypixel),
+            cols,
+            rows,
+            xpixel,
+            ypixel,
         },
     );
 }
@@ -846,6 +978,43 @@ fn send_size(stream: &mut UnixStream) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn waiting_write_times_out_on_a_full_socket() {
+        let (writer, reader) = UnixStream::pair().unwrap();
+        writer.set_nonblocking(true).unwrap();
+        let chunk = [0; 8192];
+        while write_some(writer.as_fd(), &chunk).unwrap() == chunk.len() {}
+
+        // Unblock the writer if the timeout regresses, so the test fails
+        // instead of hanging the suite.
+        let (done, wait) = std::sync::mpsc::channel();
+        let watchdog = std::thread::spawn(move || {
+            if wait.recv_timeout(Duration::from_secs(3)).is_err() {
+                let _ = reader.shutdown(std::net::Shutdown::Both);
+            }
+        });
+        let result = write_all_bounded(writer.as_fd(), b"x", None);
+        let _ = done.send(());
+        watchdog.join().unwrap();
+        assert_eq!(result.unwrap_err().kind(), io::ErrorKind::TimedOut);
+    }
+
+    #[test]
+    fn pending_signal_cancels_a_stalled_teardown_write() {
+        use std::io::Write;
+        let (writer, _reader) = UnixStream::pair().unwrap();
+        writer.set_nonblocking(true).unwrap();
+        // Fill the socket buffer so the teardown write hits EAGAIN.
+        let chunk = [0; 8192];
+        while write_some(writer.as_fd(), &chunk).unwrap() == chunk.len() {}
+
+        let (cancel, mut wake) = UnixStream::pair().unwrap();
+        wake.write_all(b"x").unwrap();
+
+        let error = write_all_bounded(writer.as_fd(), b"frame", Some(cancel.as_fd())).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::Interrupted);
+    }
 
     /// Reference: `tmux -l -c 'echo $0'` with default-shell /bin/bash
     /// prints `-bash`; without `-l`, `bash`.

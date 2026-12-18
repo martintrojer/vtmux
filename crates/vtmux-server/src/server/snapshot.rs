@@ -72,6 +72,7 @@ use std::time::{Duration, Instant};
 use mio::net::UnixStream;
 use mio::{Interest, Token};
 use vtmux_core::ids::{IdAllocator, PaneId, SessionId, WindowId};
+use vtmux_core::layout::WINDOW_MAXIMUM as SIZE_MAX;
 use vtmux_core::layout::{self, NamedLayout, PaneStatus};
 use vtmux_core::options::{self, ArrayKey, OptionValue, OptionsStore, StoreParts, TreeId, Value};
 use vtmux_snapshot as snap;
@@ -593,8 +594,31 @@ fn invalid(what: String) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, what)
 }
 
-/// tmux's `WINDOW_MAXIMUM` (tmux.h): no window, pane or popup is larger.
-const SIZE_MAX: u32 = 10_000;
+#[test]
+fn validate_rejects_oversized_copy_mode() {
+    let mut snapshot = snap::Snapshot::default();
+    snapshot.server.next_window = 1;
+    snapshot.server.next_pane = 1;
+    snapshot.windows.push(snap::Window {
+        active: Some(0),
+        panes: vec![0],
+        ..snap::Window::default()
+    });
+    snapshot.panes.push(snap::Pane::default());
+    for (sx, sy) in [(80, 24), (u32::MAX, 24), (80, u32::MAX)] {
+        snapshot.panes[0].modes = vec![snap::PaneMode::Copy(snap::CopyMode {
+            sx,
+            sy,
+            ..snap::CopyMode::default()
+        })];
+        if (sx, sy) == (80, 24) {
+            validate(&snapshot).unwrap();
+        } else {
+            let error = validate(&snapshot).unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+        }
+    }
+}
 
 #[test]
 fn validate_rejects_nearly_exhausted_ids() {
@@ -696,6 +720,12 @@ pub(super) fn validate(s: &snap::Snapshot) -> io::Result<()> {
     for p in &s.panes {
         if p.geometry.sx > SIZE_MAX || p.geometry.sy > SIZE_MAX {
             return Err(invalid(format!("%{} too large", p.id)));
+        }
+        if p.modes
+            .iter()
+            .any(|m| matches!(m, snap::PaneMode::Copy(c) if c.sx > SIZE_MAX || c.sy > SIZE_MAX))
+        {
+            return Err(invalid(format!("%{} copy mode too large", p.id)));
         }
     }
     let mut clients = BTreeSet::new();
@@ -2438,7 +2468,12 @@ fn program_resume_out(p: &Pane) -> Option<snap::ProgramResumeState> {
     };
     Some(snap::ProgramResumeState {
         token: r.token().to_owned(),
-        next_seq: r.records().iter().map(|x| x.seq + 1).max().unwrap_or(0),
+        next_seq: r
+            .records()
+            .iter()
+            .map(|x| x.seq.saturating_add(1))
+            .max()
+            .unwrap_or(0),
         records: r
             .records()
             .iter()

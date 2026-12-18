@@ -110,6 +110,12 @@ pub fn fork_daemon() -> io::Result<Forked> {
 /// inherits it, and a server keeping it open forever leaves the pipe's
 /// reader waiting for EOF (cli.rs `concurrent_starts_share_one_server` hung
 /// on macOS). tmux keeps them.
+///
+/// Call only in the single-threaded child from [`fork_daemon`] (D10),
+/// after dropping the startup lock and the client's socket end. The two
+/// arguments must be the only owned descriptors above stdio. This lets
+/// the wrapper replace fd 3 and 4 and close the rest while preserving
+/// the live Rust descriptor owners.
 #[must_use]
 pub fn close_inherited(listener: UnixListener, starter: UnixStream) -> (UnixListener, UnixStream) {
     use std::os::fd::{AsRawFd, FromRawFd};

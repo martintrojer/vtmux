@@ -507,7 +507,11 @@ impl ResumeStore {
     /// Rebuild a store (live upgrade).
     #[must_use]
     pub fn from_parts(token: String, records: Vec<Record>, last_times: Vec<(u32, u64)>) -> Self {
-        let seq = records.iter().map(|r| r.seq + 1).max().unwrap_or(0);
+        let seq = records
+            .iter()
+            .map(|r| r.seq.saturating_add(1))
+            .max()
+            .unwrap_or(0);
         Self {
             token,
             records,
@@ -654,7 +658,9 @@ impl ResumeStore {
                     cwd: cwd.or(info.cwd),
                     seq: self.seq,
                 };
-                self.seq += 1;
+                // At saturation `best` chooses the last record with this
+                // sequence, which is the most recent.
+                self.seq = self.seq.saturating_add(1);
                 let same = self.records.iter().find(|r| r.pid == pid).is_some_and(|r| {
                     (r.start_time, &r.argv, &r.cwd) == (rec.start_time, &rec.argv, &rec.cwd)
                 });
@@ -781,6 +787,28 @@ mod tests {
 
     fn store() -> ResumeStore {
         ResumeStore::new(TOKEN.into())
+    }
+
+    #[test]
+    fn restored_max_sequence_keeps_accepting_new_reports() {
+        let mut store = ResumeStore::from_parts(
+            TOKEN.into(),
+            vec![Record {
+                pid: 100,
+                start_time: 10,
+                argv: vec!["old".into()],
+                cwd: None,
+                seq: u64::MAX,
+            }],
+            Vec::new(),
+        );
+        let procs = procs();
+        let update = sign(&argv_prefix(300, NOW, &["new"]));
+        assert_eq!(
+            procs.run(&mut store, &update, NOW),
+            Outcome::Accepted { changed: true }
+        );
+        assert_eq!(store.pid(&|p| procs.0.get(&p).cloned()), Some(300));
     }
 
     #[test]

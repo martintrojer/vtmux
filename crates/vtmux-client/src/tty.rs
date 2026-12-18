@@ -1,9 +1,14 @@
 //! Raw tty lifetime. Terminal escapes belong to the server (D14).
+use rustix::fs::{OFlags, fcntl_getfl, fcntl_setfl};
 use rustix::termios::{self, OptionalActions, Termios};
 use std::io;
 
 /// The terminal's saved modes and file status flags; raw while it lives.
-pub struct RawTty(Termios, rustix::fs::OFlags);
+pub struct RawTty {
+    saved: Termios,
+    input_flags: OFlags,
+    output_flags: OFlags,
+}
 
 impl RawTty {
     /// Raw from here on; `handed` is the terminal's own settings when the
@@ -15,37 +20,47 @@ impl RawTty {
             Some(saved) => saved.clone(),
             None => termios::tcgetattr(&stdin)?,
         };
-        let flags = rustix::fs::fcntl_getfl(&stdin)?;
-        let guard = Self(saved, flags);
+        // Capture both before changing either. They can share an open file
+        // description, but stdout can also be a pipe or a separate tty open.
+        let guard = Self {
+            saved,
+            input_flags: fcntl_getfl(stdin)?,
+            output_flags: fcntl_getfl(io::stdout())?,
+        };
         guard.resume()?;
         Ok(guard)
     }
 
     /// The terminal's own settings as the next image takes them in
-    /// `VTMUX_REATTACH_TTY` ([`Handed::parse`]): the termios stay raw
-    /// across the exec, only the file status flags go back (`O_NONBLOCK`
-    /// is shared by every process on the terminal), so a byte typed
-    /// while the client re-executes is input as typed. Restored, the line
-    /// discipline cooked it (`ICRNL`, erase, signals, the line limit).
+    /// `VTMUX_REATTACH_TTY` ([`Handed::take_over`]). Restore the file
+    /// status flags, which other processes holding the same open file
+    /// descriptions can see. Leave termios raw so the line discipline
+    /// passes bytes typed during re-exec through unchanged.
     #[must_use]
     pub fn hand_over(&self) -> String {
-        let _ = rustix::fs::fcntl_setfl(io::stdin(), self.1);
-        handover_text(&self.0)
+        self.restore_flags();
+        handover_text(&self.saved)
     }
 
     /// Raw and non-blocking again after [`RawTty::suspend`].
     pub fn resume(&self) -> io::Result<()> {
         let stdin = io::stdin();
-        termios::tcsetattr(&stdin, OptionalActions::Now, &raw_modes(&self.0))?;
-        rustix::fs::fcntl_setfl(&stdin, self.1 | rustix::fs::OFlags::NONBLOCK)?;
+        termios::tcsetattr(&stdin, OptionalActions::Now, &raw_modes(&self.saved))?;
+        fcntl_setfl(stdin, self.input_flags | OFlags::NONBLOCK)?;
+        fcntl_setfl(io::stdout(), self.output_flags | OFlags::NONBLOCK)?;
         Ok(())
     }
 
     /// The modes and flags the terminal had before [`RawTty::enter`], for
     /// whoever has it while the client is stopped.
     pub fn suspend(&self) {
-        let _ = termios::tcsetattr(io::stdin(), OptionalActions::Now, &self.0);
-        let _ = rustix::fs::fcntl_setfl(io::stdin(), self.1);
+        let _ = termios::tcsetattr(io::stdin(), OptionalActions::Now, &self.saved);
+        self.restore_flags();
+    }
+
+    fn restore_flags(&self) {
+        let _ = fcntl_setfl(io::stdin(), self.input_flags);
+        let _ = fcntl_setfl(io::stdout(), self.output_flags);
     }
 }
 

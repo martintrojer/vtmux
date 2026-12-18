@@ -104,13 +104,15 @@ fn detect_utf8(forced: bool) -> bool {
     locale.contains("UTF-8") || locale.contains("UTF8")
 }
 
-fn tty_info(features: &[String]) -> Option<TtyInfo> {
+/// Hello's tty info and pixel size from the same size query (tty.c
+/// `tty_resize`). A terminal may report zero for the pixel dimensions.
+fn tty_info(features: &[String]) -> (Option<TtyInfo>, (u32, u32)) {
     let stdin = io::stdin();
     if !rustix::termios::isatty(&stdin) {
-        return None;
+        return (None, (0, 0));
     }
     let ws = rustix::termios::tcgetwinsize(&stdin).ok();
-    Some(TtyInfo {
+    let tty = TtyInfo {
         name: rustix::termios::ttyname(&stdin, Vec::new())
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default(),
@@ -118,19 +120,9 @@ fn tty_info(features: &[String]) -> Option<TtyInfo> {
         cols: ws.map_or(80, |w| u32::from(w.ws_col)),
         rows: ws.map_or(24, |w| u32::from(w.ws_row)),
         features: features.to_vec(),
-    })
-}
-
-/// The terminal's size in pixels (`ws_xpixel`, `ws_ypixel`), 0 when it
-/// doesn't say or there is no terminal: tmux reads it at identify (tty.c
-/// `tty_resize`).
-fn tty_pixels() -> (u32, u32) {
-    let stdin = io::stdin();
-    if !rustix::termios::isatty(&stdin) {
-        return (0, 0);
-    }
-    rustix::termios::tcgetwinsize(&stdin)
-        .map_or((0, 0), |w| (u32::from(w.ws_xpixel), u32::from(w.ws_ypixel)))
+    };
+    let pixels = ws.map_or((0, 0), |w| (u32::from(w.ws_xpixel), u32::from(w.ws_ypixel)));
+    (Some(tty), pixels)
 }
 
 /// The terminal's control characters (`c_cc`), empty when there is no
@@ -401,6 +393,7 @@ fn client_main(mut args: Vec<OsString>) -> ExitCode {
         Ok(saved) => TtyGuard(saved),
         Err(code) => return code,
     };
+    let (tty, pixels) = tty_info(&cli.features);
     let hello = Hello {
         version: PROTOCOL_VERSION,
         invocation,
@@ -408,7 +401,7 @@ fn client_main(mut args: Vec<OsString>) -> ExitCode {
         argv: cli.command.clone(),
         cwd: cwd.clone(),
         env,
-        tty: tty_info(&cli.features),
+        tty,
         flags: ClientFlags {
             control: cli.control,
             utf8,
@@ -419,7 +412,7 @@ fn client_main(mut args: Vec<OsString>) -> ExitCode {
         ext: HelloExt {
             follows_upgrade: cli.control == ControlMode::None && cli.shell_command.is_none(),
             reattach: None,
-            pixels: tty_pixels(),
+            pixels,
             shell: cli.shell_command.is_some(),
             control_chars: tty_control_chars(),
             keeps_raw: cli.control == ControlMode::None && cli.shell_command.is_none(),
@@ -518,8 +511,8 @@ fn reattach_main(
     // resizes and signals for good. Unblocking a mask that blocks none of
     // them changes nothing.
     vtmux_server::sys::signal::unblock_handled();
-    let tty = tty_info(&[]);
-    let sent_size = tty.as_ref().map(|t| (t.cols, t.rows));
+    let (tty, pixels) = tty_info(&[]);
+    let sent_size = tty.as_ref().map(|t| (t.cols, t.rows, pixels.0, pixels.1));
     let hello = Hello {
         version: PROTOCOL_VERSION,
         invocation: Invocation::from_argv0(&argv0),
@@ -538,7 +531,7 @@ fn reattach_main(
         ext: HelloExt {
             follows_upgrade: true,
             reattach: Some(token.to_owned()),
-            pixels: tty_pixels(),
+            pixels,
             shell: false,
             control_chars: tty_control_chars(),
             keeps_raw: true,
