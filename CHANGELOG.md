@@ -2,6 +2,18 @@
 
 vtmux's version is the tmux release it is tested against: `3.8-rc1` is the first release candidate of vtmux for tmux 3.8. `tmux -V` still prints `tmux 3.8a`, so plugins' version checks see tmux; `vtmux -V` prints vtmux's own version.
 
+## Unreleased
+
+### Changed
+
+- `set-option` redraws only what changed against each client's last frame instead of the whole screen: an idle client under a status poller that sets `@` options every few seconds no longer gets a full-screen redraw for each one (D-082). Changing `default-terminal`, and `refresh-client`, still redraw everything.
+
+### Fixed
+
+- Server hot paths that grew quadratically are now linear: OSC 4 and OSC 52 pending requests are tracked with per-client counts instead of rescanning all panes on every query, partial PTY writes advance a read offset instead of shifting queued paste bytes, `#()` job output finds the last line in one pass, and a command scans for focus changes once.
+- A client's final teardown drain of its terminal output is bounded and a terminating signal interrupts it, and normal relay writes to a stdout redirected to a pipe use nonblocking I/O (restoring stdout's flags on exit).
+- A live upgrade rejects oversized copy-mode geometry in the saved state before rebuilding it, and OSC 7577 program-resume sequence numbers saturate instead of overflowing.
+
 ## 3.8a
 
 ### Added

@@ -16,15 +16,15 @@ AI agents write most of vtmux. One human runs them and owns the result. tmux 3.8
 
 ## How it's verified
 
-Mechanically. The gate (`scripts/check.sh`) runs all of this:
+Mechanically. The gate (`scripts/check.sh`) runs all of this ([counts](test-health/2026-12-18-counts.md)):
 
 | Check | What it does | Today |
 |---|---|---|
 | tmux's own test suite | the `regress/` tests from the 3.8a tag, against vtmux (patched only as `compat/patches/` records) | 179 of 182 pass, 2 flaky ones are scored separately, 1 expected failure is recorded with its reason (it greps tmux's debug log) |
 | Behaviour oracle | scenarios recorded once from real tmux 3.8a (CLI output, control-mode streams, screens compared as grids), replayed against vtmux | 467 scenarios; any mismatch fails the gate |
-| Live upgrade | the same replay with vtmux upgrading itself in place after every third step, and after every step for a short list of scenarios (in `scripts/check.sh`) | 459 of 467 run with upgrades; 6 skipped, each with the reason written down |
-| Divergences | every intended difference from tmux, with evidence, in [compat/DIVERGENCES.md](../compat/DIVERGENCES.md) | 81 entries: 22 tmux bugs not copied, 28 not done yet, 6 opt-in extensions, 11 other deliberate differences, 14 closed (vtmux matches tmux) |
-| Lints and unit tests | `cargo fmt`, `clippy` pedantic with warnings as errors, the workspace's tests | about 1,600 `#[test]`s |
+| Live upgrade | the same replay with vtmux upgrading itself in place after every third step, and after every step for a short list of scenarios (in `scripts/check.sh`) | 452 of 467 have an upgrade point under `--upgrade-every 3`; 6 have automatic upgrades disabled with the reason written down, and 9 have only three steps, so no upgrade falls between them |
+| Divergences | every intended difference from tmux, with evidence, in [compat/DIVERGENCES.md](../compat/DIVERGENCES.md) | 82 entries: 22 tmux bugs not copied, 28 not done yet, 6 opt-in extensions, 12 other deliberate differences, 14 closed (vtmux matches tmux) |
+| Lints and unit tests | `cargo fmt`, `clippy` pedantic with warnings as errors, the workspace's tests | about 1,750 `#[test]`s |
 | CI | the whole gate | Linux on every push; macOS on main, pull requests and weekly |
 
 A behaviour fix lands with an oracle scenario or a regress test that proves it. A test that stops passing fails the gate, and so does one that starts passing while still marked as failing.
@@ -49,8 +49,8 @@ mise exec -- bash scripts/check.sh       # the whole gate, as CI runs it
 ## Unsafe code
 
 - `unsafe` is allowed in two places only (D10): `crates/vtmux-vt`, the wrapper over libghostty-vt, and `crates/vtmux-server/src/sys/`, the OS calls. Every other crate is `#![forbid(unsafe_code)]`, and vtmux-server denies it outside `sys/`.
-- 92 `unsafe` blocks in all (89 in production code): 3 in vtmux-vt and 89 in `sys/` (86 production, 3 test; most of them for ptys, live upgrade and user lookup).
-- Below that sit the vendored Ghostty bindings (`third_party/libghostty-rs`, 419 `unsafe` blocks in code, 420 with doctests, mostly FFI calls) and Ghostty itself (Zig, the libghostty-vt 1.1.0 release) with 41 local patches, each explained in its `VENDOR.md`.
+- 93 `unsafe` blocks in all (90 in production code): 3 in vtmux-vt and 90 in `sys/` (87 production, 3 test; most of them for ptys, live upgrade and user lookup).
+- Below that sit the vendored Ghostty bindings (`third_party/libghostty-rs`, 420 `unsafe` blocks in code, 421 with doctests, mostly FFI calls) and Ghostty itself (Zig, the libghostty-vt 1.1.0 release) with 41 local patches, each explained in its `VENDOR.md`.
 
 ## Not done yet
 

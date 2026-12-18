@@ -41,7 +41,7 @@ A grant (kitty keys, in-band resize, graphics, program status, program resume) o
 
 ## How vtmux options stay invisible
 
-They live in their own table, not tmux's, and match by exact name only, so tmux's prefix errors (`set -g vt on` → `invalid option: vt`) are unchanged. `show` listings and `#{name}` formats see one only once it is set. A test compares the off state with tmux 3.8 (`vtmux_options_invisible_while_unset` in `crates/vtmux/tests/cli.rs`).
+They live in their own table, not tmux's, and match by exact name only, so tmux's prefix errors (`set -g vt on` → `invalid option: vt`) are unchanged. `show` listings and `#{name}` formats see one only once it is set. A test compares the off state with tmux 3.8a (`vtmux_options_invisible_while_unset` in `crates/vtmux/tests/cli.rs`).
 
 ## Adding one
 

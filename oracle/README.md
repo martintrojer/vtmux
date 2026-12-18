@@ -1,9 +1,9 @@
 # Behaviour oracle
 
-Golden traces from tmux 3.8, replayed against vtmux (spec, *Behaviour oracle*).
+Golden traces from tmux 3.8a, replayed against vtmux (spec, *Behaviour oracle*).
 
 ```
-cargo xtask oracle record  [--only <glob>]   reference tmux 3.8 -> oracle/traces/<name>.json
+cargo xtask oracle record  [--only <glob>]   reference tmux 3.8a -> oracle/traces/<name>.json
 cargo xtask oracle replay  [--only <glob>]   vtmux vs the committed traces (what CI runs)
 cargo xtask oracle live    [--only <glob>]   reference vs vtmux in memory, nothing written
 cargo xtask oracle live --self               reference vs reference: determinism check

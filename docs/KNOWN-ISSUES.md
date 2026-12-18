@@ -9,7 +9,6 @@ What is known to differ, be rough, or be worth doing next. Intended differences 
 | Run as `tmux` beside a real tmux | Both use the same sockets. vtmux reaching a real tmux server says `not a vtmux server` and leaves it running (stop it with the real tmux, or use `-L <name>`); a real tmux client reaching a vtmux server exits with `server exited unexpectedly`, and the server runs on. | one server per socket |
 | Two clients | With two clients on a window of four agent panes, one client can show blank pane rows until `refresh-client`. Seen on macOS; not reproduced on demand. | draws every row |
 | Delete characters | `CSI P` on a soft-wrapped line unwraps it, so `capture-pane -J`, resizes and copy mode see two lines. | keeps the wrap flag |
-| Erase over half a wide character | `ab中c` then `ESC[4D ESC[2X` shows `a   c`. | `a  c` |
 | `capture-pane -a -N` | A line erased by `ESC[1K` (erase to start) comes out empty. | the erased cells as spaces |
 | Copy mode, wide characters | A reflowed line of wide characters splits 20/20. | 18/20/2 |
 | `vtmux-upgrade` onto a hung binary | A `-V` script's own children outlive the kill (only the direct child is killed); while it hangs, another child's exit can be noticed up to 5 s late. | n/a |
