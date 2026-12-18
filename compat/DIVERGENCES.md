@@ -83,6 +83,7 @@ Status: **open** means it differs and will stay that way; **fixed upstream** mea
 | [D-079](#d-079) | Pane programs' OSC 7501 status (`vtmux-program-status`): `#{pane_program_*}` formats and a hook | Extension | extension |
 | [D-080](#d-080) | Pane programs' OSC 7577 resume reports (`vtmux-program-resume`): a per-pane token, `#{pane_resume_*}` formats and a hook; an inherited `OSC7577_TOKEN` is always dropped | Extension | extension |
 | [D-081](#d-081) | Text after a tab wider than the pane wraps onto the next row instead of being hidden past the right edge | Ghostty grid | open |
+| [D-082](#d-082) | `set-option` diffs against the last frame instead of re-emitting every cell | Spec decision | open |
 
 Closed (vtmux matches tmux):
 
@@ -1351,6 +1352,15 @@ Closed (vtmux matches tmux):
 - **tmux:** under tmux 3.8a (`f9b4ce5f`, compact `GRID_FLAG_PADDING` cells have width 0), `grid_reflow_split` (grid.c) places a tab of width `w > sx` alone on its own `grid_line`, and then places all `w - 1` width-0 padding cells plus up to `sx` columns of following text on the next (padding continuation) `grid_line` past `sx`, hiding that text from `capture-pane -p`.
 - **vtmux:** vendored patch `0015-reflow-tab-as-tmux.patch` wraps the `w - 1` padding cells at `cols`, so the text after the tab wraps onto the following row and remains visible.
 - **Evidence:** `printf 'ab\n\tcd'` on 20x5 resized to 7x5 (`cap_tab_resize_wider_than_row.case`): tmux 3.8a places the tab alone on its row and `7×PAD` + `cd` on the next row (with `cd` past column 7, hidden from `capture-pane -p`), whereas vtmux captures `ab`, `\t`, empty row, `cd`.
+
+<a id="d-082"></a>
+### D-082: `set-option` diffs against the last frame instead of re-emitting every cell
+
+- **Category:** Spec decision (D14): compositor diffing avoids full-screen redraw bursts when plugins or status pollers update `@user` options every few seconds.
+- **Test:** `vtmux-server` unit tests `set_option_diffs_instead_of_redrawing_unchanged_pane_rows` and `default_terminal_option_reencodes_italics_on_attached_clients`.
+- **tmux:** `options_push_changes` (options.c:1471-1475) calls `server_redraw_client`, which redraws every cell on screen (`screen_redraw_screen`), repairing rows dirtied directly on the client TTY.
+- **vtmux:** `Server::push_option_changes` requests a full redraw and diffs against the compositor's last frame, emitting only changed cells (except `default-terminal`, which invalidates the compositor so `italics_as_standout` re-encodes existing italic cells). An explicit `refresh-client` still invalidates the compositor to repair an out-of-sync terminal.
+- **Evidence:** With a 5 s poller running `set-option -gq @mu_crew_*`, invalidating on every `set-option` emitted 45-60 KB full-screen redraw bursts every 5 s to an idle 187x65 client; diffing emits only the changed status cells.
 
 ## Adding an entry
 
