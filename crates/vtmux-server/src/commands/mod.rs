@@ -405,7 +405,6 @@ fn follow_client_session(server: &Server, item: &mut Item) {
 }
 
 fn run_one(server: &mut Server, item: &mut Item, call: &CommandCall) -> Result<(), CmdError> {
-    call.entry.ensure_implemented()?;
     server.refresh_client_targets();
     // cmdq_fire_command (cmd-queue.c:600-614): `CMD_CLIENT_CFLAG` and
     // `CMD_CLIENT_TFLAG` without `CMD_CLIENT_CANFAIL` find the `-c` or `-t`
@@ -759,7 +758,7 @@ fn dispatch(
         "display-popup" => display_popup::exec(server, item, args, found),
         "show-prompt-history" => prompt_history::show(server, item, args),
         "clear-prompt-history" => prompt_history::clear(server, args),
-        other => Err(CmdError::NotImplemented(other.to_owned())),
+        other => unreachable!("command table row `{other}` has no dispatch arm"),
     }
 }
 

@@ -123,11 +123,11 @@ fn events_are_client_reads(events: &Events) -> bool {
         })
 }
 
+/// The options a pane's output is parsed under ([`Server::pane_input`]).
 #[expect(
     clippy::struct_excessive_bools,
-    reason = "independent client flags (CLIENT_*)"
+    reason = "independent pane input parse options, each read from its own option"
 )]
-/// The options a pane's output is parsed under ([`Server::pane_input`]).
 #[derive(Clone, Copy)]
 struct PaneInputOptions {
     /// DECRQSS / DECRQM 12 fall back to the pane's `cursor-style`
@@ -143,7 +143,7 @@ struct PaneInputOptions {
 }
 
 /// [`PaneInputOptions`] per pane, read again once any option changed
-/// ([`vtmux_core::options::OptionsStore::generation`]): seven lookups for
+/// ([`vtmux_core::options::OptionsStore::generation`]): eight lookups for
 /// every read of a pane were a tenth of an agent pane's server time.
 #[derive(Default)]
 struct PaneInputCache {

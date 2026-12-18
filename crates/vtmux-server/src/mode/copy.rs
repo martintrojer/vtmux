@@ -653,7 +653,6 @@ fn parse_args(name: &str, args: &[String]) -> Option<Args> {
         target: None,
         source: None,
         starts_server: false,
-        implemented: true,
     };
     let words: Vec<String> = std::iter::once(name.to_owned())
         .chain(args.iter().cloned())

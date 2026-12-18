@@ -3613,7 +3613,7 @@ struct AltModeScanner {
     /// `cursor` 1); `?47` and `?1047` do not.
     alt_cursor: bool,
     /// The pane has OSC 133 marks, so the erases that clear whole lines
-    /// (ED 1, ECH) end a scan for [`PaneTerm::erase_marks`].
+    /// (ED 1, ECH) end a scan for [`PaneTerm::drop_marks`].
     line_marks: bool,
     /// The count of the ECH ([`ScanEvent::EraseChars`]) that just ended.
     ech: u64,

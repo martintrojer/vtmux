@@ -560,7 +560,7 @@ mod tests {
     fn keys_after_a_mode_is_left_go_to_the_pane() {
         let (mut server, p, _, _, dir) = setup();
         server.reset_mode_all(p);
-        server.model.set_clock_mode(p);
+        server.enter_clock_mode(p);
         // No client: a clock's key callback does not run, the mode stays.
         assert_eq!(run(&mut server, p, &["x", "y"]), Ok(()));
         assert_eq!(server.model.panes[&p].modes.len(), 1);

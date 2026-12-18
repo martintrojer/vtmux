@@ -218,15 +218,6 @@ impl PaneMode for ClockMode {
 }
 
 impl Model {
-    /// `window_pane_set_mode` for clock mode: one already on top is left
-    /// alone, one further down comes to the top.
-    pub fn set_clock_mode(&mut self, p: PaneId) -> bool {
-        if !self.pane_may_enter(p, |m| matches!(m, Mode::Clock(_))) {
-            return false;
-        }
-        self.push_clock_mode(p)
-    }
-
     /// The rest of `window_pane_set_mode` for clock mode, after the check
     /// for it on top.
     fn push_clock_mode(&mut self, p: PaneId) -> bool {
