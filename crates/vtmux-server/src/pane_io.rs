@@ -11,7 +11,7 @@ use mio::{Interest, Registry, Token};
 #[derive(Debug)]
 pub struct PaneIo {
     master: std::fs::File,
-    out: Vec<u8>,
+    out: OutQueue,
     /// The pane is read (`EV_READ` on `wp->event`): off while every
     /// attached client is a control client that is behind
     /// (server-client.c `server_client_check_pane_buffer`).
@@ -21,6 +21,44 @@ pub struct PaneIo {
     armed: Cell<Option<Interest>>,
     /// What [`Self::read`] reads into, kept between reads.
     buf: Vec<u8>,
+}
+
+/// Bytes queued for the PTY: written from the front, which moves on rather
+/// than shifting the rest down at every partial write (a big paste the
+/// program reads slowly went quadratic so). The taken front is dropped
+/// once it is at least as long as what is left, so each byte moves at most
+/// once on average.
+#[derive(Debug, Default)]
+struct OutQueue {
+    buf: Vec<u8>,
+    /// Where the bytes not yet written start in `buf`.
+    head: usize,
+}
+
+impl OutQueue {
+    fn pending(&self) -> &[u8] {
+        &self.buf[self.head..]
+    }
+
+    fn is_empty(&self) -> bool {
+        self.head == self.buf.len()
+    }
+
+    fn push(&mut self, data: &[u8]) {
+        self.buf.extend_from_slice(data);
+    }
+
+    /// The PTY took the first `n` pending bytes.
+    fn consume(&mut self, n: usize) {
+        self.head = (self.head + n).min(self.buf.len());
+        if self.is_empty() {
+            self.buf.clear();
+            self.head = 0;
+        } else if self.head >= self.buf.len() - self.head {
+            self.buf.drain(..self.head);
+            self.head = 0;
+        }
+    }
 }
 
 /// The most [`PaneIo::read`] takes at once.
@@ -40,7 +78,7 @@ impl PaneIo {
     pub fn new(master: OwnedFd) -> Self {
         Self {
             master: std::fs::File::from(master),
-            out: Vec::new(),
+            out: OutQueue::default(),
             reading: Cell::new(true),
             armed: Cell::new(None),
             buf: Vec::new(),
@@ -133,29 +171,27 @@ impl PaneIo {
     /// program has not read): a live upgrade carries them.
     #[must_use]
     pub fn queued(&self) -> &[u8] {
-        &self.out
+        self.out.pending()
     }
 
     /// Queue bytes to write once the PTY takes them, without trying now
     /// (a live upgrade's carried queue, written from the loop).
     pub fn queue(&mut self, data: &[u8]) {
-        self.out.extend_from_slice(data);
+        self.out.push(data);
     }
 
     /// Queue bytes and try to write them now.
     pub fn write(&mut self, data: &[u8]) {
-        self.out.extend_from_slice(data);
+        self.out.push(data);
         self.flush();
     }
 
     /// Write as much queued output as the PTY takes.
     pub fn flush(&mut self) {
         while !self.out.is_empty() {
-            match self.master.write(&self.out) {
+            match self.master.write(self.out.pending()) {
                 Ok(0) => break,
-                Ok(n) => {
-                    self.out.drain(..n);
-                }
+                Ok(n) => self.out.consume(n),
                 Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
                 Err(_) => break,
             }
@@ -182,5 +218,81 @@ impl PaneIo {
     #[must_use]
     pub fn readable_bytes(&self) -> u64 {
         rustix::io::ioctl_fionread(&self.master).unwrap_or(0)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{OutQueue, PaneIo};
+    use std::io::Read as _;
+
+    #[test]
+    fn the_queue_writes_from_the_front_and_compacts() {
+        let mut q = OutQueue::default();
+        assert!(q.is_empty());
+        q.push(b"abcdefgh");
+        q.consume(2);
+        // 2 taken, 6 left: not compacted yet.
+        assert_eq!((q.pending(), q.head), (&b"cdefgh"[..], 2));
+        q.push(b"ij");
+        assert_eq!(q.pending(), b"cdefghij");
+        q.consume(3);
+        // 5 taken, 5 left: the front goes.
+        assert_eq!((q.pending(), q.head), (&b"fghij"[..], 0));
+        assert_eq!(q.buf, b"fghij");
+        q.consume(5);
+        assert!(q.is_empty());
+        assert_eq!((q.buf.len(), q.head), (0, 0));
+        // More than is pending (never from a write) empties it.
+        q.push(b"xy");
+        q.consume(9);
+        assert!(q.is_empty());
+    }
+
+    /// A 1 MB queue taken 7 bytes a write gives every byte, in order.
+    #[test]
+    fn small_partial_writes_take_every_byte_in_order() {
+        let mut q = OutQueue::default();
+        let data: Vec<u8> = (0..1 << 20).map(|i: u32| i.to_le_bytes()[0]).collect();
+        q.push(&data);
+        let mut taken = Vec::new();
+        while !q.is_empty() {
+            let n = q.pending().len().min(7);
+            taken.extend_from_slice(&q.pending()[..n]);
+            q.consume(n);
+        }
+        assert_eq!(taken, data);
+    }
+
+    /// A non-blocking peer that takes only part of a big write: the rest
+    /// stays queued, in order, and goes as the peer drains.
+    #[test]
+    fn a_partial_write_keeps_the_rest_in_order() {
+        let (ours, mut peer) = std::os::unix::net::UnixStream::pair().unwrap();
+        ours.set_nonblocking(true).unwrap();
+        let mut io = PaneIo::new(std::os::fd::OwnedFd::from(ours));
+        let data: Vec<u8> = (0..1 << 20)
+            .map(|i: u32| u8::try_from(i % 251).unwrap())
+            .collect();
+        io.write(&data);
+        assert!(
+            !io.queued().is_empty() && io.queued().len() < data.len(),
+            "the socket took some, not all"
+        );
+        let mut got = Vec::new();
+        let mut chunk = vec![0; 64 * 1024];
+        while got.len() < data.len() {
+            let n = peer.read(&mut chunk).unwrap();
+            got.extend_from_slice(&chunk[..n]);
+            io.flush();
+            let left = io.queued().len();
+            assert_eq!(
+                io.queued(),
+                &data[data.len() - left..],
+                "the rest, in order"
+            );
+        }
+        assert_eq!(io.queued(), b"");
+        assert_eq!(got, data);
     }
 }

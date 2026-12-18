@@ -241,11 +241,7 @@ impl FormatJobs {
     /// Returns the client whose status line to redraw: for a status format,
     /// at most once a second (`fj->last`).
     fn update(&mut self, id: FjId, buf: &mut Vec<u8>, now: i64) -> Option<ClientId> {
-        let mut line = None;
-        while let Some(next) = readline(buf) {
-            line = Some(next);
-        }
-        let line = line?;
+        let line = last_line(buf)?;
         let fj = self.fjs.get_mut(&id)?;
         fj.updated = true;
         fj.out = Some(vtmux_core::rawstr::from_vec(line));
@@ -283,6 +279,24 @@ fn readline(buf: &mut Vec<u8>) -> Option<Vec<u8>> {
             .count();
     let mut line: Vec<u8> = buf.drain(..end).collect();
     line.truncate(eol);
+    Some(line)
+}
+
+/// [`readline`] until it gives `None`, keeping the last line, in one pass
+/// rather than one shift of the rest per line: the line before the last
+/// run of CRs and LFs, which with everything before it is consumed.
+fn last_line(buf: &mut Vec<u8>) -> Option<Vec<u8>> {
+    let is_eol = |b: &u8| *b == b'\r' || *b == b'\n';
+    let last = buf.iter().rposition(is_eol)?;
+    // The run of CRs and LFs the last one ends; the line ends where it
+    // starts and begins after the run before it.
+    let end = buf[..last]
+        .iter()
+        .rposition(|b| !is_eol(b))
+        .map_or(0, |i| i + 1);
+    let start = buf[..end].iter().rposition(is_eol).map_or(0, |i| i + 1);
+    let line = buf[start..end].to_vec();
+    buf.drain(..=last);
     Some(line)
 }
 
@@ -528,6 +542,44 @@ mod tests {
         assert_eq!(readline(&mut b), Some(b"b".to_vec()));
         assert_eq!(readline(&mut b), None);
         assert_eq!(b, b"c");
+    }
+
+    /// `last_line` is `readline` run until it gives `None`, keeping the
+    /// last line: every buffer of up to 7 bytes of `a`, `b`, CR and LF.
+    #[test]
+    fn last_line_is_readline_to_the_end() {
+        fn by_readline(buf: &mut Vec<u8>) -> Option<Vec<u8>> {
+            let mut line = None;
+            while let Some(next) = readline(buf) {
+                line = Some(next);
+            }
+            line
+        }
+        const BYTES: [u8; 4] = *b"ab\r\n";
+        let mut checked = 0;
+        for len in 0..=7u32 {
+            for mut code in 0..4usize.pow(len) {
+                let mut buf = Vec::new();
+                for _ in 0..len {
+                    buf.push(BYTES[code % 4]);
+                    code /= 4;
+                }
+                let (mut a, mut b) = (buf.clone(), buf.clone());
+                assert_eq!(last_line(&mut a), by_readline(&mut b), "line of {buf:?}");
+                assert_eq!(a, b, "left of {buf:?}");
+                checked += 1;
+            }
+        }
+        assert_eq!(checked, (0..=7).map(|n| 4usize.pow(n)).sum::<usize>());
+        let mut b = b"a\r\nb\n\nc".to_vec();
+        assert_eq!(last_line(&mut b), Some(b"b".to_vec()));
+        assert_eq!(b, b"c");
+        let mut b = b"\r\n".to_vec();
+        assert_eq!(last_line(&mut b), Some(Vec::new()));
+        assert_eq!(b, b"");
+        let mut b = b"partial".to_vec();
+        assert_eq!(last_line(&mut b), None);
+        assert_eq!(b, b"partial");
     }
 
     #[test]

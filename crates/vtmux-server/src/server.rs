@@ -789,6 +789,9 @@ pub struct Server {
     /// Tests: every client draws alone ([`crate::render::share`] off).
     #[cfg(test)]
     pub(crate) sharing: crate::render::share::Sharing,
+    /// Tests: how many times [`Server::program_status_focus_scan`] ran.
+    #[cfg(test)]
+    pub(crate) focus_scans: usize,
     next_client: usize,
     /// The last command number handed out (cmd-queue.c `cmdq_next`'s
     /// static `number`): every fired command takes one.
@@ -838,6 +841,10 @@ pub struct Server {
     /// focus again until something changes them (`server_client_lost` runs
     /// no `window_update_focus`), so [`Server::update_focus_all`] skips them.
     focus_stale: std::collections::BTreeSet<WindowId>,
+    /// How many requests each client's terminal has yet to answer, over
+    /// every pane's queue ([`crate::term_queries`]); a client with none has
+    /// no entry.
+    pub(crate) client_requests: BTreeMap<ClientId, usize>,
     /// `wait-for` channels.
     pub waits: WaitChannels,
     /// The file operation a parked batch waits for (file.c `client_file`).
@@ -1089,6 +1096,7 @@ impl Server {
             shutdown: false,
             source_depths: BTreeMap::new(),
             focus_stale: std::collections::BTreeSet::new(),
+            client_requests: BTreeMap::new(),
             causes: Vec::new(),
             socket,
             poll,
@@ -1099,6 +1107,8 @@ impl Server {
             graphics_tick: None,
             #[cfg(test)]
             sharing: crate::render::share::Sharing::On,
+            #[cfg(test)]
+            focus_scans: 0,
             next_client: 0,
             cmd_number: 0,
             config,
@@ -3321,8 +3331,17 @@ impl Server {
     /// `session_set_current` and `window_set_active_pane` run
     /// `window_update_focus` for the windows they change when `focus-events`
     /// is on; looking at every window after a command finds the same changes.
+    ///
+    /// The D34 focus scan runs once, first: what the focus updates change
+    /// (pane focus flags, focus reports, queued events) is nothing it reads.
     pub(crate) fn update_focus_all(&mut self) {
         self.program_status_focus_scan();
+        // A window gone (killed, or its last link with its session) is
+        // never looked at again.
+        if !self.focus_stale.is_empty() {
+            let windows = &self.model.windows;
+            self.focus_stale.retain(|w| windows.contains_key(w));
+        }
         if self.model.number_option(TreeId::Server, "focus-events") == 0 {
             return;
         }
@@ -3334,7 +3353,7 @@ impl Server {
             .copied()
             .collect();
         for w in windows {
-            self.update_focus(Some(w));
+            self.update_focus_scanned(Some(w));
         }
     }
 
@@ -3347,13 +3366,18 @@ impl Server {
     /// `window_update_focus` (window.c:707-713): the window's active pane.
     pub(crate) fn update_focus(&mut self, w: Option<WindowId>) {
         self.program_status_focus_scan();
+        self.update_focus_scanned(w);
+    }
+
+    /// [`Self::update_focus`] after the focus scan has run.
+    fn update_focus_scanned(&mut self, w: Option<WindowId>) {
         let Some(p) = w
             .and_then(|w| self.model.windows.get(&w))
             .map(Window::active)
         else {
             return;
         };
-        if let Some(ev) = self.pane_focus(p) {
+        if let Some(ev) = self.pane_focus_scanned(p) {
             self.model.push_event(ev);
         }
     }
@@ -3364,6 +3388,11 @@ impl Server {
     /// (`?1004h`) and is the pane-focus-in/out event returned.
     pub(crate) fn pane_focus(&mut self, p: PaneId) -> Option<crate::events::Event> {
         self.program_status_focus_scan();
+        self.pane_focus_scanned(p)
+    }
+
+    /// [`Self::pane_focus`] after the focus scan has run.
+    fn pane_focus_scanned(&mut self, p: PaneId) -> Option<crate::events::Event> {
         let pane = self.model.panes.get(&p)?;
         if pane.exited {
             return None;
@@ -5709,6 +5738,9 @@ impl Server {
     /// control clients told.
     pub fn kill_window(&mut self, w: WindowId, renumber: bool) {
         let panes = self.model.kill_window(w, renumber);
+        if !self.model.windows.contains_key(&w) {
+            self.focus_stale.remove(&w);
+        }
         for pane in panes {
             self.close_pane_io(pane);
         }
@@ -6147,6 +6179,14 @@ impl Server {
         };
         // D34: the records go with a hook for the change to empty.
         self.program_status_change(p, crate::program_status::ProgramStatus::reset);
+        // input_free: the old program's requests go.
+        let gone = self
+            .model
+            .panes
+            .get_mut(&p)
+            .map(|pane| pane.requests.clear())
+            .unwrap_or_default();
+        self.requests_gone(gone);
         let extended_keys = self.model.extended_keys();
         let Some(pane) = self.model.panes.get_mut(&p) else {
             return fresh.map(|_| ());
@@ -6167,9 +6207,8 @@ impl Server {
         // grid_clear_lines: an erase, never into history (scroll-on-clear
         // is for the program's clears).
         pane.term.set_scroll_on_clear(false);
-        // input_free: the old program's requests go, and its grant of
-        // mode 2048 (D31) with it.
-        pane.requests.clear();
+        // input_free: its grant of mode 2048 (D31) goes with the old
+        // program's requests (above).
         pane.term.end_inband_resize();
         // D34: and its program status, grant and records.
         pane.term.set_program_status_granted(false);
@@ -6272,6 +6311,14 @@ impl Server {
     }
 
     pub(crate) fn close_pane_io(&mut self, mut pane: Pane) {
+        // input_free: the requests the pane's program had out go with it.
+        let gone = pane.requests.clear();
+        self.requests_gone(gone);
+        // Any window destroyed along with this pane (destroy-unattached,
+        // last-pane exit, kill-window, group-sync) leaves focus_stale too.
+        if !self.model.windows.contains_key(&pane.window) {
+            self.focus_stale.remove(&pane.window);
+        }
         // window_pane_destroy: window_pane_wait_finish and
         // spawn_editor_finish first.
         self.pane_wait_finish(&mut pane);
@@ -6576,6 +6623,10 @@ impl Server {
     /// whatever `focus-events` says, and a pane whose program is gone
     /// included. Acts on the gain only.
     pub(crate) fn program_status_focus_scan(&mut self) {
+        #[cfg(test)]
+        {
+            self.focus_scans += 1;
+        }
         for (p, on) in self.program_status_focus_now() {
             let Some(pane) = self.model.panes.get_mut(&p) else {
                 continue;
@@ -8141,6 +8192,160 @@ mod tests {
             .on_client_input(id, b"\x1b]4;3;rgb:0303/0000/0000\x1b\\")
             .unwrap();
         assert_eq!(out(&server), None, "answered");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// The per-client counts of requests out stay what the panes' queues
+    /// hold, and the decoders' `requests_out` with them, over every way a
+    /// request leaves: answered, dropped by a later reply, timed out, a
+    /// respawn, its pane killed, its client gone.
+    #[test]
+    fn request_counts_follow_every_way_a_request_leaves() {
+        use crate::server::snapshot::tests::ok;
+        use vtmux_vt::{OscEnd, Reply};
+        let (mut server, p, s, dir) = share_server("reqs");
+        let (id, _peer) = attach_test_client(&mut server, s, &dir);
+        // The replies to vtmux's own palette queries at attach.
+        let mut ours = Vec::new();
+        for i in 0..16 {
+            ours.extend_from_slice(format!("\x1b]4;{i};rgb:0000/0000/0000\x1b\\").as_bytes());
+        }
+        server.on_client_input(id, &ours).unwrap();
+        let ask = |server: &mut super::Server, p, index| {
+            server.pane_answers(
+                p,
+                vec![Reply::Palette {
+                    index,
+                    end: OscEnd::Bel,
+                }],
+            );
+        };
+        let check = |server: &super::Server, n: usize, what: &str| {
+            let count = server.client_requests.get(&id).copied().unwrap_or(0);
+            assert_eq!(count, n, "{what}");
+            if let Some(c) = server.clients.get(&id) {
+                assert_eq!(c.decoder.requests_out, n > 0, "{what}");
+            }
+            assert!(server.requests_out_exact(), "{what}");
+        };
+        check(&server, 0, "none yet");
+        ask(&mut server, p, 3);
+        server.pane_answers(p, vec![Reply::Bytes(b"behind".to_vec())]);
+        ask(&mut server, p, 5);
+        check(&server, 2, "two out, a reply queued between");
+        server
+            .on_client_input(id, b"\x1b]4;5;rgb:0505/0000/0000\x1b\\")
+            .unwrap();
+        check(&server, 0, "5 answered, 3 dropped before it");
+
+        ask(&mut server, p, 3);
+        check(&server, 1, "out again");
+        server.request_timers(Instant::now() + crate::term_queries::REQUEST_TIMEOUT * 2);
+        check(&server, 0, "timed out");
+
+        ask(&mut server, p, 3);
+        check(&server, 1, "out before the respawn");
+        let target = format!("%{}", p.0);
+        ok(
+            &mut server,
+            &dir,
+            &["respawn-pane", "-k", "-t", &target, "cat", "-"],
+        );
+        check(&server, 0, "respawned");
+
+        ok(
+            &mut server,
+            &dir,
+            &["split-window", "-d", "-t", &target, "cat", "-"],
+        );
+        let w = server.model.panes[&p].window;
+        let q = *server.model.windows[&w]
+            .panes
+            .panes
+            .iter()
+            .find(|x| **x != p)
+            .unwrap();
+        ask(&mut server, q, 1);
+        ask(&mut server, p, 2);
+        check(&server, 2, "one in each pane");
+        ok(
+            &mut server,
+            &dir,
+            &["kill-pane", "-t", &format!("%{}", q.0)],
+        );
+        check(&server, 1, "q's went with it");
+
+        ask(&mut server, p, 4);
+        check(&server, 2, "two in p");
+        server.drop_client(id);
+        assert!(
+            server.client_requests.is_empty(),
+            "the client's went with it"
+        );
+        assert!(server.requests_out_exact());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// With `focus-events` on, a command's focus update over every window
+    /// runs the D34 focus scan once, not once per window and pane; a direct
+    /// window or pane focus update still runs it.
+    #[test]
+    fn the_focus_scan_runs_once_per_focus_update_over_every_window() {
+        use crate::server::snapshot::tests::ok;
+        let (mut server, p, s, dir) = share_server("fscan");
+        let (id, _peer) = attach_test_client(&mut server, s, &dir);
+        server.clients.get_mut(&id).unwrap().focused = true;
+        ok(&mut server, &dir, &["set", "-s", "focus-events", "on"]);
+        for _ in 0..3 {
+            ok(&mut server, &dir, &["new-window", "-d", "cat", "-"]);
+        }
+        assert_eq!(server.model.windows.len(), 4);
+        server.focus_scans = 0;
+        server.update_focus_all();
+        assert_eq!(server.focus_scans, 1);
+        assert!(
+            server.model.panes[&p].focused,
+            "the client's pane is focused"
+        );
+        assert!(server.model.panes[&p].program_status.focused);
+        let w = server.model.panes[&p].window;
+        server.update_focus(Some(w));
+        assert_eq!(server.focus_scans, 2);
+        let _ = server.pane_focus(p);
+        assert_eq!(server.focus_scans, 3);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// The window a lost client was looking at stops being skipped once it
+    /// is gone, by `kill_window` or with its session: `focus_stale` keeps no
+    /// window that is not there.
+    #[test]
+    fn focus_stale_forgets_windows_that_are_gone() {
+        use crate::server::snapshot::tests::ok;
+        let (mut server, _, s, dir) = share_server("fstale");
+        ok(&mut server, &dir, &["new-window", "-d", "cat", "-"]);
+        let (id, _peer) = attach_test_client(&mut server, s, &dir);
+        let w = server.client_window(id).unwrap();
+        server.drop_client(id);
+        assert!(server.focus_stale.contains(&w));
+        server.kill_window(w, false);
+        assert!(server.focus_stale.is_empty(), "killed");
+
+        ok(&mut server, &dir, &["new", "-d", "-s", "b", "cat", "-"]);
+        let b = server
+            .model
+            .sessions
+            .iter()
+            .find(|(_, x)| x.name == "b")
+            .map(|(id, _)| *id)
+            .unwrap();
+        let (id, _peer) = attach_test_client(&mut server, b, &dir);
+        let w = server.client_window(id).unwrap();
+        server.drop_client(id);
+        assert!(server.focus_stale.contains(&w));
+        ok(&mut server, &dir, &["kill-session", "-t", "b"]);
+        assert!(!server.model.windows.contains_key(&w));
+        assert!(server.focus_stale.is_empty(), "gone with its session");
         std::fs::remove_dir_all(dir).unwrap();
     }
 

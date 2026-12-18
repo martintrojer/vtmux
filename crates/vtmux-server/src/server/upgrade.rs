@@ -1224,6 +1224,7 @@ impl Server {
             c.decoder.set_terminal(term);
         }
         c.decoder.set_queries(queries);
+        c.decoder.requests_out = self.client_requests.contains_key(&old);
         c.mouse = crate::mouse::ClientMouse::default();
         c.title = None;
         c.path = None;

@@ -152,9 +152,15 @@ impl PaneRequests {
         self.requests.front().map(|(t, _)| *t + REQUEST_TIMEOUT)
     }
 
-    /// `input_free`: a new program starts with none (respawn).
-    pub fn clear(&mut self) {
-        self.requests.clear();
+    /// `input_free`: a new program starts with none (respawn, a pane
+    /// destroyed). The clients the dropped requests went to, for
+    /// [`Server::requests_gone`].
+    #[must_use]
+    pub fn clear(&mut self) -> Vec<ClientId> {
+        self.requests
+            .drain(..)
+            .filter_map(|(_, r)| r.client())
+            .collect()
     }
 
     /// `PANE_THEMECHANGED` is set (`session_theme_changed`, a new window
@@ -461,24 +467,67 @@ impl Server {
     }
 
     fn add_request(&mut self, p: PaneId, r: Request) {
-        if let Some(pane) = self.model.panes.get_mut(&p) {
-            pane.requests.requests.push_back((Instant::now(), r));
+        let client = r.client();
+        let Some(pane) = self.model.panes.get_mut(&p) else {
+            return;
+        };
+        pane.requests.requests.push_back((Instant::now(), r));
+        if let Some(id) = client {
+            self.request_out(id);
         }
-        self.update_requests_out();
     }
 
-    /// Keep each client's decoder waiting longer while a request to it is
-    /// out (tty-keys.c:1002-1009, `!TAILQ_EMPTY(&c->input_requests)`).
-    fn update_requests_out(&mut self) {
-        let out: std::collections::BTreeSet<ClientId> = self
-            .model
-            .panes
-            .values()
-            .flat_map(|p| p.requests.requests.iter().filter_map(|(_, r)| r.client()))
-            .collect();
-        for (id, c) in &mut self.clients {
-            c.decoder.requests_out = out.contains(id);
+    /// A request to client `id` went out: from the first, its decoder waits
+    /// longer (tty-keys.c:1002-1009, `!TAILQ_EMPTY(&c->input_requests)`).
+    fn request_out(&mut self, id: ClientId) {
+        let n = self.client_requests.entry(id).or_insert(0);
+        *n += 1;
+        if let Some(c) = self.clients.get_mut(&id) {
+            c.decoder.requests_out = true;
         }
+    }
+
+    /// Requests to these clients (one entry per request) left their pane's
+    /// queue: answered, dropped, timed out or gone with the pane. A client
+    /// with none left stops waiting longer.
+    pub(crate) fn requests_gone(&mut self, gone: impl IntoIterator<Item = ClientId>) {
+        for id in gone {
+            debug_assert!(
+                self.client_requests.contains_key(&id),
+                "a request to {id:?} that was never counted"
+            );
+            let Some(n) = self.client_requests.get_mut(&id) else {
+                continue;
+            };
+            *n -= 1;
+            if *n == 0 {
+                self.client_requests.remove(&id);
+                if let Some(c) = self.clients.get_mut(&id) {
+                    c.decoder.requests_out = false;
+                }
+            }
+        }
+    }
+
+    /// Tests: the per-client counts are what the panes' queues hold.
+    #[cfg(test)]
+    pub(crate) fn requests_out_exact(&self) -> bool {
+        let mut want = std::collections::BTreeMap::<ClientId, usize>::new();
+        for pane in self.model.panes.values() {
+            for id in pane
+                .requests
+                .requests
+                .iter()
+                .filter_map(|(_, r)| r.client())
+            {
+                *want.entry(id).or_insert(0) += 1;
+            }
+        }
+        let decoders = self
+            .clients
+            .iter()
+            .all(|(id, c)| c.decoder.requests_out == want.contains_key(id));
+        want == self.client_requests && decoders
     }
 
     /// `input_request_reply` (input.c:3668-3711): a reply from client
@@ -508,6 +557,7 @@ impl Server {
             })
             .collect();
         mine.sort();
+        let mut gone = Vec::new();
         let mut found = None;
         let mut drop = Vec::new();
         for (_, p, i) in mine {
@@ -533,7 +583,9 @@ impl Server {
                 {
                     found = Some((fp, fi - 1));
                 }
-                pane.requests.requests.remove(i);
+                if let Some((_, r)) = pane.requests.requests.remove(i) {
+                    gone.extend(r.client());
+                }
             }
         }
         if let Some((p, at)) = found {
@@ -546,6 +598,7 @@ impl Server {
                     break;
                 }
                 let (_, r) = pane.requests.requests.pop_front().expect("front");
+                gone.extend(r.client());
                 match r {
                     Request::Queued(b) => out.extend_from_slice(&b),
                     r if popped == at => {
@@ -560,31 +613,30 @@ impl Server {
                 io.write(&out);
             }
         }
-        self.update_requests_out();
+        self.requests_gone(gone);
     }
 
     /// `input_request_timer_callback` (input.c:3521-3538): requests older
     /// than [`REQUEST_TIMEOUT`] go; the replies among them are written.
     pub(crate) fn request_timers(&mut self, now: Instant) {
-        let mut any = false;
+        let mut gone = Vec::new();
         for pane in self.model.panes.values_mut() {
             let mut out = Vec::new();
             while let Some((t, _)) = pane.requests.requests.front() {
                 if *t + REQUEST_TIMEOUT > now {
                     break;
                 }
-                any = true;
-                if let Some((_, Request::Queued(b))) = pane.requests.requests.pop_front() {
-                    out.extend_from_slice(&b);
+                match pane.requests.requests.pop_front() {
+                    Some((_, Request::Queued(b))) => out.extend_from_slice(&b),
+                    Some((_, r)) => gone.extend(r.client()),
+                    None => {}
                 }
             }
             if let Some(io) = pane.io.as_mut().filter(|_| !out.is_empty()) {
                 io.write(&out);
             }
         }
-        if any {
-            self.update_requests_out();
-        }
+        self.requests_gone(gone);
     }
 
     /// The soonest request timeout.
@@ -599,12 +651,15 @@ impl Server {
     /// `input_cancel_requests` (input.c:3713-3720): a client going drops
     /// the requests sent to it.
     pub(crate) fn cancel_requests(&mut self, id: ClientId) {
+        let mut cancelled = 0;
         for pane in self.model.panes.values_mut() {
+            let before = pane.requests.requests.len();
             pane.requests
                 .requests
                 .retain(|(_, r)| r.client() != Some(id));
+            cancelled += before - pane.requests.requests.len();
         }
-        self.update_requests_out();
+        self.requests_gone(std::iter::repeat_n(id, cancelled));
     }
 
     /// What client `id`'s terminal reported about itself: its colours,
