@@ -262,17 +262,28 @@ fn quote(s: &str) -> String {
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Outcome {
     Pass,
+    /// The script ran and exited non-zero.
     Fail(String),
+    /// The harness could not run the script (no tmpdir, spawn or wait error).
+    Error(String),
+    /// The script ran past `TIMEOUT` and was killed.
+    Timeout,
 }
 
 impl Outcome {
     fn passed(&self) -> bool {
         *self == Outcome::Pass
     }
+    /// A harness error or a timeout says nothing about what the script
+    /// checks, so it never counts as the expected failure of an `xfail`.
+    fn is_harness_failure(&self) -> bool {
+        matches!(self, Outcome::Error(_) | Outcome::Timeout)
+    }
     fn label(&self) -> &str {
         match self {
             Outcome::Pass => "pass",
-            Outcome::Fail(why) => why,
+            Outcome::Fail(why) | Outcome::Error(why) => why,
+            Outcome::Timeout => "timeout",
         }
     }
 }
@@ -416,6 +427,101 @@ fn reap_servers(tmux: &Path, script_pid: u32) {
     sweep_script_sockets(&reap::default_socket_dirs(), script_pid);
 }
 
+/// Pids of `tmux` processes in `ps` output (`pid args...` per line) whose
+/// global `-S <path>` or `-S<path>` flag (before the subcommand) names a
+/// socket strictly inside `tmpdir` (with no `..` component and no symlink
+/// escaping `tmpdir`), never `own`. Only the test's private directory matches:
+/// no real user socket, no pane command argument, nor another test's directory
+/// (`/tmp/vtr-1-1` vs `/tmp/vtr-1-10`).
+fn tmpdir_socket_pids(ps: &str, tmux: &Path, tmpdir: &Path, own: u32) -> Vec<u32> {
+    let tmux_str = tmux.to_string_lossy();
+    let real_tmp = tmpdir.canonicalize().ok();
+    let inside = |p: &str| {
+        let path = Path::new(p);
+        if !path.is_absolute()
+            || !path.starts_with(tmpdir)
+            || path == tmpdir
+            || path
+                .components()
+                .any(|c| matches!(c, std::path::Component::ParentDir))
+        {
+            return false;
+        }
+        // If tmpdir exists on disk, ensure no symlink along the path escapes it.
+        if let Some(ref real_root) = real_tmp {
+            let mut probe = path.to_path_buf();
+            while !probe.exists() {
+                if !probe.pop() {
+                    return false;
+                }
+            }
+            if let Ok(real_probe) = probe.canonicalize()
+                && !real_probe.starts_with(real_root)
+            {
+                return false;
+            }
+        }
+        true
+    };
+    reap::pids_where(ps, own, |args| {
+        let Some(rest) = args.strip_prefix(tmux_str.as_ref()) else {
+            return false;
+        };
+        if !rest.starts_with(' ') {
+            return false;
+        }
+        let words: Vec<&str> = rest.split_whitespace().collect();
+        let mut last_socket: Option<&str> = None;
+        let mut i = 0;
+        while i < words.len() {
+            let w = words[i];
+            if w == "--" || !w.starts_with('-') || w == "-" {
+                break;
+            }
+            let flags = &w[1..];
+            for (idx, ch) in flags.char_indices() {
+                let tail = &flags[idx + ch.len_utf8()..];
+                if ch == 'S' {
+                    last_socket = if tail.is_empty() {
+                        i += 1;
+                        words.get(i).copied()
+                    } else {
+                        Some(tail)
+                    };
+                    break;
+                } else if matches!(ch, 'c' | 'f' | 'L' | 'T') {
+                    // Global options taking an argument (rest of word or next word).
+                    if tail.is_empty() {
+                        i += 1;
+                    }
+                    break;
+                }
+            }
+            i += 1;
+        }
+        last_socket.is_some_and(inside)
+    })
+}
+
+/// Kill every server (and its pane programs) bound to a `-S` socket inside
+/// the private `tmpdir`: a daemonized server leaves the script's process
+/// group, and `-S` sockets carry no `-L` label to find it by. Also matches
+/// `tmpdir`'s real path (`/tmp` is `/private/tmp` on macOS).
+fn reap_tmpdir_servers(tmux: &Path, tmpdir: &Path) {
+    let mut dirs = vec![tmpdir.to_path_buf()];
+    if let Ok(real) = tmpdir.canonicalize()
+        && real != tmpdir
+    {
+        dirs.push(real);
+    }
+    let pids = reap::matching_tree(|ps| {
+        dirs.iter()
+            .flat_map(|d| tmpdir_socket_pids(ps, tmux, d, std::process::id()))
+            .collect()
+    });
+    reap::kill_pids(&pids);
+}
+
 /// The dead sockets in `dirs` whose label belongs to `script_pid`.
 fn sweep_script_sockets(dirs: &[PathBuf], script_pid: u32) {
     reap::sweep_sockets(dirs, |label| label_is_of(label, script_pid), false);
@@ -446,7 +552,7 @@ fn run_one(tmux: &Path, dir: &Path, logs: &Path, name: &str) -> Ran {
         .and_then(|t| {
             run_script(tmux, dir, logs, name, t, start, &mut script_pid).map_err(|e| e.to_string())
         })
-        .unwrap_or_else(|e| Outcome::Fail(format!("harness error: {e}")));
+        .unwrap_or_else(|e| Outcome::Error(format!("harness error: {e}")));
     if let Some(pid) = script_pid {
         // Before the reap: the servers it kills hold the script's PTYs.
         if !matches!(outcome, Outcome::Pass) {
@@ -455,6 +561,9 @@ fn run_one(tmux: &Path, dir: &Path, logs: &Path, name: &str) -> Ran {
         reap_servers(tmux, pid);
     }
     if let Ok(t) = &tmpdir {
+        // Daemonized servers on `-S` sockets inside the private tmpdir are
+        // found by neither the process group nor the `-L` label.
+        reap_tmpdir_servers(tmux, t);
         let _ = fs::remove_dir_all(t);
     }
     Ran {
@@ -486,6 +595,7 @@ fn run_script(
             .env("SHELL", "/bin/sh")
             .env("TEST_TMUX", tmux)
             .env("TMUX_TMPDIR", tmpdir)
+            .env("TMPDIR", tmpdir)
             .stdin(Stdio::null())
             .stdout(log.try_clone()?)
             .stderr(log)
@@ -504,7 +614,7 @@ fn run_script(
                 kill_group(child.id());
                 child.kill().ok();
                 child.wait()?;
-                return Ok(Outcome::Fail("timeout".into()));
+                return Ok(Outcome::Timeout);
             }
             thread::sleep(Duration::from_millis(25));
         }
@@ -809,6 +919,11 @@ fn judge(
             }
             continue;
         };
+        if r.outcome.is_harness_failure() {
+            // A harness error or timeout is never an expected or flaky result.
+            v.unexpected_fail.push(name.clone());
+            continue;
+        }
         let ok = r.outcome.passed();
         match (e.flaky, e.status == Status::Pass, ok) {
             (true, _, _) => v.flaky.push((name.clone(), ok)),
@@ -1030,6 +1145,79 @@ mod tests {
     use super::*;
     use crate::reap::ps;
     use std::os::unix::net::UnixListener;
+
+    #[test]
+    fn judge_never_counts_harness_failures_as_xfail() {
+        let all = vec!["a.sh".to_string(), "b.sh".to_string(), "c.sh".to_string()];
+        let expected: BTreeMap<String, Entry> = all
+            .iter()
+            .map(|n| {
+                let entry = Entry {
+                    status: Status::Xfail,
+                    flaky: false,
+                };
+                (n.clone(), entry)
+            })
+            .collect();
+        let ran = |name: &str, outcome| Ran {
+            name: name.to_string(),
+            outcome,
+            secs: 0.0,
+        };
+        let ran = [
+            ran("a.sh", Outcome::Fail("fail (exit status: 1)".into())),
+            ran("b.sh", Outcome::Timeout),
+            ran("c.sh", Outcome::Error("harness error: x".into())),
+        ];
+        let v = judge(&all, &ran, &expected, None);
+        assert_eq!(v.xfail, 1);
+        assert_eq!(v.unexpected_fail, ["b.sh", "c.sh"]);
+    }
+
+    #[test]
+    fn tmpdir_sockets_select_only_the_private_dir() {
+        let tmux = Path::new("/w/vtmux");
+        let tmp = Path::new("/tmp/vtr-7-1");
+        let ps = "  10 /w/vtmux -S /tmp/vtr-7-1/sock new -d\n\
+                  11 /w/vtmux -f /dev/null -S/tmp/vtr-7-1/dir/s new -d\n\
+                  12 /w/vtmux -S /tmp/vtr-7-10/sock new -d\n\
+                  13 /w/vtmux -S /tmp/vtmux-501/default new -d\n\
+                  14 /w/vtmux -S /tmp/vtr-7-1/../vtmux-501/default new -d\n\
+                  15 /w/vtmux -S /tmp/vtr-7-1 new -d\n\
+                  16 /w/vtmux -S /tmp/vtr-7-1/own new -d\n\
+                  17 /w/vtmux -L /tmp/vtr-7-1/x new -d\n\
+                  18 /w/vtmux -S relative/sock new -d\n\
+                  19 /w/vtmux new -d sh -c 'foo -S /tmp/vtr-7-1/sock'\n\
+                  20 /usr/bin/other -S /tmp/vtr-7-1/sock\n";
+        assert_eq!(tmpdir_socket_pids(ps, tmux, tmp, 16), [10, 11]);
+    }
+
+    /// A daemonized server on an `-S` socket in the private tmpdir leaves the
+    /// script's process group and carries no label; it is still reaped.
+    #[test]
+    fn script_leaves_no_tmpdir_socket_server() {
+        let base = workspace_root()
+            .join("target")
+            .join(format!("regress-sock-leak-{}", std::process::id()));
+        fs::create_dir_all(&base).unwrap();
+        let fake_tmux = Path::new("/usr/bin/true");
+        fs::write(
+            base.join("leak.sh"),
+            "(bash -c 'exec -a \"/usr/bin/true -S $TMUX_TMPDIR/s new\" sleep 1000' </dev/null >/dev/null 2>&1 &)\n\
+             echo \"$TMUX_TMPDIR\" >tmpdir\nsleep 0.3\nexit 1\n",
+        )
+        .unwrap();
+        let ran = run_one(fake_tmux, &base, &base, "leak.sh");
+        assert!(!ran.outcome.passed());
+        let tmpdir = fs::read_to_string(base.join("tmpdir")).unwrap();
+        let needle = format!("-S {}/s", tmpdir.trim());
+        let survived = ps().contains(&needle);
+        if survived {
+            reap_tmpdir_servers(fake_tmux, Path::new(tmpdir.trim()));
+        }
+        let _ = fs::remove_dir_all(&base);
+        assert!(!survived, "server survived: {needle}");
+    }
 
     #[test]
     fn judge_fails_selected_test_without_result() {

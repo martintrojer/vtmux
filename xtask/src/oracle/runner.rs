@@ -136,6 +136,19 @@ impl Activity {
     }
 }
 
+/// Why a `feed` step's `send-keys -l` failed, from its `cli_raw` result:
+/// `None` when it exited 0.
+fn feed_failure(pane: &str, raw: Option<&(String, String, i32)>) -> Option<String> {
+    match raw {
+        Some((_, _, 0)) => None,
+        Some((_, stderr, exit)) => Some(format!(
+            "feed to {pane}: send-keys exited {exit}: {}",
+            stderr.trim()
+        )),
+        None => Some(format!("feed to {pane}: send-keys timed out")),
+    }
+}
+
 fn spawn_reader(
     mut r: impl Read + Send + 'static,
     act: Arc<Activity>,
@@ -474,9 +487,12 @@ impl<'a> Runner<'a> {
                     let argv: Vec<String> = ["send-keys", "-t", &f.pane, "-l", &f.bytes]
                         .map(String::from)
                         .to_vec();
-                    match self.cli_raw(&argv, CLI_TIMEOUT)? {
-                        Some((_, _, 0)) => {}
-                        _ => self.cli(i, &argv, "feed")?,
+                    // Never run it again to record the failure: `send-keys -l`
+                    // may already have written to the pane.
+                    if let Some(why) =
+                        feed_failure(&f.pane, self.cli_raw(&argv, CLI_TIMEOUT)?.as_ref())
+                    {
+                        return Err(why);
                     }
                     self.expect_after = Some(self.act.total.load(Ordering::SeqCst));
                 }
@@ -1270,6 +1286,23 @@ mod tests {
         // From event 3 on, only the later marker counts.
         assert_eq!(reattach_cut(3, &split), Some((3, 7)));
         assert_eq!(reattach_cut(2, &split), Some((3, 7)));
+    }
+
+    /// A failed or timed-out feed is reported from its own result, so the
+    /// caller has no reason to run `send-keys -l` a second time.
+    #[test]
+    fn feed_failure_reports_the_first_result() {
+        let ok = Some((String::new(), String::new(), 0));
+        assert_eq!(feed_failure("%1", ok.as_ref()), None);
+        let bad = Some((String::new(), "can't find pane: %9\n".to_string(), 1));
+        assert_eq!(
+            feed_failure("%9", bad.as_ref()).as_deref(),
+            Some("feed to %9: send-keys exited 1: can't find pane: %9")
+        );
+        assert_eq!(
+            feed_failure("%1", None).as_deref(),
+            Some("feed to %1: send-keys timed out")
+        );
     }
 
     #[test]

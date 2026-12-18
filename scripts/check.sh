@@ -78,19 +78,31 @@ cargo xtask reap || true
 sockets_before=$(mktemp)
 logs=$(mktemp -d)
 pids=()
+guard_recorded=0
+guard_done=0
 # A suite still running in the background when the script stops (a failure,
 # a timeout, ^C) goes with it: each runs in a process group of its own.
+# If the script exits early (e.g. lint or prebuild failure under `set -e`),
+# still verify sockets and print any recorded skips before removing temp files.
 cleanup() {
   local pid
   for pid in ${pids[@]+"${pids[@]}"}; do
     kill -TERM -- "-$pid" 2>/dev/null || true
   done
+  if [ "$guard_recorded" = 1 ] && [ "$guard_done" = 0 ]; then
+    bash scripts/socket-guard.sh verify "$sockets_before" || true
+    if [ -s "${VTMUX_TEST_SKIPS:-}" ]; then
+      echo "check: $(wc -l <"$VTMUX_TEST_SKIPS" | tr -d ' ') test(s) skipped (not passed):"
+      sort "$VTMUX_TEST_SKIPS"
+    fi
+  fi
   rm -rf "$sockets_before" "$logs"
 }
 trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 bash scripts/socket-guard.sh record "$sockets_before"
+guard_recorded=1
 # Where a test that skips itself says so (crates/vtmux/tests/common, `skip`).
 export VTMUX_TEST_SKIPS="$logs/skips"
 # The published Ghostty fork is outside the workspace, including its tests.
@@ -173,6 +185,11 @@ if [ ${#builds[@]} -gt 0 ]; then
 fi
 names=()
 starts=()
+# The suites that failed, and the first failing exit status: a failure does
+# not skip the socket guard and the skip summary at the end, which say what
+# the failed run left behind.
+failed=""
+fail_status=0
 # Job control: a background job gets a process group of its own (and no
 # terminal to read: stdin is /dev/null).
 if [ "$parallel" = 1 ]; then set -m; fi
@@ -180,8 +197,13 @@ if [ "$parallel" = 1 ]; then set -m; fi
 # Bash 3.2 (macOS) has no negative array index, and set -u fails on an
 # empty array's "${a[@]}".
 suite() {
-  local name=$1 start
+  local name=$1 start status=0
   shift
+  # Serial runs stop at the first failure; the end of the script still runs.
+  if [ "$parallel" != 1 ] && [ -n "$failed" ]; then
+    echo "check: $name skipped (an earlier suite failed)" >&2
+    return 0
+  fi
   start=$(date +%s)
   if [ "$parallel" = 1 ]; then
     local log="$logs/${#names[@]}"
@@ -194,8 +216,14 @@ suite() {
     pids+=($!)
   else
     echo "check: $name"
-    "$@"
-    echo "check: $name passed in $(($(date +%s) - start)) s"
+    "$@" || status=$?
+    if [ "$status" = 0 ]; then
+      echo "check: $name passed in $(($(date +%s) - start)) s"
+    else
+      echo "check: $name FAILED (exit $status) in $(($(date +%s) - start)) s" >&2
+      failed="; $name"
+      fail_status=$status
+    fi
   fi
   names+=("$name")
   starts+=("$start")
@@ -218,7 +246,6 @@ if want replay-upgrade-1; then
   suite "oracle replay --upgrade-every 1" cargo xtask oracle replay --upgrade-every 1 --only "$upgrade_every_1"
 fi
 if [ "$parallel" = 1 ]; then
-  failed=""
   i=0
   while [ "$i" -lt "${#pids[@]}" ]; do
     status=0
@@ -226,17 +253,25 @@ if [ "$parallel" = 1 ]; then
     [ -s "$logs/$i.end" ] && end=$(cat "$logs/$i.end") || end=$(date +%s)
     echo "check: ==== ${names[$i]}: exit $status in $((end - ${starts[$i]})) s"
     cat "$logs/$i"
-    if [ "$status" != 0 ]; then failed="$failed; ${names[$i]}"; fi
+    if [ "$status" != 0 ]; then
+      failed="$failed; ${names[$i]}"
+      [ "$fail_status" != 0 ] || fail_status=$status
+    fi
     i=$((i + 1))
   done
-  if [ -n "$failed" ]; then
-    echo "check: failed: ${failed#; }" >&2
-    exit 1
-  fi
 fi
-bash scripts/socket-guard.sh verify "$sockets_before"
+# Also after a failed suite: a failed run may have leaked sockets, and its
+# skips are not passes either.
+guard_done=1
+guard_status=0
+bash scripts/socket-guard.sh verify "$sockets_before" || guard_status=$?
 if [ -s "$VTMUX_TEST_SKIPS" ]; then
   echo "check: $(wc -l <"$VTMUX_TEST_SKIPS" | tr -d ' ') test(s) skipped (not passed):"
   sort "$VTMUX_TEST_SKIPS"
 fi
+if [ -n "$failed" ]; then
+  echo "check: failed: ${failed#; }" >&2
+  exit "$fail_status"
+fi
+[ "$guard_status" = 0 ] || exit "$guard_status"
 echo "check: passed:${stages}"

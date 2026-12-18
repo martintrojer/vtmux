@@ -15,6 +15,11 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 target="${CARGO_TARGET_DIR:-$PWD/target}"
+# Absolute: the script `cd`s into the Ghostty tree before the cache is used.
+case "$target" in
+/*) ;;
+*) target=$PWD/$target ;;
+esac
 # The build script's OUT_DIR, from cargo's report of running it.
 out_dir=$(cargo build -p vtmux-ghostty-vt-sys --message-format=json 2>/dev/null |
   grep '"reason":"build-script-executed"' | grep 'vtmux-ghostty-vt-sys' |

@@ -53,7 +53,15 @@ EOF
   esac
   ;;
 *)
-  cargo build --release --locked -p vtmux
+  # A native build: the host rustc target must match $target, or the tarball
+  # would carry the host's binary under a foreign triple's name (including
+  # native musl hosts like Alpine asked for a gnu triple).
+  host_triple=$(rustc -vV | awk '/^host:/ { print $2 }')
+  if [ "$host_triple" != "$target" ]; then
+    echo "release-tarball.sh: target $target needs a native build, but rustc host is ${host_triple:-unknown}; build it on a matching host" >&2
+    exit 1
+  fi
+  env -u CARGO_BUILD_TARGET cargo build --release --locked -p vtmux
   bin=$target_dir/release/vtmux
   ;;
 esac
