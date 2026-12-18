@@ -283,6 +283,16 @@ impl Server {
             // options.c:1464-1466: session_update_history.
             self.model.update_history();
         }
+        if name == "default-terminal" {
+            // tty_set_italics (tty.c:728-744): `italics_as_standout` depends on
+            // `default-terminal`, changing how already-displayed italic cells
+            // are encoded without changing the cells themselves.
+            for c in self.clients.values_mut() {
+                if c.attached.is_some() {
+                    c.compositor.invalidate();
+                }
+            }
+        }
         // options.c:1471: recalculate_sizes, whose offset part is that
         // every view is worked out again (a status line that comes or goes
         // changes the area).

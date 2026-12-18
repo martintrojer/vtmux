@@ -2830,12 +2830,14 @@ impl Server {
     /// `options_push_changes` (options.c:1409-1475) for the drawing and
     /// sizing part: every window is fitted to its clients again
     /// (`recalculate_sizes`) and every attached client redrawn
-    /// (`server_redraw_client`).
+    /// (`server_redraw_client`). The compositor keeps its last frame so
+    /// unchanged pane rows are diffed away instead of re-emitted whole on
+    /// every `set-option` (such as polled `@user` options); an explicit
+    /// `refresh-client` invalidates it to repair an out-of-sync terminal.
     pub fn push_option_changes(&mut self) {
         self.recalculate_sizes();
         for c in self.clients.values_mut() {
             if c.attached.is_some() {
-                c.compositor.invalidate();
                 c.status.request_full_redraw();
             }
         }
@@ -9601,5 +9603,107 @@ mod tests {
             }
             std::fs::remove_dir_all(dir).unwrap();
         }
+    }
+
+    #[test]
+    fn set_option_diffs_instead_of_redrawing_unchanged_pane_rows() {
+        use crate::server::snapshot::tests::run;
+        let ok = |out: String, what: &str| {
+            assert!(out.contains("--exit Some(0)--"), "{what} failed: {out:?}");
+        };
+        let (mut server, p, s, _, dir) = setup();
+        // Leave the copy-mode `setup()` starts in so `pane_input` renders.
+        server.model.panes.get_mut(&p).unwrap().modes.clear();
+        let (id, mut peer) = attach_test_client(&mut server, s, &dir);
+        server.pane_input(p, b"hello-pane-body\r\nsecond-line", false);
+        ok(
+            run(&mut server, &dir, &["set-option", "-gq", "@tag", "initial"]),
+            "set @tag initial",
+        );
+        ok(
+            run(
+                &mut server,
+                &dir,
+                &["set-option", "-g", "status-right", "#{@tag}"],
+            ),
+            "set status-right",
+        );
+        let mut warmup = String::new();
+        for _ in 0..3 {
+            server.render_clients();
+            warmup.push_str(&String::from_utf8(frames(&mut server, id, &mut peer)).unwrap());
+        }
+        assert!(
+            warmup.contains("hello-pane-body") && warmup.contains("second-line"),
+            "pane body must be drawn before diff check: {warmup:?}"
+        );
+
+        // Updating a user option shown in the status line must update the
+        // status line without re-emitting unchanged pane rows.
+        ok(
+            run(&mut server, &dir, &["set-option", "-gq", "@tag", "updated"]),
+            "set @tag updated",
+        );
+        server.render_clients();
+        let diff = String::from_utf8(frames(&mut server, id, &mut peer)).unwrap();
+        assert!(diff.contains("updated"), "status update emitted: {diff:?}");
+        assert!(
+            !diff.contains("hello-pane-body") && !diff.contains("second-line"),
+            "unchanged pane rows must not be redrawn: {diff:?}"
+        );
+
+        // Updating an unused user option must emit nothing at all.
+        ok(
+            run(
+                &mut server,
+                &dir,
+                &["set-option", "-gq", "@unused", "value"],
+            ),
+            "set @unused",
+        );
+        server.render_clients();
+        assert_eq!(
+            frames(&mut server, id, &mut peer),
+            b"",
+            "no visible change should emit an empty frame"
+        );
+
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn default_terminal_option_reencodes_italics_on_attached_clients() {
+        use crate::server::snapshot::tests::run;
+        let (mut server, p, s, _, dir) = setup();
+        server.model.panes.get_mut(&p).unwrap().modes.clear();
+        let (id, mut peer) = attach_test_client(&mut server, s, &dir);
+        server.pane_input(p, b"\x1b[3mitalic-word\x1b[0m", false);
+        let mut initial = String::new();
+        for _ in 0..3 {
+            server.render_clients();
+            initial.push_str(&String::from_utf8(frames(&mut server, id, &mut peer)).unwrap());
+        }
+        assert!(
+            initial.contains("italic-word") && initial.contains("\x1b[3m"),
+            "initial frame should emit SGR 3 italics: {initial:?}"
+        );
+
+        let out = run(
+            &mut server,
+            &dir,
+            &["set-option", "-g", "default-terminal", "screen-256color"],
+        );
+        assert!(
+            out.contains("--exit Some(0)--"),
+            "set-option failed: {out:?}"
+        );
+        server.render_clients();
+        let redrawn = String::from_utf8(frames(&mut server, id, &mut peer)).unwrap();
+        assert!(
+            redrawn.contains("italic-word") && redrawn.contains("\x1b[7m"),
+            "changing default-terminal to screen-256color must re-emit italics as standout: {redrawn:?}"
+        );
+
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }
