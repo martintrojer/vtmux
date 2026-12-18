@@ -9273,7 +9273,7 @@ fn popup_emit(w: &World, a: &Attached, bytes: &[u8]) -> Vec<u8> {
     let mut opened = Command::new(&w.bin)
         .args(w.args())
         .args(["display-popup", "-c", &name, "-w", "20", "-h", "5"])
-        .arg(format!("cat {}; exec cat -", file.display()))
+        .arg(format!("cat {}; exec cat -", sh_quote(&file)))
         .env_clear()
         .envs(w.env())
         .stdout(std::process::Stdio::null())
@@ -10131,6 +10131,9 @@ fn graphics_range_is_freed_and_uploaded_again_after_an_upgrade() {
         "{:?}",
         String::from_utf8_lossy(&got)
     );
+    // Only the restored grant may admit the next image.
+    let off = w.cli(&["set", "-s", "vtmux-graphics", "off"]);
+    assert!(off.status.success(), "{off:?}");
     let before = a.bytes.lock().unwrap().len();
     let up = w.cli(&["vtmux-upgrade"]);
     assert!(up.status.success(), "{up:?}");

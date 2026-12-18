@@ -101,16 +101,21 @@ impl World {
         }
     }
 
-    /// Start `-L label -f /dev/null args...` in the background.
-    fn spawn(&self, args: &[&str]) -> std::process::Child {
-        Command::new(&self.bin)
-            .args(["-L", &self.label, "-f", "/dev/null"])
+    fn command(&self, args: &[&str]) -> Command {
+        let mut cmd = Command::new(&self.bin);
+        cmd.args(["-L", &self.label, "-f", "/dev/null"])
             .args(args)
             .current_dir(self.dir())
             .env_remove("TMUX")
             .env_remove("TMUX_PANE")
             .env("TMUX_TMPDIR", self.dir())
-            .env("SHELL", "/bin/sh")
+            .env("SHELL", "/bin/sh");
+        cmd
+    }
+
+    /// Start `-L label -f /dev/null args...` in the background.
+    fn spawn(&self, args: &[&str]) -> std::process::Child {
+        self.command(args)
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped())
@@ -312,17 +317,7 @@ impl World {
 
 impl Drop for World {
     fn drop(&mut self) {
-        common::teardown(self.dir(), &self.label, None, |args| {
-            let mut cmd = Command::new(&self.bin);
-            cmd.args(["-L", &self.label, "-f", "/dev/null"])
-                .args(args)
-                .current_dir(self.dir())
-                .env_remove("TMUX")
-                .env_remove("TMUX_PANE")
-                .env("TMUX_TMPDIR", self.dir())
-                .env("SHELL", "/bin/sh");
-            cmd
-        });
+        common::teardown(self.dir(), &self.label, None, |args| self.command(args));
     }
 }
 
@@ -3052,21 +3047,17 @@ fn kill_server_with_running_job() {
         runs.push(w.run(&["new", "-d", "-s", "again"]));
         runs.push(w.run(&["ls", "-F", "#S"]));
         // The pane's process is gone (a zombie counts as gone).
-        let pid: i32 = std::fs::read_to_string(&pidfile)
-            .expect("pane pid")
-            .trim()
-            .parse()
-            .expect("pid");
-        let gone = || {
-            std::fs::read_to_string(format!("/proc/{pid}/stat")).map_or(true, |stat| {
-                stat.rsplit(") ").next().is_some_and(|r| r.starts_with('Z'))
-            })
-        };
-        let begin = Instant::now();
-        while !gone() && begin.elapsed() < common::HANG {
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        runs.push(Run::seen(format!("pane gone: {}", gone())));
+        let pid =
+            common::parse_pid(&std::fs::read_to_string(&pidfile).expect("pane pid")).expect("pid");
+        common::wait("the pane process to exit", || {
+            let ps = Command::new(common::program("ps"))
+                .args(["-p", &pid.as_raw_nonzero().to_string(), "-o", "stat="])
+                .output()
+                .expect("ps");
+            // A failed ps alone is no evidence that the process is gone.
+            ps.stdout.trim_ascii_start().starts_with(b"Z")
+                || rustix::process::test_kill_process(pid) == Err(rustix::io::Errno::SRCH)
+        });
         w.wait_gone();
         runs
     });
@@ -5239,17 +5230,21 @@ fn save_buffer_to_a_slow_fifo_does_not_stall_the_server() {
                 .custom_flags(libc_o_nonblock())
                 .open(&fifo)
                 .unwrap();
-            let writer = w.spawn(&["save-buffer", "-b", "w", fifo.to_str().unwrap()]);
+            let mut writer = w.spawn(&["save-buffer", "-b", "w", fifo.to_str().unwrap()]);
             std::thread::sleep(Duration::from_millis(300));
-            let start = Instant::now();
-            out.push(w.run(&["display", "-p", "alive"]));
-            // A server stalled on the FIFO answers only once it is read,
-            // which is after this: any wait under that is load.
-            assert!(
-                start.elapsed() < common::HANG,
-                "display waited for the FIFO ({})",
-                w.bin.display()
-            );
+            let mut display = w.command(&["display", "-p", "alive"]);
+            let Some(reply) = common::output_within(&mut display, common::HANG) else {
+                // Release a blocked write even if the server itself owns it.
+                drop(reader);
+                let _ = writer.kill();
+                writer.wait().unwrap();
+                panic!("display waited for the FIFO ({})", w.bin.display());
+            };
+            out.push(Run {
+                stdout: String::from_utf8_lossy(&reply.stdout).into_owned(),
+                stderr: String::from_utf8_lossy(&reply.stderr).into_owned(),
+                code: reply.status.code().unwrap_or(-1),
+            });
             let mut got = Vec::new();
             let mut buf = [0u8; 8192];
             let deadline = Instant::now() + common::HANG;
@@ -5263,6 +5258,7 @@ fn save_buffer_to_a_slow_fifo_does_not_stall_the_server() {
                     Err(e) => panic!("{e}"),
                 }
             }
+            drop(reader);
             let done = writer.wait_with_output().unwrap();
             out.push(Run {
                 stdout: format!("{} bytes", got.len()),
@@ -6082,11 +6078,11 @@ fn orphaned_server_is_idle() {
             .code,
         0
     );
-    // A control client that goes away without detaching.
-    let mut control = w.spawn(&["-C", "attach", "-t", "rt"]);
-    std::thread::sleep(Duration::from_millis(500));
-    control.kill().expect("kill control client");
-    control.wait().expect("reap control client");
+    // Keep stdin open until the attached client is killed without detaching.
+    let mut control = Control::attach(&w, "rt");
+    control.sync();
+    control.child.kill().expect("kill control client");
+    control.child.wait().expect("reap control client");
     std::thread::sleep(Duration::from_millis(500));
     let before = cpu_time(pid);
     std::thread::sleep(Duration::from_secs(5));

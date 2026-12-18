@@ -9,8 +9,8 @@
 use std::str::FromStr;
 
 use super::{
-    Dir, FloatArgs, Layout, NamedLayout, PaneStatus, ResizeRequest, SetOpts, SplitRequest,
-    WindowPanes, percentage,
+    FloatArgs, Layout, NamedLayout, PaneStatus, ResizeRequest, SetOpts, SplitRequest, WindowPanes,
+    percentage,
 };
 use crate::cmd::{Args, parse_argv, strtonum};
 use crate::ids::{PaneId, WindowId};
@@ -432,5 +432,4 @@ fn named_layout_names_and_cycling() {
         NamedLayout::previous(Some(NamedLayout::EvenHorizontal)),
         NamedLayout::Tiled
     );
-    assert_eq!(Dir::LeftRight, Dir::LeftRight);
 }

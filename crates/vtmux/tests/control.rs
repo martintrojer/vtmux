@@ -985,7 +985,7 @@ fn refresh_client_new_layouts_format() {
 
 /// `wait-exit` (client.c:423, control.c `control_wait_exit`): after
 /// `%exit` the client keeps reading its input and exits at the first empty
-/// line, even one read together with the lines before it; without the
+/// line, ignoring a nonempty line first. Without the
 /// flag (or with it cleared) it exits at `%exit` (control-client-wait-exit.sh).
 #[test]
 fn wait_exit_lingers_until_an_empty_line() {
@@ -1005,11 +1005,15 @@ fn wait_exit_lingers_until_an_empty_line() {
             c.wait("%exit", |t| t.contains("%exit"));
             thread::sleep(Duration::from_millis(300));
             let waiting = c.child.try_wait().unwrap().is_none();
-            if waiting {
-                // A line, then the empty one, in one write.
-                let stdin = c.stdin.as_mut().unwrap();
-                stdin.write_all(b"a\n\n").unwrap();
-                stdin.flush().unwrap();
+            if flags == "wait-exit" {
+                assert!(waiting, "wait-exit client exited at %exit");
+                c.send("a");
+                thread::sleep(Duration::from_millis(300));
+                assert!(
+                    c.child.try_wait().unwrap().is_none(),
+                    "wait-exit client exited on a nonempty line"
+                );
+                c.send("");
                 let end = Instant::now() + WAIT;
                 while c.child.try_wait().unwrap().is_none() {
                     assert!(Instant::now() < end, "{flags}: still waiting");
@@ -1017,6 +1021,7 @@ fn wait_exit_lingers_until_an_empty_line() {
                 }
             }
             let (text, _, code) = c.close();
+            assert_eq!(code, 0, "{flags}: {text}");
             let tail: Vec<String> = normalise_guards(&text)
                 .into_iter()
                 .filter(|l| l.starts_with("%exit"))
