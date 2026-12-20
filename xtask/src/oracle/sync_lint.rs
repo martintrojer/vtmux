@@ -32,6 +32,13 @@
 
 use super::scenario::{Scenario, Step};
 
+/// `(scenario, 1-indexed step)` observations that intentionally verify no
+/// redraw occurred after a `run` (e.g. `status_msg_lazy` step 21 checks that
+/// `set -g status-interval 1` + inactive `resize-pane -Z` emit no bytes under
+/// D-082 before the 1 s status timer fires, so `settle { react = true }` would
+/// wait past the 1 s timer).
+const NO_DRAW_SCREENS: &[(&str, usize)] = &[("status_msg_lazy", 21)];
+
 /// Commands that only print state, whatever their flags.
 const QUERIES: &[&str] = &[
     "show-options",
@@ -265,16 +272,18 @@ pub fn races(sc: &Scenario) -> Vec<String> {
                 if let Some(r) = p.run
                     && p.input.is_none_or(|k| k <= r)
                 {
-                    let what = match step {
-                        Step::Screen(_) => "screen",
-                        Step::Title(_) => "title",
-                        _ => "progress",
-                    };
-                    out.push(format!(
-                        "step {n}: the {what} can be observed before the server has drawn \
-                         step {r}'s command: put {{ settle = {{ react = true }} }} or a \
-                         wait_screen before it"
-                    ));
+                    if !NO_DRAW_SCREENS.contains(&(sc.name.as_str(), n)) {
+                        let what = match step {
+                            Step::Screen(_) => "screen",
+                            Step::Title(_) => "title",
+                            _ => "progress",
+                        };
+                        out.push(format!(
+                            "step {n}: the {what} can be observed before the server has drawn \
+                             step {r}'s command: put {{ settle = {{ react = true }} }} or a \
+                             wait_screen before it"
+                        ));
+                    }
                     p.run = None;
                 }
                 p.settle(false);
