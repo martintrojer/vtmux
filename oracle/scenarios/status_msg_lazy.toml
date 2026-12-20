@@ -20,7 +20,7 @@ steps = [
   { screen = {} },
   { run = ["set", "-g", "status-interval", "1"] },
   { run = ["resize-pane", "-Z", "-t", "a:1"] },
-  { settle = { react = true } },
+  { settle = {} },
   { screen = {} },
   { settle = { react = true, quiet_ms = 1500 } },
   { screen = {} },

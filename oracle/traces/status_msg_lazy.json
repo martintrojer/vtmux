@@ -141,9 +141,7 @@
         ]
       },
       {
-        "settle": {
-          "react": true
-        }
+        "settle": {}
       },
       {
         "screen": {}
