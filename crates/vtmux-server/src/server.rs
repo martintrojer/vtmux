@@ -63,6 +63,9 @@ const EXIT_TIMEOUT: Duration = Duration::from_secs(10);
 /// How long a pane no client shows keeps its screen view after its last
 /// output ([`Server::release_hidden_screens`]).
 const HIDDEN_VIEW_IDLE: Duration = Duration::from_secs(1);
+/// How long after input was written to a pane its output is treated as an
+/// interactive echo and bypasses [`crate::render::FRAME_INTERVAL`] pacing.
+const INPUT_ECHO_WINDOW: Duration = Duration::from_millis(50);
 
 pub mod resume;
 pub mod snapshot;
@@ -827,10 +830,14 @@ pub struct Server {
     pub(crate) offset_due: std::collections::BTreeSet<WindowId>,
     /// Pane output some control client has not been sent yet.
     pub(crate) control_streams: crate::control_queue::Streams,
-    /// Panes whose output this turn started a burst (they were not in the
-    /// backlog): a key's echo or a prompt, not more of a flood. A frame
-    /// that shows one is not paced ([`crate::render::FRAME_INTERVAL`]).
+    /// Panes whose output this turn arrived shortly after input was written
+    /// to them ([`INPUT_ECHO_WINDOW`]): a key's echo, not streaming output.
+    /// A frame that shows one is not paced ([`crate::render::FRAME_INTERVAL`]).
     burst_started: std::collections::BTreeSet<PaneId>,
+    /// Panes that produced non-interactive PTY output this turn (not in the
+    /// backlog and outside [`INPUT_ECHO_WINDOW`]): paced by
+    /// [`crate::render::FRAME_INTERVAL`] so high-rate small writes coalesce.
+    output_burst: std::collections::BTreeSet<PaneId>,
     /// Panes that fired `pane-activity` this turn (`PANE_ACTIVITY`, cleared
     /// in `server_client_loop`, server-client.c:1940).
     activity_fired: std::collections::BTreeSet<PaneId>,
@@ -1140,6 +1147,7 @@ impl Server {
             offset_due: std::collections::BTreeSet::new(),
             control_streams: crate::control_queue::Streams::default(),
             burst_started: std::collections::BTreeSet::new(),
+            output_burst: std::collections::BTreeSet::new(),
             activity_fired: std::collections::BTreeSet::new(),
             mode_drawn: std::collections::BTreeSet::new(),
             pending_exits: Vec::new(),
@@ -1313,6 +1321,7 @@ impl Server {
             && self.model.redraw_panes.is_empty()
             && self.offset_due.is_empty()
             && self.burst_started.is_empty()
+            && self.output_burst.is_empty()
             && self.mode_drawn.is_empty()
             && !self
                 .clients
@@ -3589,6 +3598,7 @@ impl Server {
                 && let Some(io) = o.io.as_mut()
             {
                 io.queue(&bytes);
+                o.last_input_at = Some(Instant::now());
                 self.pane_writes.insert(other);
             }
         }
@@ -3604,6 +3614,7 @@ impl Server {
         };
         if let Some(io) = pane.io.as_mut().filter(|_| !pane.input_off) {
             io.queue(bytes);
+            pane.last_input_at = Some(Instant::now());
             self.pane_writes.insert(p);
         }
     }
@@ -3637,6 +3648,7 @@ impl Server {
         self.format_jobs_flush();
         self.model.redraw_panes.clear();
         self.burst_started.clear();
+        self.output_burst.clear();
         self.activity_fired.clear();
         self.mode_drawn.clear();
     }
@@ -4354,25 +4366,37 @@ impl Server {
 
     /// `server_client_check_redraw` (server-client.c:2532-2558): while the
     /// client's terminal still has output to write (`queued`), defer the
-    /// frame; the client's `FrameAck` turns the loop and lands here again. A
-    /// flood is then drawn at the rate the terminal takes it, and while a
-    /// pane still has output waiting (the backlog) at most once per
-    /// [`crate::render::FRAME_INTERVAL`], not once per pane read, unless the
-    /// frame also shows a change the flood did not make
-    /// ([`Self::urgent_change`]). A pane's
+    /// frame; the client's `FrameAck` turns the loop and lands here again.
+    /// Streaming PTY output (a pane in `backlog` or `output_burst`) is drawn
+    /// at most once per [`crate::render::FRAME_INTERVAL`], not once per pane
+    /// read, unless the frame also shows an interactive echo or non-output
+    /// change ([`Self::urgent_change`]) or pending passthrough. A pane's
     /// `PANE_REDRAW` (cleared at the end of this turn) becomes
     /// `CLIENT_REDRAWWINDOW`, as tmux's deferred redraw does.
     fn defer_frame(&mut self, id: ClientId, s: SessionId, queued: usize) -> bool {
-        let flood = !self.backlog.is_empty();
-        let urgent = self.urgent_change(id, s);
+        let output = self.model.current_of(s).is_some_and(|(_, w, _)| {
+            self.output_burst
+                .iter()
+                .any(|p| self.model.panes.get(p).is_some_and(|x| x.window == w))
+        });
+        let passthrough = self
+            .clients
+            .get(&id)
+            .is_some_and(|c| !c.passthrough.is_empty());
+        let flood = !self.backlog.is_empty() || output;
+        let urgent = self.urgent_change(id, s) || passthrough;
         let Some(client) = self.clients.get_mut(&id) else {
             return true;
         };
         if urgent {
             client.compositor.expedite();
         }
-        if queued == 0 && client.compositor.paced(Instant::now(), flood) {
-            return false;
+        if queued == 0 {
+            if client.compositor.paced(Instant::now(), flood) {
+                return false;
+            }
+        } else if flood {
+            client.compositor.hold();
         }
         let pane_redraw = self.model.current_of(s).is_some_and(|(_, w, _)| {
             self.model
@@ -4395,7 +4419,7 @@ impl Server {
         let Some(client) = self.clients.get(&id) else {
             return false;
         };
-        if client.status.redraw_pending() {
+        if client.status.redraw_pending() || !self.model.redraws.is_empty() {
             return true;
         }
         self.model
@@ -6046,6 +6070,7 @@ impl Server {
             changed: false,
             unseen_changes: false,
             output_at: None,
+            last_input_at: None,
             // tmux's first check_window_name runs the turn it forked, when
             // #{pane_current_command} is still the forked server ("tmux")
             // or the shell before it execs: a race that goes differently
@@ -6528,6 +6553,9 @@ impl Server {
         let now = Instant::now();
         pane.compress.observe(&pane.term, now);
         pane.output_at = Some(now);
+        let echo = pane
+            .last_input_at
+            .is_some_and(|t| now.saturating_duration_since(t) < INPUT_ECHO_WINDOW);
         let entered_alternate = !alternate && pane.term.alternate_on();
         // input.c:2725-2740: a new title (OSC 0/2) or path
         // (OSC 7) redraws the status of the window's sessions.
@@ -6577,7 +6605,11 @@ impl Server {
                 .redraw(crate::model::Redraw::WindowBorders(window));
         }
         if !flooding {
-            self.burst_started.insert(p);
+            if echo {
+                self.burst_started.insert(p);
+            } else {
+                self.output_burst.insert(p);
+            }
         }
         if redraw {
             self.model.redraw_panes.insert(p);
@@ -8006,6 +8038,152 @@ mod tests {
         let other = vtmux_core::ids::WindowId(w.0 + 1);
         server.burst_started.insert(p);
         assert!(!server.unpaced_change_in(other), "another window's pane");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// High-rate non-interactive PTY output coalesces redraws to
+    /// `FRAME_INTERVAL` and schedules `compositor.due()` so the final frame
+    /// flushes once the interval elapses.
+    #[test]
+    fn high_rate_pty_output_coalesces_and_flushes_via_timer() {
+        use vtmux_core::protocol::ServerMsg;
+
+        let (mut server, p, s, dir) = share_server("pace-coalesce");
+        let (cid, mut peer) = attach_test_client(&mut server, s, &dir);
+        let drain_frames = |server: &mut super::Server, peer: &mut mio::net::UnixStream| {
+            let msgs = crate::server::snapshot::tests::messages(server, cid, peer);
+            // Acknowledge any sent frames so queued bytes return to 0.
+            server.clients.get_mut(&cid).unwrap().unacked.bytes = 0;
+            msgs.into_iter()
+                .filter_map(|m| match m {
+                    ServerMsg::Frame(b) => Some(b),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+
+        // Drain startup messages, then send and acknowledge the initial attach frame.
+        let _ = drain_frames(&mut server, &mut peer);
+        server.render_and_exit();
+        assert_eq!(
+            drain_frames(&mut server, &mut peer).len(),
+            1,
+            "initial attach frame"
+        );
+
+        // Multiple rapid non-typed PTY writes within FRAME_INTERVAL coalesce:
+        // the compositor defers them and arms `due()` so the timer wakes the loop.
+        for i in 0..10 {
+            let line = format!("line-{i}\r\n");
+            server.pane_input(p, line.as_bytes(), false);
+            server.render_and_exit();
+        }
+        let deferred = drain_frames(&mut server, &mut peer);
+        assert!(
+            deferred.is_empty(),
+            "rapid non-typed PTY output within FRAME_INTERVAL should coalesce, got {} frame(s)",
+            deferred.len()
+        );
+        assert!(
+            server.clients[&cid].compositor.due().is_some(),
+            "deferred frame must arm compositor.due() for timer flush"
+        );
+        assert!(
+            server.timers_timeout().is_some(),
+            "deferred frame must appear in timers_timeout()"
+        );
+
+        // Once FRAME_INTERVAL elapses, the timer fires and flushes the final frame.
+        std::thread::sleep(crate::render::FRAME_INTERVAL + std::time::Duration::from_millis(2));
+        assert!(
+            server.timers_due(),
+            "timer should be due after FRAME_INTERVAL"
+        );
+        server.render_and_exit();
+        let flushed = drain_frames(&mut server, &mut peer);
+        assert_eq!(
+            flushed.len(),
+            1,
+            "final coalesced frame must flush on timer"
+        );
+        assert!(
+            String::from_utf8_lossy(&flushed[0]).contains("line-9"),
+            "flushed frame must contain the final output"
+        );
+        assert_eq!(server.clients[&cid].compositor.due(), None);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Output arriving in a pane that recently received input (echo) and
+    /// command/status redraws bypass `FRAME_INTERVAL` pacing immediately.
+    #[test]
+    fn typed_pane_echo_and_status_redraw_bypass_pacing() {
+        use vtmux_core::protocol::ServerMsg;
+
+        let (mut server, p, s, dir) = share_server("pace-echo");
+        let (cid, mut peer) = attach_test_client(&mut server, s, &dir);
+        let drain_frames = |server: &mut super::Server, peer: &mut mio::net::UnixStream| {
+            let msgs = crate::server::snapshot::tests::messages(server, cid, peer);
+            server.clients.get_mut(&cid).unwrap().unacked.bytes = 0;
+            msgs.into_iter()
+                .filter_map(|m| match m {
+                    ServerMsg::Frame(b) => Some(b),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+
+        let _ = drain_frames(&mut server, &mut peer);
+        server.render_and_exit();
+        assert_eq!(
+            drain_frames(&mut server, &mut peer).len(),
+            1,
+            "initial attach frame"
+        );
+
+        // Simulate recent keyboard input to pane `p`: echo must render immediately.
+        server.model.panes.get_mut(&p).unwrap().last_input_at = Some(std::time::Instant::now());
+        server.pane_input(p, b"echo-char", false);
+        server.render_and_exit();
+        let echo_frames = drain_frames(&mut server, &mut peer);
+        assert_eq!(
+            echo_frames.len(),
+            1,
+            "typed-in pane echo must bypass pacing"
+        );
+        assert!(
+            String::from_utf8_lossy(&echo_frames[0]).contains("echo-char"),
+            "echo frame must contain typed output"
+        );
+
+        // Expire the echo window, defer a non-typed burst, then trigger a
+        // status/command redraw: the status redraw must bypass pacing at once.
+        server.model.panes.get_mut(&p).unwrap().last_input_at = None;
+        server.pane_input(p, b"stream-1", false);
+        server.render_and_exit();
+        assert_eq!(
+            drain_frames(&mut server, &mut peer).len(),
+            0,
+            "non-typed stream within FRAME_INTERVAL should defer"
+        );
+
+        server
+            .clients
+            .get_mut(&cid)
+            .unwrap()
+            .status
+            .request_window_redraw();
+        server.render_and_exit();
+        let cmd_frames = drain_frames(&mut server, &mut peer);
+        assert_eq!(
+            cmd_frames.len(),
+            1,
+            "command/window redraw must bypass pacing"
+        );
+        assert!(
+            String::from_utf8_lossy(&cmd_frames[0]).contains("stream-1"),
+            "command redraw frame must include pending pane output"
+        );
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -10081,6 +10259,16 @@ mod tests {
                     .clear_message();
             }
             for _ in 0..3 {
+                if let Some(due) = clients
+                    .iter()
+                    .filter_map(|w| server.clients.get(&w.id)?.compositor.due())
+                    .max()
+                {
+                    let wait = due.saturating_duration_since(Instant::now());
+                    if !wait.is_zero() {
+                        std::thread::sleep(wait);
+                    }
+                }
                 draw_turn(&mut server);
                 for w in &mut clients {
                     w.term.feed(&frames(&mut server, w.id, &mut w.peer));
