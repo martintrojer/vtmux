@@ -755,6 +755,10 @@ pub struct NewWindow<'a> {
     pub empty: bool,
 }
 
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent server state flags"
+)]
 pub struct Server {
     pub model: Model,
     pub info: ServerInfo,
@@ -841,6 +845,10 @@ pub struct Server {
     pub(crate) offset_due: std::collections::BTreeSet<WindowId>,
     /// Pane output some control client has not been sent yet.
     pub(crate) control_streams: crate::control_queue::Streams,
+    /// Whether the last full [`Self::pane_reads`] sweep left any pane held
+    /// for a control client. Keeps `pane_reads` running after the last
+    /// control client drops so held panes resume reading immediately.
+    any_pane_held: bool,
     /// Panes whose output this turn arrived shortly after input was written
     /// to them ([`INPUT_ECHO_WINDOW`]): a key's echo, not streaming output.
     /// A frame that shows one is not paced ([`crate::render::FRAME_INTERVAL`]).
@@ -1160,6 +1168,7 @@ impl Server {
             backlog: std::collections::BTreeSet::new(),
             offset_due: std::collections::BTreeSet::new(),
             control_streams: crate::control_queue::Streams::default(),
+            any_pane_held: false,
             burst_started: std::collections::BTreeSet::new(),
             output_burst: std::collections::BTreeSet::new(),
             activity_fired: std::collections::BTreeSet::new(),
@@ -1260,10 +1269,12 @@ impl Server {
             self.run_alerts();
             self.key_timers(Instant::now());
             self.jobs_timers(Instant::now());
-            self.copy_refresh_timers(Instant::now());
-            self.copy_drag_timers(Instant::now());
-            self.clock_timers(Instant::now());
-            self.panes_timers(Instant::now());
+            if self.any_pane_in_mode() {
+                self.copy_refresh_timers(Instant::now());
+                self.copy_drag_timers(Instant::now());
+                self.clock_timers(Instant::now());
+                self.panes_timers(Instant::now());
+            }
             self.model.scrollbar_timers(Instant::now());
             self.sync_timers(Instant::now());
             self.request_timers(Instant::now());
@@ -1285,9 +1296,11 @@ impl Server {
             // server_client_loop (server-client.c:1945-1949).
             self.send_theme_updates();
             self.apply_redraws();
-            self.tree_updates();
-            self.switch_resizes();
-            self.tree_draws();
+            if self.any_pane_in_mode() {
+                self.tree_updates();
+                self.switch_resizes();
+                self.tree_draws();
+            }
             self.render_and_exit();
             self.send_pane_resizes();
             // Full turns process timers/queues/rendering too; only the
@@ -6959,11 +6972,20 @@ impl Server {
         self.model.push_event(ev);
     }
 
+    /// Whether any pane currently has at least one mode on its stack.
+    fn any_pane_in_mode(&self) -> bool {
+        self.model.panes.values().any(|p| !p.modes.is_empty())
+    }
+
     /// `server_client_check_pane_buffer`'s end (server-client.c:2113-2124),
     /// each loop turn: a pane is read unless only control clients that
     /// are behind would get its output, so its program blocks on its
     /// terminal instead of the server holding what it writes.
     fn pane_reads(&mut self) {
+        if !self.any_pane_held && !self.clients.values().any(|c| c.control.is_some()) {
+            return;
+        }
+        let mut any_held = false;
         let panes: Vec<(PaneId, WindowId)> = self
             .model
             .panes
@@ -6972,7 +6994,9 @@ impl Server {
             .map(|(&p, x)| (p, x.window))
             .collect();
         for (p, w) in panes {
-            let on = !self.control_holds_pane(p, w);
+            let held = self.control_holds_pane(p, w);
+            any_held |= held;
+            let on = !held;
             let Some(io) = self.model.panes.get(&p).and_then(|x| x.io.as_ref()) else {
                 continue;
             };
@@ -6984,6 +7008,7 @@ impl Server {
                 }
             }
         }
+        self.any_pane_held = any_held;
     }
 
     /// `input_exit_rename` (input.c:2825-2855): `ESC k name ST` from pane
@@ -7339,23 +7364,25 @@ impl Server {
     /// name (`window_set_name(w, name, 1)`).
     fn check_window_names(&mut self) {
         let now = Instant::now();
-        let windows: Vec<_> = self.model.windows.keys().copied().collect();
-        for w in windows {
-            let Some(window) = self.model.windows.get(&w) else {
-                continue;
-            };
+        let candidates: Vec<(WindowId, PaneId)> = self
+            .model
+            .windows
+            .iter()
+            .filter_map(|(&w, window)| {
+                let active = window.active();
+                let pane = self.model.panes.get(&active)?;
+                if !pane.changed || pane.last_rename.is_some_and(|t| now - t < NAME_INTERVAL) {
+                    return None;
+                }
+                Some((w, active))
+            })
+            .collect();
+        for (w, active) in candidates {
             if self
                 .model
                 .number_option(TreeId::Window(w), "automatic-rename")
                 == 0
             {
-                continue;
-            }
-            let active = window.active();
-            let Some(pane) = self.model.panes.get(&active) else {
-                continue;
-            };
-            if !pane.changed || pane.last_rename.is_some_and(|t| now - t < NAME_INTERVAL) {
                 continue;
             }
             // format_window_name: FORMAT_WINDOW with no session or winlink.
@@ -11855,6 +11882,121 @@ mod tests {
             b2_before + 1,
             "bystander 2 skipped once window-style is plain"
         );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A pane held by a stalled control client must resume reading
+    /// immediately on the next `pane_reads` sweep after that control client
+    /// is dropped, even though no control clients remain.
+    #[test]
+    fn pane_reads_resumes_after_stalled_control_client_drops() {
+        use super::snapshot::tests as st;
+        use vtmux_core::protocol::ControlMode;
+
+        let dir = st::temp_dir("pane-reads-resume");
+        let mut server = st::server(&dir);
+        st::ok(
+            &mut server,
+            &dir,
+            &["new-session", "-d", "-s", "s", "cat", "-"],
+        );
+        let attach = st::hello(
+            &["attach-session", "-t", "s"],
+            &dir,
+            None,
+            ControlMode::Control,
+        );
+        let (cid, mut peer) = st::connect(&mut server, attach);
+        st::messages(&mut server, cid, &mut peer);
+
+        let p = *server.model.panes.keys().next().expect("pane");
+        assert!(server.model.panes[&p].io.as_ref().unwrap().reading());
+        assert!(!server.any_pane_held);
+
+        // Stall the control client past BUFFER_LOW so `control_holds_pane`
+        // holds the pane.
+        server.clients.get_mut(&cid).unwrap().out.bytes = crate::control_queue::BUFFER_LOW;
+        server.pane_reads();
+        assert!(
+            !server.model.panes[&p].io.as_ref().unwrap().reading(),
+            "pane should be held while the sole control client is stalled"
+        );
+        assert!(server.any_pane_held);
+
+        // Drop the stalled control client; no control clients remain.
+        server.drop_client(cid);
+        server.close_dropped();
+        assert!(!server.clients.values().any(|c| c.control.is_some()));
+
+        // `pane_reads` must still sweep once to unhold the pane and queue it
+        // in `backlog`, then clear `any_pane_held`.
+        server.pane_reads();
+        assert!(
+            server.model.panes[&p].io.as_ref().unwrap().reading(),
+            "pane must resume reading immediately after stalled control client drops"
+        );
+        assert!(server.backlog.contains(&p));
+        assert!(!server.any_pane_held);
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Turning `automatic-rename` off must not clear the active pane's
+    /// `changed` flag, so turning it back on still performs the pending
+    /// rename.
+    #[test]
+    fn check_window_names_preserves_changed_when_automatic_rename_off() {
+        use super::snapshot::tests as st;
+
+        let dir = st::temp_dir("auto-rename-off");
+        let mut server = st::server(&dir);
+        st::ok(
+            &mut server,
+            &dir,
+            &["new-session", "-d", "-s", "s", "cat", "-"],
+        );
+        let w = *server.model.windows.keys().next().expect("window");
+        let active = server.model.windows[&w].active();
+
+        st::ok(
+            &mut server,
+            &dir,
+            &["set-window-option", "-t", "s:0", "automatic-rename", "off"],
+        );
+        st::ok(
+            &mut server,
+            &dir,
+            &[
+                "set-window-option",
+                "-t",
+                "s:0",
+                "automatic-rename-format",
+                "renamed-now",
+            ],
+        );
+        server.model.set_window_name(w, "manual");
+        if let Some(pane) = server.model.panes.get_mut(&active) {
+            pane.changed = true;
+            pane.last_rename = None;
+        }
+
+        // With automatic-rename off: window name stays "manual" and
+        // `changed` remains true.
+        server.check_window_names();
+        assert_eq!(server.model.windows[&w].name, "manual");
+        assert!(server.model.panes[&active].changed);
+
+        // Turn automatic-rename back on: the preserved `changed` flag
+        // triggers the rename immediately.
+        st::ok(
+            &mut server,
+            &dir,
+            &["set-window-option", "-t", "s:0", "automatic-rename", "on"],
+        );
+        server.check_window_names();
+        assert_eq!(server.model.windows[&w].name, "renamed-now");
+        assert!(!server.model.panes[&active].changed);
+
         let _ = std::fs::remove_dir_all(dir);
     }
 }
