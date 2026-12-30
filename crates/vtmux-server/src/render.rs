@@ -366,6 +366,10 @@ pub struct WindowCache {
     /// to tell the skip from the compositor's own empty diff.
     #[cfg(test)]
     pub skipped: std::cell::Cell<u32>,
+    /// Bystander clients skipped before drawing on a pane-output-only turn,
+    /// for tests to verify zero redundant rendering of idle clients.
+    #[cfg(test)]
+    pub bystander_skipped: std::cell::Cell<u32>,
     /// Drawings this client took from another ([`share`]), frames it drew
     /// and found another's, and plain frames it took without drawing them.
     #[cfg(test)]

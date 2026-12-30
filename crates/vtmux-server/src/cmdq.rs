@@ -630,6 +630,7 @@ impl Server {
             if progressed {
                 // A command may change anything a frame shows.
                 self.turn_work += 1;
+                self.non_pane_work += 1;
             }
             if !progressed && !self.cmdq.dirty {
                 break;

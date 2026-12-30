@@ -766,6 +766,17 @@ pub struct Server {
     pub(crate) turn_work: u64,
     /// [`Self::turn_work`] when the clients were last rendered.
     rendered_work: u64,
+    /// Counts work other than pane output (`pane_input` / `sync_timers`):
+    /// commands, non-`FrameAck` client messages, client drops, signals, and
+    /// pane exits. When equal to [`Self::rendered_non_pane_work`] and
+    /// [`Self::dirty_pane_windows`] is non-empty, idle bystander clients
+    /// viewing other windows can skip [`Self::render_client`].
+    pub(crate) non_pane_work: u64,
+    /// [`Self::non_pane_work`] when the clients were last rendered.
+    rendered_non_pane_work: u64,
+    /// Windows whose panes received output (`pane_input` or `sync_timers`)
+    /// since the last [`Self::render_clients`].
+    dirty_pane_windows: BTreeSet<WindowId>,
     pub(crate) styles: crate::render::window::StyleCache,
     /// The counter of OSC 8 links' external ids (tmux's
     /// `hyperlinks_next_external_id`), shared with every pane and popup
@@ -1100,6 +1111,9 @@ impl Server {
             pane_input_options: PaneInputCache::default(),
             turn_work: 0,
             rendered_work: 0,
+            non_pane_work: 0,
+            rendered_non_pane_work: 0,
+            dirty_pane_windows: BTreeSet::new(),
             styles: crate::render::window::StyleCache::default(),
             link_numbers: vtmux_vt::LinkNumbers::default(),
             shutdown: false,
@@ -1854,6 +1868,7 @@ impl Server {
             c.dead = true;
         }
         self.turn_work += 1;
+        self.non_pane_work += 1;
         // server_client_lost (server-client.c:508-514): client-detached for
         // an attached client, client-closed for a control or terminal one,
         // while the client is still there to name.
@@ -2204,6 +2219,7 @@ impl Server {
     fn on_message(&mut self, id: ClientId, msg: ClientMsg) {
         if !matches!(msg, ClientMsg::FrameAck { .. }) {
             self.turn_work += 1;
+            self.non_pane_work += 1;
         }
         match msg {
             ClientMsg::Hello(hello) => self.on_hello(id, hello),
@@ -3702,10 +3718,86 @@ impl Server {
         t == "screen" || t.starts_with("screen-")
     }
 
+    /// Whether client `id` (on session `s`) cannot have changed on a
+    /// pane-output-only turn and can skip [`Self::render_client`] outright.
+    /// Conservative: any pending redraw, overlay, mode, popup, prompt,
+    /// graphics, deferred frame, queued passthrough/notification, or dirty
+    /// pane in `id`'s active window falls through to a full render.
+    fn is_idle_bystander(
+        &self,
+        id: ClientId,
+        s: SessionId,
+        dirty_pane_windows: &BTreeSet<WindowId>,
+        flushed: &BTreeMap<PaneId, Vec<bool>>,
+    ) -> bool {
+        if self.shutdown || self.graphics_tick.is_some() {
+            return false;
+        }
+        let Some(client) = self.clients.get(&id) else {
+            return false;
+        };
+        if client.suspended
+            || client.reattach.is_some_and(|r| r.deadline.is_some())
+            || client.frame_owed
+            || client.status.redraw_pending()
+            || !client.status.quiet()
+            || client.popup.is_some()
+            || !client.passthrough.is_empty()
+            || !client.notifications.is_empty()
+            || client.graphics.holds_any()
+            || client.window_cache.plain.get().is_none()
+        {
+            return false;
+        }
+        let Some(tty) = client.hello.as_ref().and_then(|h| h.tty.as_ref()) else {
+            return false;
+        };
+        let (cols, rows) = crate::resize::drawn_size(tty.cols, tty.rows);
+        if !client.compositor.shows(cols, rows) {
+            return false;
+        }
+        let Some((_, w, _)) = self.model.current_of(s) else {
+            return false;
+        };
+        if dirty_pane_windows.contains(&w) || self.focus_stale.contains(&w) {
+            return false;
+        }
+        let Some(window) = self.model.windows.get(&w) else {
+            return false;
+        };
+        if window.menu.is_some() {
+            return false;
+        }
+        let check_redraw = !self.model.redraw_panes.is_empty();
+        let check_burst = !self.burst_started.is_empty();
+        let check_mode_drawn = !self.mode_drawn.is_empty();
+        let check_flushed = !flushed.is_empty();
+        for p in &window.panes.panes {
+            let Some(pane) = self.model.panes.get(p) else {
+                return false;
+            };
+            if !pane.modes.is_empty() || pane.prompt.is_some() {
+                return false;
+            }
+            if (check_redraw && self.model.redraw_panes.contains(p))
+                || (check_burst && self.burst_started.contains(p))
+                || (check_mode_drawn && self.mode_drawn.contains(p))
+                || (check_flushed && flushed.contains_key(p))
+            {
+                return false;
+            }
+        }
+        true
+    }
+
     fn render_clients(&mut self) {
         // Work from here on (during the render or after it) is drawn by
         // the next render, so it is not "since the last render".
         self.rendered_work = self.turn_work;
+        let dirty_pane_windows = std::mem::take(&mut self.dirty_pane_windows);
+        let pane_only =
+            self.non_pane_work == self.rendered_non_pane_work && !dirty_pane_windows.is_empty();
+        self.rendered_non_pane_work = self.non_pane_work;
         let attached: Vec<_> = self
             .clients
             .iter()
@@ -3725,6 +3817,11 @@ impl Server {
                 &mut self.graphics_ids,
             ))
         });
+        for (&p, pane) in &mut self.model.panes {
+            if let Some(rows) = pane.term.take_sync_flush() {
+                flushed.insert(p, rows);
+            }
+        }
         // Every client of the turn sees one time and one foreground
         // process per pane (crate::live).
         self.model.live.hold();
@@ -3734,6 +3831,15 @@ impl Server {
             let Some(s) = self.clients.get(&id).and_then(|c| c.attached) else {
                 continue;
             };
+            if pane_only && self.is_idle_bystander(id, s, &dirty_pane_windows, &flushed) {
+                #[cfg(test)]
+                if let Some(c) = self.clients.get(&id) {
+                    c.window_cache
+                        .bystander_skipped
+                        .set(c.window_cache.bystander_skipped.get() + 1);
+                }
+                continue;
+            }
             #[cfg(test)]
             if self.sharing == crate::render::share::Sharing::Off {
                 turn = crate::render::share::Turn::default();
@@ -3796,10 +3902,17 @@ impl Server {
         if self.redraw_stops_sync(id, s) {
             // The drawings so far showed the panes still held.
             turn.forget_draws();
-        }
-        for (&p, pane) in &mut self.model.panes {
-            if let Some(rows) = pane.term.take_sync_flush() {
-                flushed.insert(p, rows);
+            if let Some((_, w, _)) = self.model.current_of(s)
+                && let Some(window) = self.model.windows.get(&w)
+            {
+                let panes = window.panes.panes.clone();
+                for p in panes {
+                    if let Some(pane) = self.model.panes.get_mut(&p)
+                        && let Some(rows) = pane.term.take_sync_flush()
+                    {
+                        flushed.insert(p, rows);
+                    }
+                }
             }
         }
         // screen-redraw.c redraw_set_context: the scene sits below a
@@ -4296,8 +4409,8 @@ impl Server {
     /// a hung program must not freeze it.
     fn sync_timers(&mut self, now: Instant) {
         for pane in self.model.panes.values_mut() {
-            if pane.term.sync_deadline().is_some_and(|d| d <= now) {
-                pane.term.stop_sync();
+            if pane.term.sync_deadline().is_some_and(|d| d <= now) && pane.term.stop_sync() {
+                self.dirty_pane_windows.insert(pane.window);
             }
         }
     }
@@ -6192,6 +6305,7 @@ impl Server {
     /// `server_destroy_pane(wp, 1)` for a pane whose program went
     /// ([`Self::destroy_exited_pane`], remain-on-exit aside).
     pub(crate) fn pane_exited(&mut self, p: PaneId) {
+        self.non_pane_work += 1;
         self.destroy_exited_pane(p, true);
     }
 
@@ -6524,6 +6638,7 @@ impl Server {
         // non-empty read (input.c:1053): W/t sorts and lsw -O
         // activity order by it.
         let window = pane.window;
+        self.dirty_pane_windows.insert(window);
         self.model.graphics_fed(p, now);
         // input.c:1054-1056: pane-activity once a loop turn
         // (server_client_loop clears PANE_ACTIVITY), before what the
@@ -6991,6 +7106,9 @@ impl Server {
 
     fn on_signals(&mut self) {
         let pending: Vec<i32> = self.signals.pending().collect();
+        if !pending.is_empty() {
+            self.non_pane_work += 1;
+        }
         for sig in pending {
             match sig {
                 SIGCHLD => self.reap_children(),
@@ -7165,18 +7283,18 @@ impl Server {
             let Some(window) = self.model.windows.get(&w) else {
                 continue;
             };
-            if self
-                .model
-                .number_option(TreeId::Window(w), "automatic-rename")
-                == 0
-            {
-                continue;
-            }
             let active = window.active();
             let Some(pane) = self.model.panes.get(&active) else {
                 continue;
             };
             if !pane.changed || pane.last_rename.is_some_and(|t| now - t < NAME_INTERVAL) {
+                continue;
+            }
+            if self
+                .model
+                .number_option(TreeId::Window(w), "automatic-rename")
+                == 0
+            {
                 continue;
             }
             // format_window_name: FORMAT_WINDOW with no session or winlink.
@@ -10819,6 +10937,232 @@ mod tests {
         assert_eq!(got1, b"onetwothree.,");
 
         drop(server);
+    /// A bystander client viewing a different window/session is skipped
+    /// before drawing on a pane-output-only turn, while a client viewing
+    /// the dirty window still receives the new output.
+    #[test]
+    fn bystander_render_skips_client_on_other_window() {
+        let (mut server, p0, s0, dir) = share_server("bystander-skip");
+        run_words(&mut server, &dir, &["set", "-g", "status", "off"]);
+        run_words(&mut server, &dir, &["new-session", "-d", "-s", "other"]);
+        let s1 = server
+            .model
+            .sessions
+            .values()
+            .find(|s| s.name == "other")
+            .unwrap()
+            .id;
+        let (c_active, mut peer_active) = attach_test_client(&mut server, s0, &dir);
+        let (c_bystander, mut peer_bystander) = attach_test_client(&mut server, s1, &dir);
+        for _ in 0..4 {
+            server.apply_redraws();
+            server.render_and_exit();
+            frames(&mut server, c_active, &mut peer_active);
+            frames(&mut server, c_bystander, &mut peer_bystander);
+        }
+        let skipped_active_before = server.clients[&c_active]
+            .window_cache
+            .bystander_skipped
+            .get();
+        let skipped_bystander_before = server.clients[&c_bystander]
+            .window_cache
+            .bystander_skipped
+            .get();
+
+        server.pane_input(p0, b"HELLO", false);
+        server.run_alerts();
+        server.apply_redraws();
+        server.render_and_exit();
+
+        let active_frame =
+            String::from_utf8(frames(&mut server, c_active, &mut peer_active)).unwrap();
+        let bystander_frame = frames(&mut server, c_bystander, &mut peer_bystander);
+        assert!(
+            drawn_text(&active_frame).contains("HELLO"),
+            "active client receives output: {active_frame:?}"
+        );
+        assert!(
+            bystander_frame.is_empty(),
+            "bystander client receives no frame"
+        );
+        assert_eq!(
+            server.clients[&c_active]
+                .window_cache
+                .bystander_skipped
+                .get(),
+            skipped_active_before,
+            "active client was not skipped"
+        );
+        assert_eq!(
+            server.clients[&c_bystander]
+                .window_cache
+                .bystander_skipped
+                .get(),
+            skipped_bystander_before + 1,
+            "bystander client took the O(1) skip path"
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A window linked into another session is still rendered for every
+    /// client whose active window is that linked window, while an unrelated
+    /// bystander session is skipped.
+    #[test]
+    fn bystander_render_draws_linked_window_in_other_session() {
+        let (mut server, p0, s0, dir) = share_server("bystander-linked");
+        run_words(&mut server, &dir, &["set", "-g", "status", "off"]);
+        run_words(&mut server, &dir, &["new-session", "-d", "-s", "linked"]);
+        run_words(
+            &mut server,
+            &dir,
+            &["link-window", "-k", "-s", "a:0", "-t", "linked:0"],
+        );
+        run_words(&mut server, &dir, &["new-session", "-d", "-s", "idle"]);
+        let s_linked = server
+            .model
+            .sessions
+            .values()
+            .find(|s| s.name == "linked")
+            .unwrap()
+            .id;
+        let s_idle = server
+            .model
+            .sessions
+            .values()
+            .find(|s| s.name == "idle")
+            .unwrap()
+            .id;
+
+        let (c0, mut peer0) = attach_test_client(&mut server, s0, &dir);
+        let (c_linked, mut peer_linked) = attach_test_client(&mut server, s_linked, &dir);
+        let (c_idle, mut peer_idle) = attach_test_client(&mut server, s_idle, &dir);
+        for _ in 0..4 {
+            server.apply_redraws();
+            server.render_and_exit();
+            frames(&mut server, c0, &mut peer0);
+            frames(&mut server, c_linked, &mut peer_linked);
+            frames(&mut server, c_idle, &mut peer_idle);
+        }
+        let idle_before = server.clients[&c_idle].window_cache.bystander_skipped.get();
+
+        server.pane_input(p0, b"LINKED", false);
+        server.run_alerts();
+        server.apply_redraws();
+        server.render_and_exit();
+
+        let f0 = String::from_utf8(frames(&mut server, c0, &mut peer0)).unwrap();
+        let f_linked = String::from_utf8(frames(&mut server, c_linked, &mut peer_linked)).unwrap();
+        let f_idle = frames(&mut server, c_idle, &mut peer_idle);
+        assert!(drawn_text(&f0).contains("LINKED"), "primary client: {f0:?}");
+        assert!(
+            drawn_text(&f_linked).contains("LINKED"),
+            "linked-window client: {f_linked:?}"
+        );
+        assert!(f_idle.is_empty(), "unrelated bystander gets no frame");
+        assert_eq!(
+            server.clients[&c_idle].window_cache.bystander_skipped.get(),
+            idle_before + 1,
+            "unrelated bystander was skipped"
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Background-window `monitor-activity` and `monitor-bell` alerts still
+    /// trigger a status redraw on bystander clients in the same session, and
+    /// once the alert flag is already set, subsequent output skips the
+    /// bystander again.
+    #[test]
+    fn bystander_render_redraws_status_on_background_monitor_activity_and_bell() {
+        let (mut server, p0, s0, dir) = share_server("bystander-alerts");
+        run_words(&mut server, &dir, &["set", "-g", "status", "on"]);
+        run_words(&mut server, &dir, &["set", "-g", "status-left", ""]);
+        run_words(&mut server, &dir, &["set", "-g", "status-right", ""]);
+        run_words(&mut server, &dir, &["setw", "-g", "monitor-activity", "on"]);
+        run_words(&mut server, &dir, &["setw", "-g", "monitor-bell", "on"]);
+        run_words(&mut server, &dir, &["set", "-g", "activity-action", "none"]);
+        run_words(&mut server, &dir, &["set", "-g", "bell-action", "none"]);
+        // Create and select window 1 so window 0 (p0) is in the background.
+        run_words(&mut server, &dir, &["new-window", "-t", "a", "cat -"]);
+        assert_eq!(server.model.sessions[&s0].windows.len(), 2);
+        assert_eq!(server.model.sessions[&s0].current, 1);
+        let (c_bystander, mut peer_bystander) = attach_test_client(&mut server, s0, &dir);
+        server.model.alerts_clear_session(s0);
+        for _ in 0..4 {
+            server.run_alerts();
+            server.apply_redraws();
+            server.render_and_exit();
+            frames(&mut server, c_bystander, &mut peer_bystander);
+        }
+        assert!(
+            !shown_row(&server, c_bystander, 9).contains('#'),
+            "clean slate before background output: {:?}",
+            shown_row(&server, c_bystander, 9)
+        );
+        let skipped_before = server.clients[&c_bystander]
+            .window_cache
+            .bystander_skipped
+            .get();
+
+        // 1. First output on background window 0 raises the activity flag (#).
+        server.pane_input(p0, b"bg activity", false);
+        server.run_alerts();
+        server.apply_redraws();
+        server.render_and_exit();
+        let activity_frame =
+            String::from_utf8(frames(&mut server, c_bystander, &mut peer_bystander)).unwrap();
+        assert!(
+            !activity_frame.is_empty(),
+            "monitor-activity must redraw bystander status bar"
+        );
+        assert!(
+            shown_row(&server, c_bystander, 9).contains('#'),
+            "status bar shows activity flag: {:?}",
+            shown_row(&server, c_bystander, 9)
+        );
+        assert_eq!(
+            server.clients[&c_bystander]
+                .window_cache
+                .bystander_skipped
+                .get(),
+            skipped_before,
+            "bystander was rendered for monitor-activity"
+        );
+
+        // 2. Subsequent output while activity flag is already set skips the bystander.
+        server.pane_input(p0, b"more bg", false);
+        server.run_alerts();
+        server.apply_redraws();
+        server.render_and_exit();
+        let steady_frame = frames(&mut server, c_bystander, &mut peer_bystander);
+        assert!(steady_frame.is_empty(), "steady bg output sends no frame");
+        assert_eq!(
+            server.clients[&c_bystander]
+                .window_cache
+                .bystander_skipped
+                .get(),
+            skipped_before + 1,
+            "steady bg output skips bystander"
+        );
+
+        // 3. BEL on background window 0 raises the bell flag (!) and redraws status.
+        server.pane_input(p0, b"\x07", false);
+        server.run_alerts();
+        server.apply_redraws();
+        server.render_and_exit();
+        let bell_frame =
+            String::from_utf8(frames(&mut server, c_bystander, &mut peer_bystander)).unwrap();
+        assert!(
+            !bell_frame.is_empty(),
+            "monitor-bell must redraw bystander status bar"
+        );
+        assert_eq!(
+            server.clients[&c_bystander]
+                .window_cache
+                .bystander_skipped
+                .get(),
+            skipped_before + 1,
+            "bystander was rendered for monitor-bell"
+        );
         let _ = std::fs::remove_dir_all(dir);
     }
 }
