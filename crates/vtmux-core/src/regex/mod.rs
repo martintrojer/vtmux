@@ -137,6 +137,50 @@ impl Regex {
         }
     }
 
+    /// Whether the expression contains an assertion that depends on the
+    /// start of the searched slice (start-of-line or word-boundary anchors).
+    #[must_use]
+    pub fn has_start_anchor(&self) -> bool {
+        fn walk(expr: &Expr) -> bool {
+            match expr {
+                Expr::Anchor(
+                    Anchor::Start
+                    | Anchor::Boundary
+                    | Anchor::NotBoundary
+                    | Anchor::WordStart
+                    | Anchor::WordEnd,
+                ) => true,
+                Expr::Seq(parts) | Expr::Alt(parts) => parts.iter().any(walk),
+                Expr::Group(_, expr) | Expr::Repeat { expr, .. } => walk(expr),
+                Expr::Empty
+                | Expr::Literal(_)
+                | Expr::Any
+                | Expr::Bracket(_)
+                | Expr::Backref(_)
+                | Expr::Anchor(Anchor::End) => false,
+            }
+        }
+        walk(&self.expr)
+    }
+
+    /// Whether the expression contains capture groups or backreferences.
+    /// Patterns with captures can hit NFA capture-walk dead-ends or
+    /// backreference step limits on one row while matching a later row.
+    #[must_use]
+    pub fn has_captures(&self) -> bool {
+        fn walk(expr: &Expr) -> bool {
+            match expr {
+                Expr::Group(..) | Expr::Backref(_) => true,
+                Expr::Seq(parts) | Expr::Alt(parts) => parts.iter().any(walk),
+                Expr::Repeat { expr, .. } => walk(expr),
+                Expr::Empty | Expr::Literal(_) | Expr::Any | Expr::Bracket(_) | Expr::Anchor(_) => {
+                    false
+                }
+            }
+        }
+        walk(&self.expr)
+    }
+
     pub fn find(&self, text: &str) -> Result<Option<Match>, Error> {
         self.find_with(text, false)
     }

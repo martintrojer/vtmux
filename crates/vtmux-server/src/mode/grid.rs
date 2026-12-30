@@ -411,6 +411,14 @@ impl Grid {
         source.text(src, out)
     }
 
+    /// Whether line `y` wraps onto the next line, without reading its cells.
+    #[must_use]
+    pub fn is_wrapped(&self, y: usize) -> bool {
+        self.lines
+            .get(y)
+            .is_some_and(|line| self.wrapped_line(line))
+    }
+
     /// The hyperlink of the cell at `(x, y)`: from the pane's grid as it
     /// was on entry, while the line is still that grid's (a reflowed line
     /// has none).
