@@ -956,7 +956,7 @@ impl<'a> Ctx<'a> {
                 .map_or(u32::MAX, |(_, y)| u32::from(y))
                 .to_string(),
             // format_cb_synchronized_output_flag (format.c:2143-2150).
-            "synchronized_output_flag" => flag(p.term.sync_held().is_some()),
+            "synchronized_output_flag" => flag(p.term.sync_on()),
             // format_cb_mouse_*_flag (format.c:1995-2080), from tmux's own
             // mode bits.
             "mouse_any_flag" => flag(p.term.mouse_modes().any()),

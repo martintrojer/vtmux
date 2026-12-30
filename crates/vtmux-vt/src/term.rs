@@ -507,6 +507,44 @@ pub struct PaneTerm {
     pub(crate) links: Rc<RefCell<crate::link::Links>>,
 }
 
+/// Result of scanning for a plain `CSI ? 2026 l` right after `?2026h`.
+#[derive(Debug, PartialEq, Eq)]
+enum SyncEnd {
+    /// Guaranteed to end synchronized output at `bytes[..n]`.
+    At(usize),
+    /// A DCS could open at `bytes[..n]`, before any `?2026l`.
+    Blocked(usize),
+    /// No plain `?2026l` appears anywhere in the remaining slice.
+    None,
+}
+
+/// Where in `bytes`, read right after a `?2026h`, a plain `CSI ? 2026 l` is
+/// sure to end synchronized output: an ESC ends whatever is open before it
+/// but a DCS, so a DCS on the way (`ESC P`, including controls or high bytes
+/// between ESC and `P` such as `ESC \x07 P`) says [`SyncEnd::Blocked`].
+fn sync_end(bytes: &[u8]) -> SyncEnd {
+    const END: &[u8] = b"\x1b[?2026l";
+    let mut at = 0;
+    loop {
+        let Some(pos) = bytes[at..].iter().position(|&b| b == 0x1b) else {
+            return SyncEnd::None;
+        };
+        at += pos;
+        let rest = &bytes[at..];
+        if rest.starts_with(END) {
+            return SyncEnd::At(at + END.len());
+        }
+        // Controls and high bytes after the ESC leave it open.
+        let next = rest[1..]
+            .iter()
+            .find(|b| matches!(b, 0x18 | 0x1a | 0x1b | 0x20..=0x7e));
+        if next == Some(&b'P') {
+            return SyncEnd::Blocked(at + 1);
+        }
+        at += 1;
+    }
+}
+
 /// tmux's `MODE_SYNC` (screen-write.c:211-240).
 #[derive(Debug, Default)]
 struct SyncHold {
@@ -514,11 +552,14 @@ struct SyncHold {
     /// output (`?2026h`), which is what the clients keep showing while the
     /// mode is on, and when the 1 s sync timer was last armed
     /// (`screen_write_start_sync` re-arms it on every `?2026h`).
-    hold: Option<(HeldScreen, std::time::Instant)>,
+    /// No screen for a pane no client shows ([`PaneTerm::set_shown`]).
+    hold: Option<(Option<HeldScreen>, std::time::Instant)>,
     /// The row stamps of the hold that synchronized output last ended with
     /// (`?2026l`, the timer, [`PaneTerm::stop_sync`]), until
     /// [`PaneTerm::take_sync_flush`].
     ended: Option<Rc<[u64]>>,
+    /// No client shows the pane ([`PaneTerm::set_shown`]).
+    hidden: bool,
 }
 
 /// What a pane in synchronized output keeps showing ([`PaneTerm::sync_held`]):
@@ -800,6 +841,9 @@ impl PaneTerm {
         }
         self.rename_timeout();
         self.scan.line_marks = !self.marks.is_empty();
+        // Memoized lookahead result valid for every `?2026h` at `i < sync_valid_until`.
+        let mut sync_valid_until = 0;
+        let mut sync_has_end = false;
         let mut i = 0;
         while i < bytes.len() {
             if self.scan.in_dcs() {
@@ -912,6 +956,33 @@ impl PaneTerm {
                     self.inband_mode(set);
                 }
                 match self.scan.sync.take() {
+                    // Ended again in these bytes: nobody can look at the
+                    // pane in between, so there is nothing to hold.
+                    Some(true)
+                        if self.sync.hold.is_none()
+                            && (self.sync.hidden || self.view.borrow().is_live())
+                            && {
+                                if i >= sync_valid_until {
+                                    match sync_end(&bytes[i + 1..]) {
+                                        SyncEnd::At(n) => {
+                                            sync_valid_until = i + 1 + n;
+                                            sync_has_end = true;
+                                        }
+                                        SyncEnd::Blocked(n) => {
+                                            sync_valid_until = i + 1 + n;
+                                            sync_has_end = false;
+                                        }
+                                        SyncEnd::None => {
+                                            sync_valid_until = bytes.len();
+                                            sync_has_end = false;
+                                        }
+                                    }
+                                }
+                                sync_has_end
+                            } =>
+                    {
+                        self.pass_sync();
+                    }
                     Some(true) => self.start_sync(),
                     // input.c:1981: screen_write_end_sync; the clients
                     // show the screen as it is now.
@@ -2993,7 +3064,7 @@ impl PaneTerm {
             cursor_visible: on(Mode::CURSOR_VISIBLE),
             focus: on(Mode::FOCUS_EVENT),
             bracketed_paste: on(Mode::BRACKETED_PASTE),
-            sync: self.sync_held().is_some(),
+            sync: self.sync_on(),
             theme_updates: on(Mode::COLOR_SCHEME_REPORT),
             cursor_shape: style.shape,
             cursor_blinking: style.blinking,
@@ -3255,13 +3326,39 @@ impl PaneTerm {
             *since = now;
             return;
         }
-        let view = self.screen();
-        let hold = HeldScreen {
-            screen: view.shared(),
-            stamps: view.row_stamps().into(),
-        };
-        drop(view);
+        let hold = (!self.sync.hidden).then(|| {
+            let view = self.screen();
+            HeldScreen {
+                screen: view.shared(),
+                stamps: view.row_stamps().into(),
+            }
+        });
         self.sync.hold = Some((hold, now));
+    }
+
+    /// Whether a client shows the pane (so it starts). Synchronized output
+    /// that begins while none does keeps no screen: a client that comes to
+    /// show the pane redraws it whole, which ends the hold
+    /// (`redraw_draw`, screen-redraw.c:1757-1770).
+    pub fn set_shown(&mut self, shown: bool) {
+        self.sync.hidden = !shown;
+    }
+
+    /// Whether the program has synchronized output on (`MODE_SYNC`).
+    #[must_use]
+    pub fn sync_on(&self) -> bool {
+        self.sync.hold.is_some()
+    }
+
+    /// Synchronized output that begins and ends in one [`Self::feed`]: no
+    /// hold, so the screen is not read. What it wrote is still flushed whole
+    /// ([`Self::take_sync_flush`]): the rows that changed since the view was
+    /// last read, which are those and any written just before it.
+    /// Only with a live view: without one every row would be flushed.
+    fn pass_sync(&mut self) {
+        if self.sync.ended.is_none() && !self.sync.hidden {
+            self.sync.ended = Some(self.view.borrow().row_stamps().into());
+        }
     }
 
     /// The screen the clients keep showing while the program has
@@ -3269,7 +3366,7 @@ impl PaneTerm {
     /// nothing of the pane is drawn until it ends); `None` when it is off.
     #[must_use]
     pub fn sync_held(&self) -> Option<&HeldScreen> {
-        self.sync.hold.as_ref().map(|(s, _)| s)
+        self.sync.hold.as_ref().and_then(|(s, _)| s.as_ref())
     }
 
     /// When the sync timer ends the hold (`screen_write_sync_callback`,
@@ -3295,7 +3392,7 @@ impl PaneTerm {
     }
 
     fn end_sync_hold(&mut self) {
-        if let Some((held, _)) = self.sync.hold.take() {
+        if let Some((Some(held), _)) = self.sync.hold.take() {
             self.sync.ended = Some(held.stamps);
         }
     }
@@ -5925,6 +6022,139 @@ mod tests {
             b"\x1b[?2026;2$y",
             "the timer's stop reports off"
         );
+    }
+
+    #[test]
+    fn synchronized_output_lookahead_and_hidden_edges() {
+        // DCS openers with controls or high bytes between ESC and 'P' must
+        // block the lookahead; CAN/SUB between ESC and 'P' cancels ESC.
+        assert_eq!(sync_end(b"abc\x1b[?2026l"), SyncEnd::At(11));
+        assert_eq!(sync_end(b"\x1bP\x1b[?2026l"), SyncEnd::Blocked(1));
+        assert_eq!(sync_end(b"\x1b\x07P\x1b[?2026l"), SyncEnd::Blocked(1));
+        assert_eq!(sync_end(b"\x1b\x0eP\x1b[?2026l"), SyncEnd::Blocked(1));
+        assert_eq!(sync_end(b"\x1b\x7fP\x1b[?2026l"), SyncEnd::Blocked(1));
+        assert_eq!(sync_end(b"\x1b\x80P\x1b[?2026l"), SyncEnd::Blocked(1));
+        assert_eq!(sync_end(b"\x1b\x1bP\x1b[?2026l"), SyncEnd::Blocked(2));
+        assert_eq!(sync_end(b"\x1b\x18P\x1b[?2026l"), SyncEnd::At(11));
+        assert_eq!(sync_end(b"\x1b(0\x1b[?2026l"), SyncEnd::At(11));
+        assert_eq!(sync_end(b"plain text without end"), SyncEnd::None);
+
+        // A hidden pane skips reading its screen on `?2026h` while still
+        // reporting `sync_on()` / `modes().sync`, and exports the live screen
+        // on live-upgrade snapshot.
+        let mut t = PaneTerm::new(10, 2, 100);
+        t.set_shown(false);
+        t.feed(b"before\x1b[?2026hafter");
+        assert!(t.sync_on());
+        assert!(t.screen_modes().sync);
+        assert!(t.sync_held().is_none());
+        assert!(!t.holds_screen(), "hidden sync hold reads nothing");
+        let state = t.export_state().unwrap();
+        let (exported, _) = state
+            .pane
+            .sync
+            .expect("live upgrade exports hidden sync hold");
+        let text: String = exported.cells.iter().map(|c| c.text.as_str()).collect();
+        assert!(text.contains("beforeafter"), "got {text:?}");
+    }
+
+    /// Byte-at-a-time differential fuzz test: feeding a stream one byte at a
+    /// time never triggers the same-read `?2026l` lookahead, so comparing it
+    /// against random chunking verifies held screen, cursor, live screen,
+    /// `sync_on()`, modes, and replies across `?2026h`/`?2026l`/DCS/RIS/scroll.
+    #[test]
+    fn synchronized_output_byte_at_a_time_differential_fuzz() {
+        const TOKENS: &[&[u8]] = &[
+            b"\x1b[?2026h",
+            b"\x1b[?2026l",
+            b"\x1b[?25;2026h",
+            b"\x1b[?2026;25l",
+            b"\x1b[?2026$p",
+            b"\x1bPtmux;\x1b\x1b[?2026l\x1b\\",
+            b"\x1b\x07Pfake\x1b[?2026l\x1b\\",
+            b"\x1b\x7fPfake\x1b[?2026l\x1b\\",
+            b"\x1b\x80Pfake\x1b[?2026l\x1b\\",
+            b"\x1b\x0ePfake\x1b[?2026l\x1b\\",
+            b"\x1b\x18Pnotdcs\x1b[?2026l",
+            b"\x1b\x1bPdcs\x1b[?2026l\x1b\\",
+            b"\x1bkname\x1b[?2026l",
+            b"\x1b]0;title\x1b[?2026l",
+            b"\x1bc",
+            b"\x1b[1S",
+            b"\x1b[2J\x1b[H",
+            b"\x1b[2;3HXY",
+            b"\x1b[?1049h",
+            b"\x1b[?1049l",
+            b"line\r\n",
+            b"abcdef",
+        ];
+        let mut seed: u64 = 0x51a7_2026_beef_cafe;
+        let mut next = || -> usize {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            #[allow(clippy::cast_possible_truncation)]
+            let v = seed as usize;
+            v
+        };
+
+        for trial in 0..300 {
+            let mut stream = Vec::new();
+            let count = 8 + (next() % 24);
+            for _ in 0..count {
+                stream.extend_from_slice(TOKENS[next() % TOKENS.len()]);
+            }
+
+            let mut ref_term = PaneTerm::new(12, 4, 32);
+            let mut opt_term = PaneTerm::new(12, 4, 32);
+            let hidden = trial % 3 == 2;
+            if hidden {
+                opt_term.set_shown(false);
+            } else if trial % 3 == 0 {
+                // Warm the view so the same-read lookahead is active.
+                let _ = ref_term.screen();
+                let _ = opt_term.screen();
+            }
+
+            let mut pos = 0;
+            while pos < stream.len() {
+                let len = (1 + (next() % 48)).min(stream.len() - pos);
+                let chunk = &stream[pos..pos + len];
+                for &b in chunk {
+                    ref_term.feed(&[b]);
+                }
+                opt_term.feed(chunk);
+                pos += len;
+
+                assert_eq!(
+                    opt_term.sync_on(),
+                    ref_term.sync_on(),
+                    "trial {trial}@{pos}"
+                );
+                assert_eq!(
+                    opt_term.screen_modes().sync,
+                    ref_term.screen_modes().sync,
+                    "trial {trial}@{pos}"
+                );
+                assert_eq!(
+                    opt_term.take_replies(),
+                    ref_term.take_replies(),
+                    "trial {trial}@{pos}"
+                );
+                if hidden {
+                    assert!(opt_term.sync_held().is_none(), "trial {trial}@{pos}");
+                    assert!(!opt_term.holds_screen(), "trial {trial}@{pos}");
+                } else {
+                    assert_eq!(
+                        opt_term.sync_held().map(|h| &h.screen),
+                        ref_term.sync_held().map(|h| &h.screen),
+                        "trial {trial}@{pos}: held screen+cursor mismatch"
+                    );
+                }
+            }
+
+            assert_eq!(snapshot(&opt_term), snapshot(&ref_term), "trial {trial}");
+        }
     }
 
     #[test]

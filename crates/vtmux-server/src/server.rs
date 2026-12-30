@@ -4117,6 +4117,7 @@ impl Server {
                 && windows
                     .get(&pane.window)
                     .is_some_and(|w| w.is_visible(pane.id));
+            pane.term.set_shown(visible);
             if visible {
                 pane.output_at = None;
             } else if !hidden_view_kept(pane.output_at, now) {
@@ -8005,9 +8006,9 @@ mod tests {
 
     /// A pane no client shows (no client is attached here) drops its
     /// screen view at the end of a turn with no output since it was last
-    /// shown, but keeps it while synchronized updates (which read it)
-    /// keep coming, so each is an incremental read, not a whole one; the
-    /// server wakes to drop it once the output stops.
+    /// shown. Synchronized updates of a hidden pane do not read its screen,
+    /// while a view that has been read is kept while output flows and
+    /// released once the output stops.
     #[test]
     fn hidden_pane_keeps_its_view_while_output_flows() {
         let (mut server, p, _, _, dir) = setup();
@@ -8018,7 +8019,8 @@ mod tests {
         assert_eq!(server.hidden_view_deadline(), None);
 
         server.pane_input(p, b"\x1b[?2026hone\x1b[?2026l", false);
-        assert!(held(&server), "the update read the screen");
+        assert!(!held(&server), "an update of a hidden pane reads nothing");
+        let _ = server.model.panes[&p].term.screen();
         let out = server.model.panes[&p].output_at.unwrap();
         server.release_hidden_screens(out);
         assert!(held(&server), "output flows: kept");
