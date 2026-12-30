@@ -3,10 +3,12 @@
 
 use std::collections::BTreeMap;
 
+use super::monitor::MonitorWhat;
 use super::table::{ArrayKey, Kind, Level, MatchError, Matched, OptionDef, match_name};
 use super::value::{self, OptionValue, ShellCheck, Value};
 use super::{Entry, OptionError, OptionHost, OptionsStore, Target, TreeId, resolve_tree};
 use crate::cmd::CommandCall;
+use crate::ids::{SessionId, WindowId};
 
 /// What a successful `set` asks the server to do next.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -30,6 +32,113 @@ impl ShellCheck for Shell<'_> {
     }
 }
 
+/// The validated, expanded mutation produced by [`prepare_set`] (or
+/// [`OptionsStore::prepare_from_prompt`] /
+/// [`OptionsStore::prepare_rename_array_key`]), ready to be committed to an
+/// [`OptionsStore`] by [`commit_set`] without borrowing an [`OptionHost`].
+pub struct PreparedSet(PreparedAction);
+
+impl PreparedSet {
+    pub(super) fn unchanged() -> Self {
+        Self(PreparedAction::Done(SetOutcome::Unchanged))
+    }
+
+    pub(super) fn set_user(tree: TreeId, opt_name: String, value: String) -> Self {
+        Self(PreparedAction::SetUser {
+            tree,
+            opt_name,
+            value,
+            append: false,
+            is_hook: false,
+        })
+    }
+
+    pub(super) fn rename_array_item(
+        tree: TreeId,
+        def: &'static OptionDef,
+        from: ArrayKey,
+        to: ArrayKey,
+        value: Value,
+    ) -> Self {
+        Self(PreparedAction::RenameArrayItem {
+            tree,
+            def,
+            from,
+            to,
+            value,
+        })
+    }
+}
+
+struct AddMonitor {
+    tree: TreeId,
+    name: String,
+    value: Option<String>,
+    append: bool,
+    what: MonitorWhat,
+    format: String,
+    notify_true: bool,
+    session: Option<SessionId>,
+}
+
+enum PreparedAction {
+    Done(SetOutcome),
+    RemoveMonitor {
+        tree: TreeId,
+        name: String,
+    },
+    AddMonitor(Box<AddMonitor>),
+    Unset {
+        tree: TreeId,
+        opt_name: String,
+        key: Option<ArrayKey>,
+        panes_of_window: Option<WindowId>,
+        here: bool,
+    },
+    SetUser {
+        tree: TreeId,
+        opt_name: String,
+        value: String,
+        append: bool,
+        is_hook: bool,
+    },
+    SetString {
+        tree: TreeId,
+        def: &'static OptionDef,
+        value: String,
+    },
+    FailedString {
+        tree: TreeId,
+        def: &'static OptionDef,
+        old: String,
+        err: OptionError,
+    },
+    SetSingle {
+        tree: TreeId,
+        def: &'static OptionDef,
+        value: Value,
+    },
+    AssignArray {
+        tree: TreeId,
+        def: &'static OptionDef,
+        items: BTreeMap<ArrayKey, Value>,
+        err: Option<OptionError>,
+    },
+    SetArrayItem {
+        tree: TreeId,
+        def: &'static OptionDef,
+        key: ArrayKey,
+        value: Result<Value, OptionError>,
+    },
+    RenameArrayItem {
+        tree: TreeId,
+        def: &'static OptionDef,
+        from: ArrayKey,
+        to: ArrayKey,
+        value: Value,
+    },
+}
+
 /// Run one `set-option`, `set-window-option` or `set-hook` (or an alias of
 /// one) against `store`. `target` is what the server resolved `-t` to.
 pub fn apply_set(
@@ -38,6 +147,20 @@ pub fn apply_set(
     target: &Target,
     host: &mut dyn OptionHost,
 ) -> Result<SetOutcome, OptionError> {
+    let prepared = prepare_set(store, call, target, host)?;
+    commit_set(store, prepared)
+}
+
+/// Phase 1 of [`apply_set`]: expand formats, resolve the target tree, and
+/// parse/validate the new value against an immutable `store` so `host` sees
+/// the intact server model (including `store`) during `-F` and `%if`
+/// expansion.
+pub fn prepare_set(
+    store: &OptionsStore,
+    call: &CommandCall,
+    target: &Target,
+    host: &mut dyn OptionHost,
+) -> Result<PreparedSet, OptionError> {
     let args = &call.args;
     let name = call.entry.name;
     let window_cmd = name == "set-window-option";
@@ -45,22 +168,24 @@ pub fn apply_set(
     let quiet = args.flag('q');
 
     if hook_cmd && args.flag('E') {
-        return fire_event(store, args, host);
+        return fire_event(store, args, host).map(|o| PreparedSet(PreparedAction::Done(o)));
     }
     if hook_cmd && args.flag('B') {
-        return set_monitor(store, args, target);
+        return prepare_monitor(args, target);
     }
     let Some(first) = args.positional_text(0) else {
         return Err(OptionError::MissingArgument);
     };
     let argument = host.expand(store, &first, &[]);
     if hook_cmd && args.flag('R') {
-        return Ok(SetOutcome::RunHook(argument));
+        return Ok(PreparedSet(PreparedAction::Done(SetOutcome::RunHook(
+            argument,
+        ))));
     }
 
     let matched = match match_name(&argument) {
         Ok(m) => m,
-        Err(_) if quiet => return Ok(SetOutcome::Unchanged),
+        Err(_) if quiet => return Ok(PreparedSet(PreparedAction::Done(SetOutcome::Unchanged))),
         // options_match leaves `ambiguous` unset when options_parse fails;
         // in the reference build `set` reads a non-zero value there and
         // says "ambiguous" (`set -g 'x[' 1` -> `ambiguous option: x[`).
@@ -83,7 +208,7 @@ pub fn apply_set(
 
     let (tree, level) = match resolve_tree(def, args, window_cmd, target) {
         Ok(t) => t,
-        Err(_) if quiet => return Ok(SetOutcome::Unchanged),
+        Err(_) if quiet => return Ok(PreparedSet(PreparedAction::Done(SetOutcome::Unchanged))),
         Err(e) => return Err(e),
     };
     let here = store.tree(tree).get_only(&opt_name).is_some();
@@ -105,7 +230,7 @@ pub fn apply_set(
         };
         if already {
             if quiet {
-                return Ok(SetOutcome::Unchanged);
+                return Ok(PreparedSet(PreparedAction::Done(SetOutcome::Unchanged)));
             }
             return Err(OptionError::AlreadySet(argument));
         }
@@ -113,40 +238,270 @@ pub fn apply_set(
 
     if args.flag('u') || args.flag('U') {
         // -U on a window option also unsets it in the window's panes.
-        if args.flag('U')
-            && level == Level::Window
-            && let Some(w) = target.window
-        {
-            for pane in store.panes_of(w) {
-                store.remove_or_default(TreeId::Pane(pane), &opt_name, key.as_ref());
-            }
-        }
-        if !here {
-            return Ok(SetOutcome::Unchanged);
-        }
-        store.remove_or_default(tree, &opt_name, key.as_ref());
-        return Ok(SetOutcome::Changed(opt_name));
+        let panes_of_window = if args.flag('U') && level == Level::Window {
+            target.window
+        } else {
+            None
+        };
+        return Ok(PreparedSet(PreparedAction::Unset {
+            tree,
+            opt_name,
+            key,
+            panes_of_window,
+            here,
+        }));
     }
 
     let append = args.flag('a');
     let Some(def) = def else {
         // A user option: a string, appended without a separator.
         let value = value.ok_or(OptionError::EmptyValue)?;
-        store.set_string(tree, &opt_name, None, &value, append);
-        if hook_cmd {
-            store.hook_events.insert(opt_name.clone());
-        }
-        return Ok(SetOutcome::Changed(opt_name));
+        return Ok(PreparedSet(PreparedAction::SetUser {
+            tree,
+            opt_name,
+            value,
+            append,
+            is_hook: hook_cmd,
+        }));
     };
 
     if key.is_none() && !parent_is_array {
-        store.set_from_string(tree, def, value.as_deref(), append, host)?;
-        return Ok(SetOutcome::Changed(opt_name));
+        return prepare_table_scalar(store, tree, def, value, append, host);
     }
 
     let value = value.ok_or(OptionError::EmptyValue)?;
-    store.set_array(tree, def, key, &value, append, host)?;
-    Ok(SetOutcome::Changed(opt_name))
+    Ok(prepare_table_array(
+        store, tree, def, key, &value, append, host,
+    ))
+}
+
+pub(super) fn prepare_table_scalar(
+    store: &OptionsStore,
+    tree: TreeId,
+    def: &'static OptionDef,
+    value: Option<String>,
+    append: bool,
+    host: &mut dyn OptionHost,
+) -> Result<PreparedSet, OptionError> {
+    if let Kind::String(check) = def.kind {
+        let value = value.ok_or(OptionError::EmptyValue)?;
+        let old = store
+            .get(tree, def.name)
+            .map(|e| e.value.to_text(e.def, None, false))
+            .unwrap_or_default();
+        let new = match store.tree(tree).get_only(def.name) {
+            Some(Entry {
+                value: OptionValue::Single(Value::String(existing)),
+                ..
+            }) if append => {
+                let separator = def.separator.unwrap_or("");
+                format!("{existing}{separator}{value}")
+            }
+            _ => value,
+        };
+        if let Err(err) = value::check_string(check, &new, &Shell(host)) {
+            // tmux puts the old (possibly inherited) value back *here*,
+            // so a failed set leaves it set. A vtmux option stays
+            // invisible while unset (docs/PAPERCUTS.md): leave the tree
+            // untouched.
+            if super::vtmux::is_extension(def) {
+                return Err(err);
+            }
+            return Ok(PreparedSet(PreparedAction::FailedString {
+                tree,
+                def,
+                old,
+                err,
+            }));
+        }
+        return Ok(PreparedSet(PreparedAction::SetString {
+            tree,
+            def,
+            value: new,
+        }));
+    }
+    let current = match store.get(tree, def.name).map(|e| &e.value) {
+        Some(OptionValue::Single(v)) => Some(v),
+        _ => None,
+    };
+    let new = value::parse_scalar(def, value.as_deref(), current, host.config_env())?;
+    Ok(PreparedSet(PreparedAction::SetSingle {
+        tree,
+        def,
+        value: new,
+    }))
+}
+
+pub(super) fn prepare_table_array(
+    store: &OptionsStore,
+    tree: TreeId,
+    def: &'static OptionDef,
+    key: Option<ArrayKey>,
+    value: &str,
+    append: bool,
+    host: &mut dyn OptionHost,
+) -> PreparedSet {
+    let env = host.config_env();
+    match key {
+        None => {
+            let mut items = if append {
+                match store.tree(tree).get_only(def.name) {
+                    Some(Entry {
+                        value: OptionValue::Array(existing),
+                        ..
+                    }) => existing.clone(),
+                    _ => BTreeMap::new(),
+                }
+            } else {
+                BTreeMap::new()
+            };
+            let err = value::assign_array(def, &mut items, value, env).err();
+            PreparedSet(PreparedAction::AssignArray {
+                tree,
+                def,
+                items,
+                err,
+            })
+        }
+        Some(k) => {
+            let existing = match store.tree(tree).get_only(def.name) {
+                Some(Entry {
+                    value: OptionValue::Array(items),
+                    ..
+                }) => items.get(&k),
+                _ => None,
+            };
+            let value = value::parse_item(def, value, existing, append, env);
+            PreparedSet(PreparedAction::SetArrayItem {
+                tree,
+                def,
+                key: k,
+                value,
+            })
+        }
+    }
+}
+
+/// Phase 2 of [`apply_set`]: commit a [`PreparedSet`] to `store`.
+pub fn commit_set(
+    store: &mut OptionsStore,
+    prepared: PreparedSet,
+) -> Result<SetOutcome, OptionError> {
+    match prepared.0 {
+        PreparedAction::Done(outcome) => Ok(outcome),
+        PreparedAction::RemoveMonitor { tree, name } => {
+            store.monitors.remove(&(tree, name));
+            Ok(SetOutcome::Unchanged)
+        }
+        PreparedAction::AddMonitor(m) => Ok(commit_add_monitor(store, *m)),
+        PreparedAction::Unset {
+            tree,
+            opt_name,
+            key,
+            panes_of_window,
+            here,
+        } => {
+            if let Some(w) = panes_of_window {
+                for pane in store.panes_of(w) {
+                    store.remove_or_default(TreeId::Pane(pane), &opt_name, key.as_ref());
+                }
+            }
+            if !here {
+                return Ok(SetOutcome::Unchanged);
+            }
+            store.remove_or_default(tree, &opt_name, key.as_ref());
+            Ok(SetOutcome::Changed(opt_name))
+        }
+        PreparedAction::SetUser {
+            tree,
+            opt_name,
+            value,
+            append,
+            is_hook,
+        } => {
+            store.set_string(tree, &opt_name, None, &value, append);
+            if is_hook {
+                store.hook_events.insert(opt_name.clone());
+            }
+            Ok(SetOutcome::Changed(opt_name))
+        }
+        PreparedAction::SetString { tree, def, value } => {
+            store.set_string(tree, def.name, Some(def), &value, false);
+            Ok(SetOutcome::Changed(def.name.to_owned()))
+        }
+        PreparedAction::FailedString {
+            tree,
+            def,
+            old,
+            err,
+        } => {
+            store.set_string(tree, def.name, Some(def), &old, false);
+            Err(err)
+        }
+        PreparedAction::SetSingle { tree, def, value } => {
+            store.set_single(tree, def, value);
+            Ok(SetOutcome::Changed(def.name.to_owned()))
+        }
+        PreparedAction::AssignArray {
+            tree,
+            def,
+            items,
+            err,
+        } => {
+            *store.array_mut(tree, def) = items;
+            if let Some(e) = err {
+                return Err(e);
+            }
+            Ok(SetOutcome::Changed(def.name.to_owned()))
+        }
+        PreparedAction::SetArrayItem {
+            tree,
+            def,
+            key,
+            value,
+        } => {
+            // tmux 3.8a (cmd-set-option.c:364-379) runs `options_empty`
+            // before `options_array_set`, so an empty local array is created
+            // (shadowing any inherited array) even if parsing the item fails.
+            let items = store.array_mut(tree, def);
+            let value = value?;
+            items.insert(key, value);
+            Ok(SetOutcome::Changed(def.name.to_owned()))
+        }
+        PreparedAction::RenameArrayItem {
+            tree,
+            def,
+            from,
+            to,
+            value,
+        } => {
+            store.array_mut(tree, def).insert(to, value);
+            store.remove_or_default(tree, def.name, Some(&from));
+            Ok(SetOutcome::Changed(def.name.to_owned()))
+        }
+    }
+}
+
+fn commit_add_monitor(store: &mut OptionsStore, m: AddMonitor) -> SetOutcome {
+    let mut outcome = SetOutcome::Unchanged;
+    if let Some(value) = m.value.as_deref() {
+        store.set_string(m.tree, &m.name, None, value, m.append);
+        outcome = SetOutcome::Changed(m.name.clone());
+    }
+    if store.tree(m.tree).get_only(&m.name).is_none() {
+        store.set_string(m.tree, &m.name, None, "", false);
+    }
+    store.monitor_serial += 1;
+    let monitor = super::monitor::Monitor {
+        what: m.what,
+        format: m.format,
+        notify_true: m.notify_true,
+        session: m.session,
+        serial: store.monitor_serial,
+        fires: (0, 0),
+    };
+    store.monitors.insert((m.tree, m.name), monitor);
+    outcome
 }
 
 /// `cmd_set_hook_monitor_exec` (cmd-set-option.c:135-218): `set-hook -B
@@ -154,11 +509,7 @@ pub fn apply_set(
 /// runs it when the format's value changes; `-u -B name` takes the monitor
 /// away and leaves the option. A command sets (`-a` appends to) the
 /// option's text first.
-fn set_monitor(
-    store: &mut OptionsStore,
-    args: &crate::cmd::Args,
-    target: &Target,
-) -> Result<SetOutcome, OptionError> {
+fn prepare_monitor(args: &crate::cmd::Args, target: &Target) -> Result<PreparedSet, OptionError> {
     if args.positionals.len() > 1 {
         return Err(OptionError::TooManyArguments);
     }
@@ -174,14 +525,11 @@ fn set_monitor(
     }
     let (tree, _) = resolve_tree(None, args, false, target)?;
     let Some((name, what, format)) = parsed.filter(|_| !args.flag('u')) else {
-        store.monitors.remove(&(tree, name.to_owned()));
-        return Ok(SetOutcome::Unchanged);
+        return Ok(PreparedSet(PreparedAction::RemoveMonitor {
+            tree,
+            name: name.to_owned(),
+        }));
     };
-    let mut outcome = SetOutcome::Unchanged;
-    if let Some(value) = args.positional_text(0) {
-        store.set_string(tree, name, None, &value, args.flag('a'));
-        outcome = SetOutcome::Changed(name.to_owned());
-    }
     // hooks_monitor_add: a global tree's monitor watches whichever session
     // is first when it looks.
     let session = if tree.is_global() {
@@ -189,20 +537,18 @@ fn set_monitor(
     } else {
         target.session
     };
-    if store.tree(tree).get_only(name).is_none() {
-        store.set_string(tree, name, None, "", false);
-    }
-    store.monitor_serial += 1;
-    let monitor = super::monitor::Monitor {
-        what,
-        format: format.to_owned(),
-        notify_true: args.flag('T'),
-        session,
-        serial: store.monitor_serial,
-        fires: (0, 0),
-    };
-    store.monitors.insert((tree, name.to_owned()), monitor);
-    Ok(outcome)
+    Ok(PreparedSet(PreparedAction::AddMonitor(Box::new(
+        AddMonitor {
+            tree,
+            name: name.to_owned(),
+            value: args.positional_text(0).map(std::borrow::Cow::into_owned),
+            append: args.flag('a'),
+            what,
+            format: format.to_owned(),
+            notify_true: args.flag('T'),
+            session,
+        },
+    ))))
 }
 
 /// `cmd_set_hook_event_exec` (cmd-set-option.c:91): `set-hook -E @name`.
@@ -341,81 +687,131 @@ impl OptionsStore {
             OptionValue::Single(_) => unreachable!("checked above"),
         }
     }
+}
 
-    /// An array option, whole (`options_array_assign`, replacing the items
-    /// unless `append`) or one item (`options_array_set`).
-    pub(super) fn set_array(
-        &mut self,
-        tree: TreeId,
-        def: &'static OptionDef,
-        key: Option<ArrayKey>,
-        value: &str,
-        append: bool,
-        host: &mut dyn OptionHost,
-    ) -> Result<(), OptionError> {
-        let env = host.config_env();
-        let items = self.array_mut(tree, def);
-        match key {
-            None => {
-                if !append {
-                    items.clear();
-                }
-                value::assign_array(def, items, value, env)
-            }
-            Some(k) => {
-                let new = value::parse_item(def, value, items.get(&k), append, env)?;
-                items.insert(k, new);
-                Ok(())
-            }
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cmd::{ConfigEnv, NoEnv, parse_argv};
+    use crate::options::Defaults;
+
+    struct Host(NoEnv);
+
+    impl OptionHost for Host {
+        fn expand(&mut self, _: &OptionsStore, template: &str, _: &[(&str, String)]) -> String {
+            template.to_owned()
+        }
+        fn config_env(&mut self) -> &mut dyn ConfigEnv {
+            &mut self.0
+        }
+        fn usable_shell(&self, _: &str) -> bool {
+            true
         }
     }
 
-    /// `options_from_string` (options.c:1286) for a table option that is
-    /// not an array.
-    pub(super) fn set_from_string(
-        &mut self,
-        tree: TreeId,
-        def: &'static OptionDef,
-        value: Option<&str>,
-        append: bool,
-        host: &mut dyn OptionHost,
-    ) -> Result<(), OptionError> {
-        if let Kind::String(check) = def.kind {
-            let value = value.ok_or(OptionError::EmptyValue)?;
-            let old = self
-                .get(tree, def.name)
-                .map(|e| e.value.to_text(e.def, None, false))
-                .unwrap_or_default();
-            let before = self.tree(tree).get_only(def.name).cloned();
-            self.set_string(tree, def.name, Some(def), value, append);
-            let new = self
-                .tree(tree)
-                .get_only(def.name)
-                .map(|e| e.value.to_text(e.def, None, false))
-                .unwrap_or_default();
-            if let Err(e) = value::check_string(check, &new, &Shell(host)) {
-                // tmux puts the old (possibly inherited) value back *here*,
-                // so a failed set leaves it set. A vtmux option stays
-                // invisible while unset (docs/PAPERCUTS.md): put the tree
-                // back exactly as it was.
-                if super::vtmux::is_extension(def) {
-                    match before {
-                        Some(entry) => self.tree_mut(tree).insert(def.name, entry),
-                        None => self.tree_mut(tree).remove(def.name),
-                    }
-                } else {
-                    self.set_string(tree, def.name, Some(def), &old, false);
-                }
-                return Err(e);
-            }
-            return Ok(());
-        }
-        let current = match self.get(tree, def.name).map(|e| &e.value) {
-            Some(OptionValue::Single(v)) => Some(v.clone()),
-            _ => None,
+    fn run(
+        store: &mut OptionsStore,
+        target: &Target,
+        argv: &[&str],
+    ) -> Result<SetOutcome, OptionError> {
+        let mut host = Host(NoEnv);
+        let words: Vec<String> = argv.iter().map(|s| (*s).to_owned()).collect();
+        let calls = parse_argv(&words).expect("valid argv");
+        assert_eq!(calls.len(), 1);
+        apply_set(store, &calls[0], target, &mut host)
+    }
+
+    /// tmux 3.8a (`cmd-set-option.c:364-379`): a failed indexed array set on a
+    /// local tree still runs `options_empty` before `options_array_set`, so the
+    /// empty local array is created and shadows the inherited global array.
+    #[test]
+    fn failed_indexed_array_set_creates_empty_local_array_shadowing_global() {
+        let mut store = OptionsStore::new(&Defaults::default());
+        let (s, w) = (SessionId(1), WindowId(1));
+        store.add_session(s);
+        store.add_window(w);
+        let target = Target {
+            session: Some(s),
+            window: Some(w),
+            pane: None,
         };
-        let new = value::parse_scalar(def, value, current.as_ref(), host.config_env())?;
-        self.set_single(tree, def, new);
-        Ok(())
+
+        // 1. Window option array: `pane-colours`
+        run(
+            &mut store,
+            &target,
+            &["set-option", "-g", "pane-colours[3]", "red"],
+        )
+        .unwrap();
+        assert!(
+            store
+                .tree(TreeId::Window(w))
+                .get_only("pane-colours")
+                .is_none()
+        );
+
+        let err = run(
+            &mut store,
+            &target,
+            &["set-window-option", "pane-colours[1]", "notacolour"],
+        );
+        assert!(err.is_err(), "expected invalid colour error");
+        let local = store
+            .tree(TreeId::Window(w))
+            .get_only("pane-colours")
+            .expect("empty local pane-colours array should be created");
+        assert!(
+            matches!(&local.value, OptionValue::Array(items) if items.is_empty()),
+            "expected empty local array, got {:?}",
+            local.value
+        );
+        // Inherited lookup now resolves to the empty local array, shadowing global `red`.
+        let effective = store.get(TreeId::Window(w), "pane-colours").unwrap();
+        assert!(
+            matches!(&effective.value, OptionValue::Array(items) if items.is_empty()),
+            "local empty array should shadow global: {:?}",
+            effective.value
+        );
+
+        // 2. Hook array: `after-new-window`
+        run(
+            &mut store,
+            &target,
+            &[
+                "set-hook",
+                "-g",
+                "after-new-window[3]",
+                "display-message hi",
+            ],
+        )
+        .unwrap();
+        assert!(
+            store
+                .tree(TreeId::Session(s))
+                .get_only("after-new-window")
+                .is_none()
+        );
+
+        let err = run(
+            &mut store,
+            &target,
+            &["set-hook", "after-new-window[1]", "nosuchcommand"],
+        );
+        assert!(err.is_err(), "expected unknown command error");
+        let local = store
+            .tree(TreeId::Session(s))
+            .get_only("after-new-window")
+            .expect("empty local after-new-window array should be created");
+        assert!(
+            matches!(&local.value, OptionValue::Array(items) if items.is_empty()),
+            "expected empty local hook array, got {:?}",
+            local.value
+        );
+        let effective = store.get(TreeId::Session(s), "after-new-window").unwrap();
+        assert!(
+            matches!(&effective.value, OptionValue::Array(items) if items.is_empty()),
+            "local empty hook array should shadow global: {:?}",
+            effective.value
+        );
     }
 }

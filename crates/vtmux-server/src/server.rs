@@ -2850,6 +2850,15 @@ impl Server {
         }
     }
 
+    /// Mark every attached client for a full redraw (`server_redraw_client`).
+    pub fn request_full_redraw_all(&mut self) {
+        for c in self.clients.values_mut() {
+            if c.attached.is_some() {
+                c.status.request_full_redraw();
+            }
+        }
+    }
+
     /// `options_push_changes` (options.c:1409-1475) for the drawing and
     /// sizing part: every window is fitted to its clients again
     /// (`recalculate_sizes`) and every attached client redrawn
@@ -2859,11 +2868,7 @@ impl Server {
     /// `refresh-client` invalidates it to repair an out-of-sync terminal.
     pub fn push_option_changes(&mut self) {
         self.recalculate_sizes();
-        for c in self.clients.values_mut() {
-            if c.attached.is_some() {
-                c.status.request_full_redraw();
-            }
-        }
+        self.request_full_redraw_all();
     }
 
     /// Every attached client (a session set), in connection order.
@@ -9897,6 +9902,432 @@ mod tests {
             b"",
             "no visible change should emit an empty frame"
         );
+
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn set_option_format_and_if_read_intact_options() {
+        use crate::server::snapshot::tests::run;
+        let ok = |out: String, what: &str| {
+            assert!(out.contains("--exit Some(0)--"), "{what} failed: {out:?}");
+            out
+        };
+        let (mut server, _p, _s, _, dir) = setup();
+
+        // 1. `pane-base-index` must be visible to `set -gF` via `Model::pane_index`.
+        ok(
+            run(
+                &mut server,
+                &dir,
+                &["set-option", "-g", "pane-base-index", "5"],
+            ),
+            "set pane-base-index 5",
+        );
+        ok(
+            run(
+                &mut server,
+                &dir,
+                &["set-option", "-gF", "@i", "#{pane_index}"],
+            ),
+            "set -gF @i",
+        );
+        let out = ok(
+            run(&mut server, &dir, &["show-options", "-gv", "@i"]),
+            "show @i",
+        );
+        assert!(out.contains("5\n"), "expected @i == 5, got: {out:?}");
+
+        // 2. `synchronize-panes` must be visible to `set -gF` via `Model::pane_synchronized`.
+        ok(
+            run(
+                &mut server,
+                &dir,
+                &["set-window-option", "synchronize-panes", "on"],
+            ),
+            "setw synchronize-panes on",
+        );
+        ok(
+            run(
+                &mut server,
+                &dir,
+                &["set-option", "-gF", "@s", "#{pane_synchronized}"],
+            ),
+            "set -gF @s",
+        );
+        let out = ok(
+            run(&mut server, &dir, &["show-options", "-gv", "@s"]),
+            "show @s",
+        );
+        assert!(out.contains("1\n"), "expected @s == 1, got: {out:?}");
+
+        // 3. `#{P:#{pane_index},}` iterates panes through `ctx.panes()` and must
+        //    read the real `pane-base-index` (5) rather than 0: with `-d`,
+        //    pane 5 stays active (empty branch) and pane 6 is inactive -> "6".
+        ok(
+            run(&mut server, &dir, &["split-window", "-d", "-v", "-E"]),
+            "split-window -d -v -E",
+        );
+        ok(
+            run(
+                &mut server,
+                &dir,
+                &["set-option", "-gF", "@p", "#{P:#{pane_index},}"],
+            ),
+            "set -gF @p",
+        );
+        let out = ok(
+            run(&mut server, &dir, &["show-options", "-gv", "@p"]),
+            "show @p",
+        );
+        assert!(out.contains("6\n"), "expected @p == 6, got: {out:?}");
+
+        // 4. `%if` inside a hook/command value expands through `GlobalEnv::expand`
+        //    and must see the real options store (not a swapped-in dummy).
+        ok(
+            run(&mut server, &dir, &["set-option", "-g", "@flag", "1"]),
+            "set @flag 1",
+        );
+        ok(
+            run(
+                &mut server,
+                &dir,
+                &[
+                    "set-hook",
+                    "-g",
+                    "after-new-session",
+                    "%if '#{@flag}'\nset-option -g @from_hook yes\n%else\nset-option -g @from_hook no\n%endif",
+                ],
+            ),
+            "set-hook with %if",
+        );
+        let out = ok(
+            run(&mut server, &dir, &["show-hooks", "-g"]),
+            "show-hooks -g",
+        );
+        assert!(
+            out.contains("@from_hook yes") && !out.contains("@from_hook no"),
+            "hook %if should take the true branch: {out:?}"
+        );
+
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn customize_mode_prompt_if_sees_intact_options_default_and_non_default() {
+        use crate::server::snapshot::tests::run;
+        use vtmux_core::options::{ArrayKey, TreeId};
+        let ok = |out: String, what: &str| {
+            assert!(out.contains("--exit Some(0)--"), "{what} failed: {out:?}");
+            out
+        };
+        let (mut server, p, s, _, dir) = setup();
+        let w = server.model.panes[&p].window;
+        let found = crate::target::Found {
+            session: Some(s),
+            window: Some(w),
+            pane: Some(p),
+            ..Default::default()
+        };
+
+        // 1. Default option value: `status-position` defaults to `bottom`.
+        //    `prepare_from_prompt` via `commit_with_option_host` must see the
+        //    real options store (not an empty swapped-in store).
+        let default_hook = "%if #{==:#{status-position},bottom}\nset-option -g @cust_def yes\n%else\nset-option -g @cust_def no\n%endif";
+        crate::commands::set_option::commit_with_option_host(&mut server, found, |o, h| {
+            o.prepare_from_prompt(
+                TreeId::GlobalSession,
+                "after-new-session",
+                Some(&ArrayKey::Index(0)),
+                default_hook,
+                h,
+            )
+        })
+        .expect("customize set_from_prompt with default status-position");
+        let out = ok(
+            run(&mut server, &dir, &["show-hooks", "-g"]),
+            "show-hooks -g (default)",
+        );
+        assert!(
+            out.contains("@cust_def yes") && !out.contains("@cust_def no"),
+            "customize %if should see default status-position=bottom: {out:?}"
+        );
+
+        // 2. Non-default option value: change `status-position` to `top` and
+        //    set a user option `@cust_flag`, then verify customize mode sees both.
+        ok(
+            run(
+                &mut server,
+                &dir,
+                &["set-option", "-g", "status-position", "top"],
+            ),
+            "set status-position top",
+        );
+        ok(
+            run(&mut server, &dir, &["set-option", "-g", "@cust_flag", "1"]),
+            "set @cust_flag 1",
+        );
+        let non_default_hook = "%if #{&&:#{==:#{status-position},top},#{@cust_flag}}\nset-option -g @cust_nondef yes\n%else\nset-option -g @cust_nondef no\n%endif";
+        crate::commands::set_option::commit_with_option_host(&mut server, found, |o, h| {
+            o.prepare_from_prompt(
+                TreeId::GlobalSession,
+                "after-new-session",
+                Some(&ArrayKey::Index(1)),
+                non_default_hook,
+                h,
+            )
+        })
+        .expect("customize set_from_prompt with non-default options");
+        let out = ok(
+            run(&mut server, &dir, &["show-hooks", "-g"]),
+            "show-hooks -g (non-default)",
+        );
+        assert!(
+            out.contains("@cust_nondef yes") && !out.contains("@cust_nondef no"),
+            "customize %if should see non-default status-position=top and @cust_flag=1: {out:?}"
+        );
+
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn user_option_in_status_left_triggers_full_redraw() {
+        use crate::server::snapshot::tests::run;
+        let ok = |out: String, what: &str| {
+            assert!(out.contains("--exit Some(0)--"), "{what} failed: {out:?}");
+        };
+        let (mut server, p, s, _, dir) = setup();
+        server.model.panes.get_mut(&p).unwrap().modes.clear();
+        let (id, mut peer) = attach_test_client(&mut server, s, &dir);
+        ok(
+            run(&mut server, &dir, &["set-option", "-g", "@left", "first"]),
+            "set @left first",
+        );
+        ok(
+            run(
+                &mut server,
+                &dir,
+                &["set-option", "-g", "status-left", "#{@left}"],
+            ),
+            "set status-left",
+        );
+        for _ in 0..3 {
+            server.render_clients();
+            let _ = frames(&mut server, id, &mut peer);
+        }
+
+        ok(
+            run(&mut server, &dir, &["set-option", "-g", "@left", "second"]),
+            "set @left second",
+        );
+        server.render_clients();
+        let diff = String::from_utf8(frames(&mut server, id, &mut peer)).unwrap();
+        assert!(
+            diff.contains("second"),
+            "updating @left referenced in status-left must redraw: {diff:?}"
+        );
+
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn resize_options_recalculate_sizes_with_two_clients() {
+        use crate::server::snapshot::tests::run;
+        let ok = |out: String, what: &str| {
+            assert!(out.contains("--exit Some(0)--"), "{what} failed: {out:?}");
+        };
+        let (mut server, p, s, _, dir) = setup();
+        let w = server.model.panes[&p].window;
+        let (c1, _p1) = attach_as(&mut server, s, &dir, "xterm-256color", (40, 12));
+        let (_c2, _p2) = attach_as(&mut server, s, &dir, "xterm-256color", (80, 24));
+
+        ok(
+            run(
+                &mut server,
+                &dir,
+                &["set-option", "-g", "window-size", "smallest"],
+            ),
+            "window-size smallest",
+        );
+        server.check_window_resizes();
+        assert_eq!(
+            (server.model.windows[&w].sx(), server.model.windows[&w].sy()),
+            (40, 11)
+        );
+
+        ok(
+            run(
+                &mut server,
+                &dir,
+                &["set-option", "-g", "window-size", "largest"],
+            ),
+            "window-size largest",
+        );
+        server.check_window_resizes();
+        assert_eq!(
+            (server.model.windows[&w].sx(), server.model.windows[&w].sy()),
+            (80, 23)
+        );
+
+        // `status off` reclaims the status row.
+        ok(
+            run(&mut server, &dir, &["set-option", "-g", "status", "off"]),
+            "status off",
+        );
+        server.check_window_resizes();
+        assert_eq!(
+            (server.model.windows[&w].sx(), server.model.windows[&w].sy()),
+            (80, 24)
+        );
+
+        ok(
+            run(&mut server, &dir, &["set-option", "-g", "status", "on"]),
+            "status on",
+        );
+        server.check_window_resizes();
+        assert_eq!(
+            (server.model.windows[&w].sx(), server.model.windows[&w].sy()),
+            (80, 23)
+        );
+
+        // Add a second session linked to `w` plus a second window, move c1
+        // (40x12) onto that second window while c2 (80x24) stays on `w`: under
+        // `window-size smallest` + `aggressive-resize on`, `w` sizes to c2
+        // (80x23) because only c2 has `w` as its current window.
+        let sess_name = server.model.sessions[&s].name.clone();
+        ok(
+            run(
+                &mut server,
+                &dir,
+                &["new-session", "-d", "-s", "s2", "-t", &sess_name],
+            ),
+            "new-session -t",
+        );
+        ok(
+            run(&mut server, &dir, &["new-window", "-t", "s2", "cat"]),
+            "new-window -t s2",
+        );
+        let s2 = server.model.by_name["s2"];
+        server.clients.get_mut(&c1).unwrap().attached = Some(s2);
+
+        ok(
+            run(
+                &mut server,
+                &dir,
+                &["set-option", "-g", "window-size", "smallest"],
+            ),
+            "window-size smallest again",
+        );
+        server.check_window_resizes();
+        assert_eq!(
+            (server.model.windows[&w].sx(), server.model.windows[&w].sy()),
+            (40, 11)
+        );
+
+        ok(
+            run(
+                &mut server,
+                &dir,
+                &["set-window-option", "-g", "aggressive-resize", "on"],
+            ),
+            "aggressive-resize on",
+        );
+        server.check_window_resizes();
+        assert_eq!(
+            (server.model.windows[&w].sx(), server.model.windows[&w].sy()),
+            (80, 23)
+        );
+
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn fix_panes_options_update_pane_geometry_and_borderless() {
+        use crate::server::snapshot::tests::run;
+        let ok = |out: String, what: &str| {
+            assert!(out.contains("--exit Some(0)--"), "{what} failed: {out:?}");
+        };
+        let (mut server, p, _s, _, dir) = setup();
+        let w = server.model.panes[&p].window;
+        let base_width = server.model.panes[&p].rect.sx;
+        let base_height = server.model.panes[&p].rect.sy;
+
+        // `pane-border-status top` reserves one row for the border.
+        ok(
+            run(
+                &mut server,
+                &dir,
+                &["set-option", "-g", "pane-border-status", "top"],
+            ),
+            "pane-border-status top",
+        );
+        assert_eq!(server.model.panes[&p].rect.sy, base_height - 1);
+        ok(
+            run(
+                &mut server,
+                &dir,
+                &["set-option", "-g", "pane-border-status", "off"],
+            ),
+            "pane-border-status off",
+        );
+        assert_eq!(server.model.panes[&p].rect.sy, base_height);
+
+        // `pane-scrollbars on` reserves columns for the scrollbar.
+        ok(
+            run(
+                &mut server,
+                &dir,
+                &["set-option", "-g", "pane-scrollbars", "on"],
+            ),
+            "pane-scrollbars on",
+        );
+        assert!(
+            server.model.panes[&p].rect.sx < base_width,
+            "scrollbar should narrow pane: {} vs {base_width}",
+            server.model.panes[&p].rect.sx
+        );
+        ok(
+            run(
+                &mut server,
+                &dir,
+                &["set-option", "-g", "pane-scrollbars-position", "left"],
+            ),
+            "pane-scrollbars-position left",
+        );
+        assert!(server.model.panes[&p].rect.sx < base_width);
+        ok(
+            run(
+                &mut server,
+                &dir,
+                &["set-option", "-g", "pane-scrollbars", "off"],
+            ),
+            "pane-scrollbars off",
+        );
+        assert_eq!(server.model.panes[&p].rect.sx, base_width);
+
+        // `pane-border-lines none` updates `sync_borderless` for floating panes.
+        ok(run(&mut server, &dir, &["new-pane", "-E"]), "new-pane -E");
+        let fp = server.model.windows[&w].active();
+        assert_ne!(fp, p);
+        assert!(!server.model.windows[&w].layout.borderless.contains(&fp));
+        ok(
+            run(
+                &mut server,
+                &dir,
+                &["set-option", "-g", "pane-border-lines", "none"],
+            ),
+            "pane-border-lines none",
+        );
+        assert!(server.model.windows[&w].layout.borderless.contains(&fp));
+        ok(
+            run(
+                &mut server,
+                &dir,
+                &["set-option", "-g", "pane-border-lines", "single"],
+            ),
+            "pane-border-lines single",
+        );
+        assert!(!server.model.windows[&w].layout.borderless.contains(&fp));
 
         std::fs::remove_dir_all(dir).unwrap();
     }

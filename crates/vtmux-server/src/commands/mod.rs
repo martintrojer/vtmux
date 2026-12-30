@@ -660,12 +660,6 @@ fn dispatch(
         },
         "set-option" | "set-window-option" => {
             let result = set_option::exec(server, item, call, found);
-            // options_push_changes (options.c:1437-1446): pane-border-status
-            // and the scrollbar options re-run layout_fix_panes everywhere.
-            let windows: Vec<_> = server.model.windows.keys().copied().collect();
-            for &w in &windows {
-                server.model.fix_panes(w);
-            }
             if let Ok(SetOutcome::Changed(name)) = &result {
                 server.options_push_changes(name);
             }

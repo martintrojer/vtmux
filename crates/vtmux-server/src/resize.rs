@@ -13,6 +13,7 @@
 //! 212-215), 0 for none (and so tmux's 16x32) under `manual`. A window
 //! takes it only when it is resized.
 
+use std::collections::{HashMap, HashSet};
 use std::time::Instant;
 
 use vtmux_core::ids::{SessionId, WindowId};
@@ -125,6 +126,11 @@ fn parse_size(text: &str) -> Option<(u32, u32)> {
     Some((x.parse().ok()?, y.parse().ok()?))
 }
 
+/// Precomputed window membership per attached session, so
+/// [`Server::recalculate_sizes_now`] checks membership in O(1) instead of
+/// O(windows) per window.
+type SessionWindows = HashMap<SessionId, HashSet<WindowId>>;
+
 impl Server {
     /// `window-size` of window `w`.
     #[must_use]
@@ -162,16 +168,29 @@ impl Server {
         c.control.is_some() && !c.flags.size_changed && !c.flags.window_size_changed
     }
 
-    fn session_has(&self, s: Option<SessionId>, w: WindowId) -> bool {
-        s.and_then(|s| self.model.sessions.get(&s))
+    fn session_has(
+        &self,
+        s: Option<SessionId>,
+        w: WindowId,
+        index: Option<&SessionWindows>,
+    ) -> bool {
+        let Some(s) = s else {
+            return false;
+        };
+        if let Some(index) = index {
+            return index.get(&s).is_some_and(|ws| ws.contains(&w));
+        }
+        self.model
+            .sessions
+            .get(&s)
             .is_some_and(|s| s.windows.values().any(|x| *x == w))
     }
 
-    fn skip_client(&self, c: &Client, among: &Among) -> bool {
+    fn skip_client(&self, c: &Client, among: &Among, index: Option<&SessionWindows>) -> bool {
         match *among {
             Among::Default {
                 window: Some(w), ..
-            } => !self.session_has(c.attached, w),
+            } => !self.session_has(c.attached, w, index),
             Among::Default { session, .. } => c.attached != Some(session),
             Among::Window { window, current } => {
                 let Some(cw) = c.attached.and_then(|s| self.model.current_of(s)) else {
@@ -180,7 +199,7 @@ impl Server {
                 if current {
                     cw.1 != window
                 } else {
-                    !self.session_has(c.attached, window)
+                    !self.session_has(c.attached, window, index)
                 }
             }
         }
@@ -202,10 +221,10 @@ impl Server {
     }
 
     /// `clients_with_window` (resize.c:116-129), counting to two.
-    fn clients_with_window(&self, w: WindowId) -> usize {
+    fn clients_with_window(&self, w: WindowId, index: Option<&SessionWindows>) -> usize {
         self.clients
             .values()
-            .filter(|c| !self.ignore_client_size(c) && self.session_has(c.attached, w))
+            .filter(|c| !self.ignore_client_size(c) && self.session_has(c.attached, w, index))
             .take(2)
             .count()
     }
@@ -221,6 +240,7 @@ impl Server {
         given: Option<ClientId>,
         among: &Among,
         w: Option<WindowId>,
+        index: Option<&SessionWindows>,
     ) -> Option<ClientsSize> {
         let window = w.and_then(|w| self.model.windows.get(&w));
         let sized = if policy == SizePolicy::Manual {
@@ -228,7 +248,7 @@ impl Server {
             // past the per-window sizes below.
             Some((window?.manual_size, (0, 0)))
         } else {
-            self.clients_size(policy, given, among, w, window)
+            self.clients_size(policy, given, among, w, window, index)
         };
         // resize.c:225-252: no size is larger than a per-window size a
         // control client gave this window.
@@ -236,7 +256,9 @@ impl Server {
             return sized;
         };
         for (&id, c) in &self.clients {
-            if Some(id) != given && (self.ignore_client_size(c) || self.skip_client(c, among)) {
+            if Some(id) != given
+                && (self.ignore_client_size(c) || self.skip_client(c, among, index))
+            {
                 continue;
             }
             if !c.flags.window_size_changed {
@@ -264,9 +286,12 @@ impl Server {
         among: &Among,
         w: Option<WindowId>,
         window: Option<&crate::model::Window>,
+        index: Option<&SessionWindows>,
     ) -> Option<ClientsSize> {
         let only = match (policy, w, window) {
-            (SizePolicy::Latest, Some(w), Some(window)) if self.clients_with_window(w) > 1 => {
+            (SizePolicy::Latest, Some(w), Some(window))
+                if self.clients_with_window(w, index) > 1 =>
+            {
                 Some(window.latest)
             }
             _ => None,
@@ -274,7 +299,9 @@ impl Server {
         let mut size: Option<(u32, u32)> = None;
         let mut pixels = (0, 0);
         for (&id, c) in &self.clients {
-            if Some(id) != given && (self.ignore_client_size(c) || self.skip_client(c, among)) {
+            if Some(id) != given
+                && (self.ignore_client_size(c) || self.skip_client(c, among, index))
+            {
                 continue;
             }
             if only.is_some_and(|latest| latest != Some(id)) {
@@ -331,7 +358,7 @@ impl Server {
             window: w,
         };
         let (size, pixels) = self
-            .clients_calculate_size(policy, given, &among, w)
+            .clients_calculate_size(policy, given, &among, w, None)
             .unwrap_or_else(|| (self.default_size(TreeId::Session(s)), (0, 0)));
         (clamp_size(size), pixels)
     }
@@ -367,6 +394,10 @@ impl Server {
     /// `manual` resize at once; otherwise the size waits for
     /// [`Self::check_window_resizes`], with its pixels.
     pub fn recalculate_size(&mut self, w: WindowId, now: bool) {
+        self.recalculate_size_with(w, now, None);
+    }
+
+    fn recalculate_size_with(&mut self, w: WindowId, now: bool, index: Option<&SessionWindows>) {
         if !self.model.windows.contains_key(&w) {
             return;
         }
@@ -379,7 +410,8 @@ impl Server {
         // resize.c:392-422: a size that does not change, or waits, still
         // works the window's views out again (tty_update_window_offset);
         // a resize does it in resize_window.
-        let Some((size, pixels)) = self.clients_calculate_size(policy, None, &among, Some(w))
+        let Some((size, pixels)) =
+            self.clients_calculate_size(policy, None, &among, Some(w), index)
         else {
             self.update_window_offset(w);
             return;
@@ -407,9 +439,21 @@ impl Server {
     /// `recalculate_sizes_now`: with `now`, windows are resized at once
     /// rather than at the next check.
     pub fn recalculate_sizes_now(&mut self, now: bool) {
+        let mut index: SessionWindows = HashMap::new();
+        for c in self.clients.values() {
+            if let Some(s) = c.attached {
+                index.entry(s).or_insert_with(|| {
+                    self.model
+                        .sessions
+                        .get(&s)
+                        .map(|sess| sess.windows.values().copied().collect())
+                        .unwrap_or_default()
+                });
+            }
+        }
         let windows: Vec<_> = self.model.windows.keys().copied().collect();
         for w in windows {
-            self.recalculate_size(w, now);
+            self.recalculate_size_with(w, now, Some(&index));
         }
     }
 

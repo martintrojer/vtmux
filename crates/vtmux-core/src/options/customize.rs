@@ -3,6 +3,7 @@
 //! user option, rename an array item, and the questions it asks while
 //! drawing (is this changed from the default, what is the default).
 
+use super::set::{PreparedSet, SetOutcome, commit_set, prepare_table_array, prepare_table_scalar};
 use super::table::{ArrayKey, Kind, OptionDef};
 use super::value::{self, OptionValue, Value};
 use super::{Entry, OptionError, OptionHost, OptionsStore, TreeId};
@@ -27,6 +28,53 @@ impl OptionsStore {
         }
     }
 
+    /// Phase 1 of [`Self::set_from_prompt`]: parse and validate `text` against
+    /// an immutable `self` so `host` sees the intact options store during `%if`
+    /// evaluation. Commit the returned [`PreparedSet`] with [`commit_set`].
+    ///
+    /// # Errors
+    /// The option does not exist or the value does not parse.
+    pub fn prepare_from_prompt(
+        &self,
+        tree: TreeId,
+        name: &str,
+        key: Option<&ArrayKey>,
+        text: &str,
+        host: &mut dyn OptionHost,
+    ) -> Result<PreparedSet, OptionError> {
+        let Some(holder) = self.holder(tree, name) else {
+            return Err(OptionError::InvalidOption(name.to_owned()));
+        };
+        let def = self.tree(holder).get_only(name).and_then(|e| e.def);
+        let Some(def) = def else {
+            return Ok(PreparedSet::set_user(
+                tree,
+                name.to_owned(),
+                text.to_owned(),
+            ));
+        };
+        if def.array {
+            let key = key.cloned().unwrap_or_else(|| {
+                let items = self.array_items(holder, def.name);
+                ArrayKey::Index(
+                    (0..=u32::MAX)
+                        .find(|i| !items.is_some_and(|m| m.contains_key(&ArrayKey::Index(*i))))
+                        .unwrap_or(u32::MAX),
+                )
+            });
+            return Ok(prepare_table_array(
+                self,
+                holder,
+                def,
+                Some(key),
+                text,
+                false,
+                host,
+            ));
+        }
+        prepare_table_scalar(self, tree, def, Some(text.to_owned()), false, host)
+    }
+
     /// `window_customize_set_option_value` and its prompt callback: `text`
     /// set on the option `name` holds in `tree` (found by `options_get`,
     /// so an inherited entry is the one changed), one array item when it
@@ -42,26 +90,8 @@ impl OptionsStore {
         text: &str,
         host: &mut dyn OptionHost,
     ) -> Result<(), OptionError> {
-        let Some(holder) = self.holder(tree, name) else {
-            return Err(OptionError::InvalidOption(name.to_owned()));
-        };
-        let def = self.tree(holder).get_only(name).and_then(|e| e.def);
-        let Some(def) = def else {
-            self.set_string(tree, name, None, text, false);
-            return Ok(());
-        };
-        if def.array {
-            let key = key.cloned().unwrap_or_else(|| {
-                let items = self.array_items(holder, def.name);
-                ArrayKey::Index(
-                    (0..=u32::MAX)
-                        .find(|i| !items.is_some_and(|m| m.contains_key(&ArrayKey::Index(*i))))
-                        .unwrap_or(u32::MAX),
-                )
-            });
-            return self.set_array(holder, def, Some(key), text, false, host);
-        }
-        self.set_from_string(tree, def, Some(text), false, host)
+        let prepared = self.prepare_from_prompt(tree, name, key, text, host)?;
+        commit_set(self, prepared).map(|_| ())
     }
 
     fn array_items(
@@ -114,6 +144,48 @@ impl OptionsStore {
         self.hook_events.insert(name.to_owned());
     }
 
+    /// Phase 1 of [`Self::rename_array_key`]: validate `to` and re-parse the
+    /// item against an immutable `self` so `host` sees the intact options store
+    /// during `%if` evaluation. Commit the returned [`PreparedSet`] with
+    /// [`commit_set`].
+    ///
+    /// # Errors
+    /// `to` is not a valid key or the item's value does not parse at `to`.
+    pub fn prepare_rename_array_key(
+        &self,
+        tree: TreeId,
+        name: &str,
+        from: &ArrayKey,
+        to: &str,
+        host: &mut dyn OptionHost,
+    ) -> Result<PreparedSet, OptionError> {
+        let Some(holder) = self.holder(tree, name) else {
+            return Ok(PreparedSet::unchanged());
+        };
+        let Some(def) = self.tree(holder).get_only(name).and_then(|e| e.def) else {
+            return Ok(PreparedSet::unchanged());
+        };
+        let to = ArrayKey::parse(to).ok_or_else(|| OptionError::BadKey(to.to_owned()))?;
+        let Some(items) = self.array_items(holder, def.name) else {
+            return Ok(PreparedSet::unchanged());
+        };
+        if items.contains_key(&to) {
+            return Ok(PreparedSet::unchanged());
+        }
+        let text = items
+            .get(from)
+            .map(|v| v.to_text(Some(def), false))
+            .unwrap_or_default();
+        let value = value::parse_item(def, &text, None, false, host.config_env())?;
+        Ok(PreparedSet::rename_array_item(
+            holder,
+            def,
+            from.clone(),
+            to,
+            value,
+        ))
+    }
+
     /// `window_customize_set_array_key_callback`: the item at `from` moves
     /// to `to`. Nothing when `to` is taken or `from` is gone; `Ok(false)`
     /// when nothing moved.
@@ -128,26 +200,11 @@ impl OptionsStore {
         to: &str,
         host: &mut dyn OptionHost,
     ) -> Result<bool, OptionError> {
-        let Some(holder) = self.holder(tree, name) else {
-            return Ok(false);
-        };
-        let Some(def) = self.tree(holder).get_only(name).and_then(|e| e.def) else {
-            return Ok(false);
-        };
-        let to = ArrayKey::parse(to).ok_or_else(|| OptionError::BadKey(to.to_owned()))?;
-        let Some(items) = self.array_items(holder, def.name) else {
-            return Ok(false);
-        };
-        if items.contains_key(&to) {
-            return Ok(false);
-        }
-        let text = items
-            .get(from)
-            .map(|v| v.to_text(Some(def), false))
-            .unwrap_or_default();
-        self.set_array(holder, def, Some(to), &text, false, host)?;
-        self.remove_or_default(holder, def.name, Some(from));
-        Ok(true)
+        let prepared = self.prepare_rename_array_key(tree, name, from, to, host)?;
+        Ok(matches!(
+            commit_set(self, prepared)?,
+            SetOutcome::Changed(_)
+        ))
     }
 }
 

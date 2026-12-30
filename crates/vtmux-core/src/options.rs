@@ -44,7 +44,7 @@ use std::fmt;
 
 pub use customize::{default_text, is_changed};
 pub use parts::{StoreParts, def_of};
-pub use set::{SetOutcome, apply_set};
+pub use set::{PreparedSet, SetOutcome, apply_set, commit_set, prepare_set};
 pub use show::apply_show;
 pub use table::{ArrayKey, DefaultValue, Kind, Level, OptionDef, Scope, StringCheck, find, table};
 pub use value::{OptionValue, Value};
