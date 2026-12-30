@@ -6,7 +6,9 @@ use std::rc::Rc;
 
 use vtmux_core::cmd::{CommandCall, ConfigEnv};
 use vtmux_core::format::{self, FormatContext, LoopItem, OptionScope, OptionsLoop};
-use vtmux_core::options::{OptionError, OptionHost, OptionsStore, SetOutcome, Target, apply_set};
+use vtmux_core::options::{
+    OptionError, OptionHost, OptionsStore, SetOutcome, Target, commit_set, prepare_set,
+};
 
 use super::Item;
 use crate::format_ctx::{ClientView, Ctx, ServerInfo};
@@ -116,6 +118,9 @@ impl FormatContext for Vars<'_, '_> {
 
 impl OptionHost for Host<'_> {
     fn expand(&mut self, store: &OptionsStore, template: &str, extra: &[(&str, String)]) -> String {
+        if !template.contains('#') {
+            return template.to_owned();
+        }
         let mut ctx = Ctx::new(self.model, self.info, self.env.env, self.found);
         ctx.options = store;
         ctx.clients = Rc::clone(&self.clients);
@@ -146,14 +151,10 @@ pub fn exec(
 ) -> Result<SetOutcome, OptionError> {
     let (clients, client) = client_parts(server, item, found);
     let jobs = server.job_handle(item.client);
-    // Split ownership temporarily rather than cloning the full store for
-    // every set. Always restore it, including on validation errors.
-    let mut options = std::mem::replace(
-        &mut server.model.options,
-        OptionsStore::new(&vtmux_core::options::Defaults::default()),
-    );
-    let result = apply_set(
-        &mut options,
+    // Phase 1 reads `server.model` intact (no store swap), so `-F` format
+    // expansion and `%if` inside command values see the real options store.
+    let prepared = prepare_set(
+        &server.model.options,
         call,
         &option_target(found),
         &mut Host {
@@ -166,9 +167,8 @@ pub fn exec(
             formats: server.cmd_formats.clone(),
             jobs: Some(jobs),
         },
-    );
-    server.model.options = options;
-    result
+    )?;
+    commit_set(&mut server.model.options, prepared)
 }
 
 /// Run `f` over the option store with a [`Host`] for target `found` and
@@ -179,10 +179,7 @@ pub(crate) fn with_option_host<R>(
     f: impl FnOnce(&mut OptionsStore, &mut dyn OptionHost) -> R,
 ) -> R {
     let clients = server.client_views();
-    let mut options = std::mem::replace(
-        &mut server.model.options,
-        OptionsStore::new(&vtmux_core::options::Defaults::default()),
-    );
+    let mut options = std::mem::replace(&mut server.model.options, OptionsStore::empty());
     let result = f(
         &mut options,
         &mut Host {
@@ -220,10 +217,18 @@ impl Server {
     /// `options_push_changes` (options.c:1359-1475) for option `name`,
     /// the parts vtmux has.
     pub(crate) fn options_push_changes(&mut self, name: &str) {
-        let windows: Vec<_> = self.model.windows.keys().copied().collect();
+        if name.starts_with('@') {
+            // User options cannot affect layout, pane geometry, or window
+            // sizes, so skip `update_all_offsets` and `recalculate_sizes`,
+            // while still requesting a full redraw because formats/styles
+            // (e.g. `status-left`) can reference `@user` options.
+            self.request_full_redraw_all();
+            return;
+        }
         if name == "automatic-rename" {
             // options.c:1380-1386: windows with it on look again.
-            for &w in &windows {
+            let windows: Vec<_> = self.model.windows.keys().copied().collect();
+            for w in windows {
                 self.model.mark_for_rename(w);
             }
         }
@@ -264,12 +269,15 @@ impl Server {
         if matches!(
             name,
             "pane-border-status"
+                | "pane-border-lines"
                 | "pane-scrollbars"
                 | "pane-scrollbars-position"
                 | "pane-scrollbars-style"
         ) {
-            // options.c:1437-1446, 1452-1458: layout_fix_panes everywhere.
-            for &w in &windows {
+            // options.c:1437-1446, 1452-1458: layout_fix_panes everywhere
+            // (plus `pane-border-lines` so `sync_borderless` stays fresh).
+            let windows: Vec<_> = self.model.windows.keys().copied().collect();
+            for w in windows {
                 self.model.fix_panes(w);
             }
         }

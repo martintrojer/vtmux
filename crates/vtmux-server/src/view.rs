@@ -226,9 +226,8 @@ impl Server {
     /// `recalculate_sizes` from `options_push_changes`
     /// (options.c:1471): every view worked out again.
     pub(crate) fn update_all_offsets(&mut self) {
-        let windows: Vec<WindowId> = self.model.windows.keys().copied().collect();
-        for w in windows {
-            self.update_window_offset(w);
+        for id in self.attached_clients() {
+            self.update_view(id);
         }
     }
 

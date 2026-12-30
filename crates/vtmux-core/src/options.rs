@@ -44,7 +44,7 @@ use std::fmt;
 
 pub use customize::{default_text, is_changed};
 pub use parts::{StoreParts, def_of};
-pub use set::{SetOutcome, apply_set};
+pub use set::{PreparedSet, SetOutcome, apply_set, commit_set, prepare_set};
 pub use show::apply_show;
 pub use table::{ArrayKey, DefaultValue, Kind, Level, OptionDef, Scope, StringCheck, find, table};
 pub use value::{OptionValue, Value};
@@ -283,10 +283,11 @@ static EMPTY: Options = Options {
 };
 
 impl OptionsStore {
-    /// The three global trees as tmux builds them at start (tmux.c:524-553).
+    /// An empty store with a fresh generation stamp, so caches keyed on
+    /// [`Self::generation`] never collide with another store.
     #[must_use]
-    pub fn new(defaults: &Defaults) -> Self {
-        let mut store = Self {
+    pub fn empty() -> Self {
+        Self {
             server: Options::default(),
             global_session: Options::default(),
             global_window: Options::default(),
@@ -298,9 +299,16 @@ impl OptionsStore {
             hook_fires: HashMap::new(),
             monitors: HashMap::new(),
             monitor_serial: 0,
-            term: defaults.term.clone(),
+            term: String::new(),
             generation: Generation::next(),
-        };
+        }
+    }
+
+    /// The three global trees as tmux builds them at start (tmux.c:524-553).
+    #[must_use]
+    pub fn new(defaults: &Defaults) -> Self {
+        let mut store = Self::empty();
+        store.term.clone_from(&defaults.term);
         for def in table::table() {
             match def.scope {
                 Scope::Server => store.server.set_default(def, &defaults.term),
@@ -816,5 +824,10 @@ mod tests {
             OptionsStore::new(&Defaults::default()).generation(),
             store.generation()
         );
+        let e1 = OptionsStore::empty();
+        let e2 = OptionsStore::empty();
+        assert_ne!(e1.generation(), 0);
+        assert_ne!(e1.generation(), e2.generation());
+        assert_ne!(e1.generation(), store.generation());
     }
 }
