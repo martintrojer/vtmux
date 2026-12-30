@@ -464,6 +464,19 @@ pub fn decode_for(bytes: &[u8], features: &Features) -> Result<Snapshot, Error> 
     Ok(s)
 }
 
+/// Borrow token proving that every history page in a [`Snapshot`] has been
+/// decoded and verified against its hash and page limits
+/// ([`Snapshot::validate_pages`]).
+///
+/// The token borrows the [`Snapshot`] immutably for `'a`, so the snapshot
+/// cannot be mutated while the token is live, and remembers which snapshot
+/// was checked so a token from one snapshot cannot bypass page validation
+/// on another.
+#[derive(Clone, Copy, Debug)]
+pub struct PagesChecked<'a> {
+    snapshot: &'a Snapshot,
+}
+
 /// A part of a [`Snapshot`] a restore can do without and still serve
 /// every session, window and pane: what [`Snapshot::without`] drops.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -699,14 +712,43 @@ impl Snapshot {
         }
     }
 
+    /// Decode and verify every history page once, returning a borrow token
+    /// [`PagesChecked`] tied to `&self` so callers can subsequently validate
+    /// record consistency ([`Snapshot::validate_records`]) without re-decoding
+    /// every history page.
+    ///
+    /// On failure, returns the first bad page's [`Error`], matching
+    /// [`Snapshot::check`].
+    pub fn validate_pages(&self) -> Result<PagesChecked<'_>, Error> {
+        if let Some((_, e)) = self.unreadable().into_iter().next() {
+            return Err(e);
+        }
+        Ok(PagesChecked { snapshot: self })
+    }
+
+    /// Verify record-level consistency (unique ids, valid session/window/pane/client
+    /// references) given `checked` from [`Snapshot::validate_pages`].
+    ///
+    /// If `checked` belongs to a different [`Snapshot`] instance, this falls
+    /// back to validating `&self`'s pages too so validation can never be
+    /// bypassed.
+    pub fn validate_records(&self, checked: PagesChecked<'_>) -> Result<(), Error> {
+        if !std::ptr::eq(self, checked.snapshot) {
+            let _ = self.validate_pages()?;
+        }
+        self.check_records()
+    }
+
     /// Everything the dry run (`--vtmux-check-snapshot`) verifies beyond
     /// decoding: every page decompresses into its rows within the page
     /// limits and matches its name ([`Snapshot::unreadable`]), and the
     /// records refer to each other consistently.
     pub fn check(&self) -> Result<(), Error> {
-        if let Some((_, e)) = self.unreadable().into_iter().next() {
-            return Err(e);
-        }
+        let checked = self.validate_pages()?;
+        self.validate_records(checked)
+    }
+
+    fn check_records(&self) -> Result<(), Error> {
         let bad = |what: String| Err(Error::Inconsistent(what));
         let windows: std::collections::BTreeMap<u32, &Window> =
             self.windows.iter().map(|w| (w.id, w)).collect();

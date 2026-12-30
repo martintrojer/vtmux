@@ -640,14 +640,86 @@ fn validate_rejects_nearly_exhausted_ids() {
     }
 }
 
-/// What [`snap::Snapshot::check`] leaves to the server: the id counters
-/// are past every id in use (or ids would be handed out twice and a new
-/// window or pane would replace an old one), every session has a window
-/// and a unique name and index per window, every window has an active
-/// pane, sizes are within `WINDOW_MAXIMUM`, every session's winlink tree
-/// is a red-black tree of its window indexes, and client ids are unique.
-pub(super) fn validate(s: &snap::Snapshot) -> io::Result<()> {
-    s.check().map_err(|e| invalid(e.to_string()))?;
+#[test]
+fn validate_pages_and_records_match_validate() {
+    let mut good = snap::Snapshot::default();
+    good.server.next_window = 1;
+    good.server.next_pane = 1;
+    good.windows.push(snap::Window {
+        active: Some(0),
+        panes: vec![0],
+        ..snap::Window::default()
+    });
+    let mut pb = snap::PageBuilder::new();
+    pb.push(&snap::Row::default());
+    let page = pb.finish(false);
+    good.panes.push(snap::Pane {
+        term: Some(snap::TermState {
+            primary: snap::term::Screen {
+                history: vec![page],
+                ..snap::term::Screen::default()
+            },
+            ..snap::TermState::default()
+        }),
+        ..snap::Pane::default()
+    });
+
+    // Valid snapshot: both paths succeed.
+    validate(&good).unwrap();
+    let good_checked = validate_pages(&good).unwrap();
+    validate_records(&good, good_checked).unwrap();
+
+    // Corrupted history page: rejected at validate_pages with the exact same
+    // error kind and message as validate.
+    let mut bad_page = good.clone();
+    bad_page.pages_mut(&mut |p| {
+        p.raw_len += 1;
+    });
+    let expected_page = validate(&bad_page).unwrap_err();
+    let got_page = validate_pages(&bad_page).unwrap_err();
+    assert_eq!(got_page.kind(), io::ErrorKind::InvalidData);
+    assert_eq!(got_page.kind(), expected_page.kind());
+    assert_eq!(got_page.to_string(), expected_page.to_string());
+
+    // A PagesChecked token from a different snapshot cannot bypass page
+    // validation on a snapshot with corrupted pages.
+    let cross = validate_records(&bad_page, good_checked).unwrap_err();
+    assert_eq!(cross.kind(), expected_page.kind());
+    assert_eq!(cross.to_string(), expected_page.to_string());
+
+    // Valid pages, invalid server-level records: validate_pages succeeds and
+    // validate_records returns the exact same error as validate.
+    let mut bad_rec = good.clone();
+    bad_rec.windows[0].active = None;
+    let expected_rec = validate(&bad_rec).unwrap_err();
+    let rec_checked = validate_pages(&bad_rec).unwrap();
+    let got_rec = validate_records(&bad_rec, rec_checked).unwrap_err();
+    assert_eq!(got_rec.kind(), io::ErrorKind::InvalidData);
+    assert_eq!(got_rec.kind(), expected_rec.kind());
+    assert_eq!(got_rec.to_string(), expected_rec.to_string());
+}
+
+/// Decode and verify every history page in `s` once, returning a borrow
+/// token tied to `s` for [`validate_records`] and
+/// [`Server::from_snapshot_checked`].
+pub(super) fn validate_pages(s: &snap::Snapshot) -> io::Result<snap::PagesChecked<'_>> {
+    s.validate_pages().map_err(|e| invalid(e.to_string()))
+}
+
+/// What [`snap::Snapshot::validate_records`] and the server check once
+/// every history page has already been verified (`checked`): record
+/// references, id counters past every id in use (or ids would be handed
+/// out twice and a new window or pane would replace an old one), every
+/// session has a window and a unique name and index per window, every
+/// window has an active pane, sizes are within `WINDOW_MAXIMUM`, every
+/// session's winlink tree is a red-black tree of its window indexes, and
+/// client ids are unique.
+pub(super) fn validate_records(
+    s: &snap::Snapshot,
+    checked: snap::PagesChecked<'_>,
+) -> io::Result<()> {
+    s.validate_records(checked)
+        .map_err(|e| invalid(e.to_string()))?;
     let past = |what: &str, next: u32, ids: &mut dyn Iterator<Item = u32>| match ids.max() {
         Some(max) if next <= max => Err(invalid(format!("next {what} id {next} not past {max}"))),
         _ => Ok(()),
@@ -740,6 +812,13 @@ pub(super) fn validate(s: &snap::Snapshot) -> io::Result<()> {
         }
     }
     Ok(())
+}
+
+/// Full snapshot validation: history pages ([`validate_pages`]) followed by
+/// record consistency ([`validate_records`]).
+pub(super) fn validate(s: &snap::Snapshot) -> io::Result<()> {
+    let checked = validate_pages(s)?;
+    validate_records(s, checked)
 }
 
 /// A pane mode as carried, `None` for one the snapshot closes.
@@ -1624,7 +1703,23 @@ impl Server {
         snapshot: &snap::Snapshot,
         fds: &mut Adopt<'_>,
     ) -> io::Result<Self> {
-        Self::from_snapshot_in(listener, config, snapshot, fds, None)
+        Self::from_snapshot_in(listener, config, snapshot, fds, None, None)
+    }
+
+    /// [`Server::from_snapshot`] when every history page in `snapshot` has
+    /// already been verified via [`validate_pages`], avoiding a second full
+    /// history-page decode while still running all record-level checks.
+    ///
+    /// # Errors
+    /// As [`Server::from_snapshot`].
+    pub(super) fn from_snapshot_checked(
+        listener: StdListener,
+        config: ServerConfig,
+        snapshot: &snap::Snapshot,
+        checked: snap::PagesChecked<'_>,
+        fds: &mut Adopt<'_>,
+    ) -> io::Result<Self> {
+        Self::from_snapshot_in(listener, config, snapshot, fds, None, Some(checked))
     }
 
     /// [`Server::from_snapshot`] for the last resort (decision 7): a
@@ -1643,7 +1738,7 @@ impl Server {
         fds: &mut Adopt<'_>,
         salvaged: &mut Vec<snap::Part>,
     ) -> io::Result<Self> {
-        Self::from_snapshot_in(listener, config, snapshot, fds, Some(salvaged))
+        Self::from_snapshot_in(listener, config, snapshot, fds, Some(salvaged), None)
     }
 
     #[expect(clippy::too_many_lines, reason = "one record after another")]
@@ -1653,8 +1748,12 @@ impl Server {
         snapshot: &snap::Snapshot,
         fds: &mut Adopt<'_>,
         mut salvaged: Option<&mut Vec<snap::Part>>,
+        checked: Option<snap::PagesChecked<'_>>,
     ) -> io::Result<Self> {
-        validate(snapshot)?;
+        match checked {
+            Some(pages) => validate_records(snapshot, pages)?,
+            None => validate(snapshot)?,
+        }
         // Timers count on from when the snapshot was taken: the exec and
         // the decode since (and a switch back's attempt) are time their
         // clocks ran on, as with no upgrade. Not so the told clients' wait

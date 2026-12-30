@@ -1369,3 +1369,46 @@ fn program_records_decode_within_the_budget() {
     put_field(&mut body, 5, |o| o.extend_from_slice(&pane));
     assert!(decode(&frame(&body)).is_err());
 }
+
+#[test]
+fn validate_pages_and_validate_records_match_check() {
+    // Valid snapshot: both paths succeed.
+    let good = sample();
+    assert_eq!(good.check(), Ok(()));
+    let good_checked = good.validate_pages().expect("valid pages");
+    assert_eq!(good.validate_records(good_checked), Ok(()));
+
+    // Corrupted page payload (hash mismatch): rejected at validate_pages with
+    // the exact same error as check.
+    let mut bad_hash = sample();
+    bad_hash.pages_mut(&mut |p| {
+        let mut raw = p.raw().unwrap();
+        raw[0] ^= 1;
+        p.data = lz4_flex::block::compress(&raw);
+    });
+    let expected = bad_hash.check();
+    assert!(matches!(expected, Err(Error::MissingChunk(_))));
+    assert_eq!(bad_hash.validate_pages().map(|_| ()), expected);
+
+    // Corrupted page raw_len: rejected at validate_pages with the exact same
+    // error as check.
+    let mut bad_len = sample();
+    bad_len.pages_mut(&mut |p| p.raw_len += 1);
+    let expected_len = bad_len.check();
+    assert!(expected_len.is_err());
+    assert_eq!(bad_len.validate_pages().map(|_| ()), expected_len);
+
+    // Valid pages, inconsistent records: validate_pages succeeds and
+    // validate_records returns the exact same error as check.
+    let mut bad_rec = sample();
+    bad_rec.sessions[0].windows[0].window = 42;
+    let expected_rec = bad_rec.check();
+    assert!(matches!(expected_rec, Err(Error::Inconsistent(_))));
+    let rec_checked = bad_rec.validate_pages().expect("pages are valid");
+    assert_eq!(bad_rec.validate_records(rec_checked), expected_rec);
+
+    // A PagesChecked token from a different snapshot cannot bypass page
+    // validation on a corrupted snapshot.
+    assert_eq!(bad_hash.validate_records(good_checked), expected);
+    assert_eq!(bad_len.validate_records(good_checked), expected_len);
+}
