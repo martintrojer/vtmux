@@ -11402,6 +11402,7 @@ mod tests {
             .bystander_skipped
             .get();
 
+        std::thread::sleep(crate::render::FRAME_INTERVAL + Duration::from_millis(2));
         server.pane_input(p0, b"HELLO", false);
         server.run_alerts();
         server.apply_redraws();
@@ -11478,6 +11479,7 @@ mod tests {
         }
         let idle_before = server.clients[&c_idle].window_cache.bystander_skipped.get();
 
+        std::thread::sleep(crate::render::FRAME_INTERVAL + Duration::from_millis(2));
         server.pane_input(p0, b"LINKED", false);
         server.run_alerts();
         server.apply_redraws();
@@ -11665,6 +11667,7 @@ mod tests {
 
         // Subsequent output in another window is a pane-output-only turn;
         // A must NOT be skipped as an idle bystander and must receive "SYNCED".
+        std::thread::sleep(crate::render::FRAME_INTERVAL + Duration::from_millis(2));
         server.pane_input(p1, b"OTHER", false);
         server.run_alerts();
         server.apply_redraws();
@@ -11708,6 +11711,7 @@ mod tests {
         }
 
         // Draw initial row 0 ("FRAME_0_ROW") and row 1 ("other").
+        std::thread::sleep(crate::render::FRAME_INTERVAL + Duration::from_millis(2));
         server.pane_input(p0, b"FRAME_0_ROW\r\nother", false);
         server.apply_redraws();
         server.render_and_exit();
@@ -11730,6 +11734,7 @@ mod tests {
 
         // Once c0 acks, its frame renders and must carry the whole-row
         // sync_flush rewrite, not just the single changed cell "1".
+        std::thread::sleep(crate::render::FRAME_INTERVAL + Duration::from_millis(2));
         server.on_message(c0, ClientMsg::FrameAck { seq: u64::MAX });
         server.apply_redraws();
         server.render_and_exit();
@@ -11797,6 +11802,7 @@ mod tests {
 
         let b1_before = server.clients[&c_b1].window_cache.bystander_skipped.get();
         let b2_before = server.clients[&c_b2].window_cache.bystander_skipped.get();
+        std::thread::sleep(crate::render::FRAME_INTERVAL + Duration::from_millis(2));
         server.pane_input(p0, b"PING", false);
         server.run_alerts();
         server.apply_redraws();
@@ -11831,6 +11837,7 @@ mod tests {
         assert!(!server.clients[&c_b1].window_cache.format_style.get());
         assert!(!server.clients[&c_b2].window_cache.format_style.get());
 
+        std::thread::sleep(crate::render::FRAME_INTERVAL + Duration::from_millis(2));
         server.pane_input(p0, b"PONG", false);
         server.run_alerts();
         server.apply_redraws();
