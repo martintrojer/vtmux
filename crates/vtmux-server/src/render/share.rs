@@ -62,6 +62,9 @@ pub struct SharedDraw {
     pub draw: Draw,
     /// The border styles it was drawn with.
     pub borders: BorderShare,
+    /// Whether drawing this window expanded a format-valued style option
+    /// (`#{...}`), whose value may change without pane output.
+    pub format_style: bool,
 }
 
 /// A frame one client was sent this turn, before its own additions (mouse

@@ -357,6 +357,11 @@ pub struct WindowCache {
     /// What the last frame was drawn from, when it was a plain one (see
     /// [`PlainFrame`]); `None` otherwise.
     pub plain: std::cell::Cell<Option<PlainFrame>>,
+    /// Whether the last window drawing expanded a format-valued style
+    /// option (`#{...}`), such as `window-style` or `window-active-style`.
+    /// When `true`, idle-bystander skipping is disabled so format
+    /// conditions (e.g. `#{pane_current_command}`) keep updating.
+    pub format_style: std::cell::Cell<bool>,
     /// Each pane's border status line ranges as last drawn
     /// (`wp->border_status_line.ranges`), for the mouse.
     pub border_ranges: std::cell::RefCell<

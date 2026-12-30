@@ -1317,6 +1317,7 @@ impl Server {
     /// nothing to redraw either).
     pub(crate) fn ack_turn_is_quiet(&self) -> bool {
         self.turn_work == self.rendered_work
+            && self.dirty_pane_windows.is_empty()
             && self.backlog.is_empty()
             && self.held_backlog.is_empty()
             && self.client_backlog.is_empty()
@@ -3746,6 +3747,7 @@ impl Server {
             || !client.notifications.is_empty()
             || client.graphics.holds_any()
             || client.window_cache.plain.get().is_none()
+            || client.window_cache.format_style.get()
         {
             return false;
         }
@@ -3776,7 +3778,7 @@ impl Server {
             let Some(pane) = self.model.panes.get(p) else {
                 return false;
             };
-            if !pane.modes.is_empty() || pane.prompt.is_some() {
+            if !pane.modes.is_empty() || pane.prompt.is_some() || pane.term.has_sync_flush() {
                 return false;
             }
             if (check_redraw && self.model.redraw_panes.contains(p))
@@ -3817,11 +3819,6 @@ impl Server {
                 &mut self.graphics_ids,
             ))
         });
-        for (&p, pane) in &mut self.model.panes {
-            if let Some(rows) = pane.term.take_sync_flush() {
-                flushed.insert(p, rows);
-            }
-        }
         // Every client of the turn sees one time and one foreground
         // process per pane (crate::live).
         self.model.live.hold();
@@ -3902,16 +3899,15 @@ impl Server {
         if self.redraw_stops_sync(id, s) {
             // The drawings so far showed the panes still held.
             turn.forget_draws();
-            if let Some((_, w, _)) = self.model.current_of(s)
-                && let Some(window) = self.model.windows.get(&w)
-            {
-                let panes = window.panes.panes.clone();
-                for p in panes {
-                    if let Some(pane) = self.model.panes.get_mut(&p)
-                        && let Some(rows) = pane.term.take_sync_flush()
-                    {
-                        flushed.insert(p, rows);
-                    }
+        }
+        if let Some((_, w, _)) = self.model.current_of(s)
+            && let Some(window) = self.model.windows.get(&w)
+        {
+            for &p in &window.panes.panes {
+                if let Some(pane) = self.model.panes.get_mut(&p)
+                    && let Some(rows) = pane.term.take_sync_flush()
+                {
+                    flushed.insert(p, rows);
                 }
             }
         }
@@ -4343,6 +4339,12 @@ impl Server {
                 stopped |= pane.term.stop_sync();
             }
         }
+        if stopped {
+            // Sibling clients on `w` that already rendered earlier this
+            // turn saw the held screen; mark `w` dirty so the next turn
+            // does not skip them as idle bystanders.
+            self.dirty_pane_windows.insert(w);
+        }
         stopped
     }
 
@@ -4684,8 +4686,10 @@ impl Server {
                 cache.seen.set(None);
                 turn.claim(&cache.composition.borrow());
             }
+            let before_formats = self.styles.format_expansions();
             let (scene, mut draw) =
                 source.window(s, cols, rows, origin, caps, Some(jobs), Some(cache))?;
+            let format_style = self.styles.format_expansions() != before_formats;
             for dim in draw.panes.values_mut().filter_map(|d| d.dim.as_mut()) {
                 (dim.fg, dim.bg) = key.dim;
             }
@@ -4704,6 +4708,7 @@ impl Server {
                 composition,
                 scene,
                 draw,
+                format_style,
             });
             // A drawing that read the client itself, its own jobs or its
             // animation clock is its own.
@@ -4717,6 +4722,7 @@ impl Server {
             }
             d
         };
+        cache.format_style.set(shared.format_style);
         let draw = &shared.draw;
         *cache.border_ranges.borrow_mut() = draw
             .panes
@@ -7283,18 +7289,18 @@ impl Server {
             let Some(window) = self.model.windows.get(&w) else {
                 continue;
             };
-            let active = window.active();
-            let Some(pane) = self.model.panes.get(&active) else {
-                continue;
-            };
-            if !pane.changed || pane.last_rename.is_some_and(|t| now - t < NAME_INTERVAL) {
-                continue;
-            }
             if self
                 .model
                 .number_option(TreeId::Window(w), "automatic-rename")
                 == 0
             {
+                continue;
+            }
+            let active = window.active();
+            let Some(pane) = self.model.panes.get(&active) else {
+                continue;
+            };
+            if !pane.changed || pane.last_rename.is_some_and(|t| now - t < NAME_INTERVAL) {
                 continue;
             }
             // format_window_name: FORMAT_WINDOW with no session or winlink.
@@ -10937,6 +10943,9 @@ mod tests {
         assert_eq!(got1, b"onetwothree.,");
 
         drop(server);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     /// A bystander client viewing a different window/session is skipped
     /// before drawing on a pane-output-only turn, while a client viewing
     /// the dirty window still receives the new output.
@@ -11162,6 +11171,258 @@ mod tests {
                 .get(),
             skipped_before + 1,
             "bystander was rendered for monitor-bell"
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// B1: When two clients A and B view the same window under `?2026h`
+    /// synchronized output and B's window redraw ends the hold after A
+    /// already rendered the held screen, `redraw_stops_sync` marks the
+    /// window dirty so a subsequent pane-output-only turn on another window
+    /// still updates A to the post-sync screen.
+    #[test]
+    fn bystander_render_updates_sibling_after_redraw_stops_sync() {
+        let (mut server, p0, s0, dir) = share_server("bystander-b1-sync-sibling");
+        run_words(&mut server, &dir, &["set", "-g", "status", "off"]);
+        run_words(&mut server, &dir, &["new-session", "-d", "-s", "other"]);
+        let s1 = server
+            .model
+            .sessions
+            .values()
+            .find(|s| s.name == "other")
+            .unwrap()
+            .id;
+        let (_, _, p1) = server.model.current_of(s1).unwrap();
+        let (c_a, mut peer_a) = attach_test_client(&mut server, s0, &dir);
+        let (c_b, mut peer_b) = attach_test_client(&mut server, s0, &dir);
+        assert!(c_a < c_b, "client A renders before client B");
+        for _ in 0..4 {
+            server.apply_redraws();
+            server.render_and_exit();
+            frames(&mut server, c_a, &mut peer_a);
+            frames(&mut server, c_b, &mut peer_b);
+        }
+
+        // Hold p0 under synchronized output (?2026h) with "SYNCED".
+        server.pane_input(p0, b"\x1b[?2026hSYNCED", false);
+        server.apply_redraws();
+        server.render_and_exit();
+        frames(&mut server, c_a, &mut peer_a);
+        frames(&mut server, c_b, &mut peer_b);
+        assert!(
+            !shown_row(&server, c_a, 0).contains("SYNCED"),
+            "A sees held screen before sync ends"
+        );
+        assert!(
+            !shown_row(&server, c_b, 0).contains("SYNCED"),
+            "B sees held screen before sync ends"
+        );
+
+        // Request a window redraw on B alone: A renders first (still held),
+        // then B's redraw_stops_sync ends the hold and draws "SYNCED".
+        server
+            .clients
+            .get_mut(&c_b)
+            .unwrap()
+            .status
+            .request_window_redraw();
+        server.apply_redraws();
+        server.render_and_exit();
+        frames(&mut server, c_a, &mut peer_a);
+        frames(&mut server, c_b, &mut peer_b);
+        assert!(
+            !shown_row(&server, c_a, 0).contains("SYNCED"),
+            "A rendered before B stopped sync"
+        );
+        assert!(
+            shown_row(&server, c_b, 0).contains("SYNCED"),
+            "B stopped sync and rendered SYNCED"
+        );
+
+        // Subsequent output in another window is a pane-output-only turn;
+        // A must NOT be skipped as an idle bystander and must receive "SYNCED".
+        server.pane_input(p1, b"OTHER", false);
+        server.run_alerts();
+        server.apply_redraws();
+        server.render_and_exit();
+        let frame_a = String::from_utf8(frames(&mut server, c_a, &mut peer_a)).unwrap();
+        assert!(
+            drawn_text(&frame_a).contains("SYNCED"),
+            "A receives post-sync screen on next turn: {frame_a:?}"
+        );
+        assert!(
+            shown_row(&server, c_a, 0).contains("SYNCED"),
+            "A now displays SYNCED: {:?}",
+            shown_row(&server, c_a, 0)
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// B2: A deferred frame waiting for `FrameAck` must not lose its
+    /// whole-row `sync_flush` rewrite when `render_clients` runs before the
+    /// ack arrives.
+    #[test]
+    fn bystander_render_preserves_sync_flush_on_deferred_frame() {
+        use vtmux_core::protocol::ClientMsg;
+        let (mut server, p0, s0, dir) = share_server("bystander-b2-sync-defer");
+        run_words(&mut server, &dir, &["set", "-g", "status", "off"]);
+        run_words(&mut server, &dir, &["new-session", "-d", "-s", "other"]);
+        let s1 = server
+            .model
+            .sessions
+            .values()
+            .find(|s| s.name == "other")
+            .unwrap()
+            .id;
+        let (c0, mut peer0) = attach_test_client(&mut server, s0, &dir);
+        let (c_other, mut peer_other) = attach_test_client(&mut server, s1, &dir);
+        for _ in 0..4 {
+            server.apply_redraws();
+            server.render_and_exit();
+            frames(&mut server, c0, &mut peer0);
+            frames(&mut server, c_other, &mut peer_other);
+        }
+
+        // Draw initial row 0 ("FRAME_0_ROW") and row 1 ("other").
+        server.pane_input(p0, b"FRAME_0_ROW\r\nother", false);
+        server.apply_redraws();
+        server.render_and_exit();
+        frames(&mut server, c0, &mut peer0);
+        frames(&mut server, c_other, &mut peer_other);
+        assert!(shown_row(&server, c0, 0).contains("FRAME_0_ROW"));
+
+        // Mark c0 as having unacked output so its next frame is deferred.
+        server.clients.get_mut(&c0).unwrap().unacked.sent(1);
+        // Modify a single cell on row 0 inside ?2026h ... ?2026l so
+        // sync_flush requires rewriting the entire row ("FRAME_1_ROW").
+        server.pane_input(p0, b"\x1b[?2026h\x1b[1;7H1\x1b[?2026l", false);
+        server.apply_redraws();
+        server.render_and_exit();
+        assert!(server.clients[&c0].frame_owed, "c0 frame was deferred");
+        assert!(
+            server.model.panes[&p0].term.has_sync_flush(),
+            "deferred c0 did not drop p0's pending sync_flush"
+        );
+
+        // Once c0 acks, its frame renders and must carry the whole-row
+        // sync_flush rewrite, not just the single changed cell "1".
+        server.on_message(c0, ClientMsg::FrameAck { seq: u64::MAX });
+        server.apply_redraws();
+        server.render_and_exit();
+        let frame = String::from_utf8(frames(&mut server, c0, &mut peer0)).unwrap();
+        assert!(
+            drawn_text(&frame).contains("FRAME_1_ROW"),
+            "whole-row sync_flush preserved after FrameAck: {frame:?}"
+        );
+        assert!(
+            !drawn_text(&frame).contains("other"),
+            "unmodified row 1 was not forced: {frame:?}"
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// S1: Bystander clients whose window expanded a format-valued style
+    /// (e.g. `window-style '#{?#{==:#{pane_current_command},ssh},bg=red,default}'`)
+    /// must not be skipped on pane-output-only turns, including clients that
+    /// took a shared drawing; resetting to a plain style re-enables skipping.
+    #[test]
+    fn bystander_render_does_not_skip_format_valued_window_style() {
+        let (mut server, p0, s0, dir) = share_server("bystander-s1-format-style");
+        run_words(&mut server, &dir, &["set", "-g", "status", "off"]);
+        run_words(&mut server, &dir, &["new-session", "-d", "-s", "other"]);
+        run_words(
+            &mut server,
+            &dir,
+            &[
+                "setw",
+                "-t",
+                "other:0",
+                "window-style",
+                "#{?#{==:#{pane_current_command},ssh},bg=red,default}",
+            ],
+        );
+        let s1 = server
+            .model
+            .sessions
+            .values()
+            .find(|s| s.name == "other")
+            .unwrap()
+            .id;
+        let (c_active, mut peer_active) = attach_test_client(&mut server, s0, &dir);
+        let (c_b1, mut peer_b1) = attach_test_client(&mut server, s1, &dir);
+        let (c_b2, mut peer_b2) = attach_test_client(&mut server, s1, &dir);
+        for _ in 0..4 {
+            server.apply_redraws();
+            server.render_and_exit();
+            frames(&mut server, c_active, &mut peer_active);
+            frames(&mut server, c_b1, &mut peer_b1);
+            frames(&mut server, c_b2, &mut peer_b2);
+        }
+        assert!(
+            !server.clients[&c_active].window_cache.format_style.get(),
+            "plain window-style does not set format_style"
+        );
+        assert!(
+            server.clients[&c_b1].window_cache.format_style.get(),
+            "format-valued window-style sets format_style on drawer"
+        );
+        assert!(
+            server.clients[&c_b2].window_cache.format_style.get(),
+            "format-valued window-style propagates via SharedDraw"
+        );
+
+        let b1_before = server.clients[&c_b1].window_cache.bystander_skipped.get();
+        let b2_before = server.clients[&c_b2].window_cache.bystander_skipped.get();
+        server.pane_input(p0, b"PING", false);
+        server.run_alerts();
+        server.apply_redraws();
+        server.render_and_exit();
+        let active_frame =
+            String::from_utf8(frames(&mut server, c_active, &mut peer_active)).unwrap();
+        frames(&mut server, c_b1, &mut peer_b1);
+        frames(&mut server, c_b2, &mut peer_b2);
+        assert!(drawn_text(&active_frame).contains("PING"));
+        assert_eq!(
+            server.clients[&c_b1].window_cache.bystander_skipped.get(),
+            b1_before,
+            "bystander 1 with format-valued window-style was not skipped"
+        );
+        assert_eq!(
+            server.clients[&c_b2].window_cache.bystander_skipped.get(),
+            b2_before,
+            "bystander 2 sharing format-valued window-style was not skipped"
+        );
+
+        // Resetting window-style to a plain value re-enables bystander skipping.
+        run_words(
+            &mut server,
+            &dir,
+            &["setw", "-t", "other:0", "window-style", "default"],
+        );
+        server.apply_redraws();
+        server.render_and_exit();
+        frames(&mut server, c_active, &mut peer_active);
+        frames(&mut server, c_b1, &mut peer_b1);
+        frames(&mut server, c_b2, &mut peer_b2);
+        assert!(!server.clients[&c_b1].window_cache.format_style.get());
+        assert!(!server.clients[&c_b2].window_cache.format_style.get());
+
+        server.pane_input(p0, b"PONG", false);
+        server.run_alerts();
+        server.apply_redraws();
+        server.render_and_exit();
+        frames(&mut server, c_active, &mut peer_active);
+        frames(&mut server, c_b1, &mut peer_b1);
+        frames(&mut server, c_b2, &mut peer_b2);
+        assert_eq!(
+            server.clients[&c_b1].window_cache.bystander_skipped.get(),
+            b1_before + 1,
+            "bystander 1 skipped once window-style is plain"
+        );
+        assert_eq!(
+            server.clients[&c_b2].window_cache.bystander_skipped.get(),
+            b2_before + 1,
+            "bystander 2 skipped once window-style is plain"
         );
         let _ = std::fs::remove_dir_all(dir);
     }

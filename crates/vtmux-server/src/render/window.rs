@@ -129,7 +129,21 @@ fn parse_plain_style(text: &str) -> Style {
 /// kept as its text, expanded at each use: what it reads may change
 /// between frames.
 #[derive(Debug, Default)]
-pub struct StyleCache(std::cell::RefCell<StyleMemo>);
+pub struct StyleCache {
+    memo: std::cell::RefCell<StyleMemo>,
+    /// Count of format-valued style expansions (`#{...}`) performed through
+    /// this cache, so callers can tell whether a drawing depended on dynamic
+    /// style formats.
+    format_expansions: std::cell::Cell<u64>,
+}
+
+impl StyleCache {
+    /// Count of format-valued style expansions performed through this cache.
+    #[must_use]
+    pub fn format_expansions(&self) -> u64 {
+        self.format_expansions.get()
+    }
+}
 
 #[derive(Debug, Default)]
 struct StyleMemo {
@@ -361,15 +375,25 @@ impl Source<'_> {
     /// Style option `name` parsed whole (`options_string_to_style`); one
     /// that does not parse is the default style.
     fn parsed_style(&self, tree: TreeId, name: &str, ctx: &Ctx<'_>) -> Style {
-        self.style_with(tree, name, |text| vtmux_core::format::expand_str(text, ctx))
+        self.style_with(tree, name, true, |text| {
+            vtmux_core::format::expand_str(text, ctx)
+        })
     }
 
     /// Style option `name` in `tree`: from [`Self::styles`] unless it is a
     /// format, which is expanded with `expand` and parsed ([`parse_style`]).
-    fn style_with(&self, tree: TreeId, name: &str, expand: impl FnOnce(&str) -> String) -> Style {
+    /// When `record_format` is `true`, format-valued expansions bump
+    /// [`StyleCache::format_expansions`].
+    fn style_with(
+        &self,
+        tree: TreeId,
+        name: &str,
+        record_format: bool,
+        expand: impl FnOnce(&str) -> String,
+    ) -> Style {
         let generation = self.model.options.generation();
         let format = {
-            let mut memo = self.styles.0.borrow_mut();
+            let mut memo = self.styles.memo.borrow_mut();
             if memo.generation != generation {
                 memo.styles.clear();
                 memo.generation = generation;
@@ -389,20 +413,31 @@ impl Source<'_> {
             } else {
                 Ok(parse_plain_style(&text))
             };
-            let mut memo = self.styles.0.borrow_mut();
+            let mut memo = self.styles.memo.borrow_mut();
             let entry = memo.styles.entry(tree).or_default();
             match entry.entry(name.to_owned()).or_insert(kept) {
                 Ok(style) => return style.clone(),
                 Err(text) => Rc::clone(text),
             }
         };
+        if record_format {
+            self.styles
+                .format_expansions
+                .set(self.styles.format_expansions.get().wrapping_add(1));
+        }
         parse_plain_style(&expand(&text))
     }
 
     /// [`Self::style`] expanded for the client the window is drawn for in
     /// window `found` ([`Self::client_ctx`]), built only for a format.
-    fn client_style(&self, tree: TreeId, name: &str, (found, caps): (Found, Caps)) -> CellStyle {
-        self.style_with(tree, name, |text| {
+    fn client_style(
+        &self,
+        tree: TreeId,
+        name: &str,
+        (found, caps): (Found, Caps),
+        record_format: bool,
+    ) -> CellStyle {
+        self.style_with(tree, name, record_format, |text| {
             vtmux_core::format::expand_str(text, &self.client_ctx(found, caps))
         })
         .cell
@@ -678,7 +713,7 @@ impl Source<'_> {
             active: Some(active),
             marked,
             // redraw_get_default_border_style (screen-redraw.c:1143).
-            border: self.client_style(wtree, "pane-border-style", (found, caps)),
+            border: self.client_style(wtree, "pane-border-style", (found, caps), true),
             lines: Lines::from_choice(self.model.number_option(wtree, "pane-border-lines")),
             // Expanded only when drawn: `fill-character` is a format.
             outside: if scene.fills().0 {
@@ -723,7 +758,10 @@ impl Source<'_> {
             pane: Some(p),
             ..found
         };
-        let style = self.client_style(TreeId::Pane(p), option, (found, caps));
+        // When `kept` is `Some`, this style is cached in `BorderStyles`
+        // until a border/status redraw or `BorderKey` change (none of which
+        // happen on an idle bystander turn), so do not flag `format_style`.
+        let style = self.client_style(TreeId::Pane(p), option, (found, caps), kept.is_none());
         if let Some(b) = kept {
             b.kept.borrow_mut().insert(p, (key, style.clone()));
             b.fresh.borrow_mut().push(p);
