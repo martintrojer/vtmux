@@ -669,11 +669,15 @@ struct PageIn {
     styles: HashMap<snap::Style, u16>,
     /// The style looked up last: runs of cells share one.
     last_style: Option<(snap::Style, u16)>,
-    links: HashMap<LinkKey, u16>,
+    links: HashMap<snap::Hyperlink, u16>,
+    /// Per-row lazily resolved page link ids (`0` = unresolved), indexed by
+    /// `row.links`.
+    row_links: Vec<u16>,
+    /// Per-column index into `row.graphemes` for the current row (`None`
+    /// when the column has no non-empty grapheme). Only populated when
+    /// `!row.graphemes.is_empty()`.
+    grapheme_slots: Vec<Option<usize>>,
 }
-
-/// A hyperlink as a page's link table keys it: id, URI, implicit id.
-type LinkKey = (Option<Vec<u8>>, Vec<u8>, u32);
 
 impl PageIn {
     fn new(layout: Option<&snap::term::PageLayout>, cols: u16) -> Result<Self, TermError> {
@@ -703,6 +707,8 @@ impl PageIn {
             styles: HashMap::new(),
             last_style: None,
             links: HashMap::new(),
+            row_links: Vec::new(),
+            grapheme_slots: Vec::new(),
         })
     }
 
@@ -758,14 +764,46 @@ impl PageIn {
     }
 
     fn link(&mut self, l: &snap::Hyperlink) -> Result<u16, TermError> {
-        let key = (l.id.clone(), l.uri.clone(), l.implicit);
-        if let Some(&id) = self.links.get(&key) {
+        if let Some(&id) = self.links.get(l) {
             return Ok(id);
         }
         let id = narrow::<u16>(self.page.links.len() as u64, "links in a page")?;
         self.page.links.push(Some(link_in(l)));
-        self.links.insert(key, id);
+        self.links.insert(l.clone(), id);
         Ok(id)
+    }
+
+    fn row_link(&mut self, row: &snap::Row, link: u16) -> Result<u16, TermError> {
+        let Some(idx) = usize::from(link).checked_sub(1) else {
+            return Ok(0);
+        };
+        let slot = self
+            .row_links
+            .get(idx)
+            .copied()
+            .ok_or_else(|| bad("link outside its row"))?;
+        if slot != 0 {
+            return Ok(slot);
+        }
+        let id = self.link(&row.links[idx])?;
+        self.row_links[idx] = id;
+        Ok(id)
+    }
+
+    fn prepare_graphemes(&mut self, row: &snap::Row) -> bool {
+        if row.graphemes.is_empty() {
+            return false;
+        }
+        self.grapheme_slots.clear();
+        self.grapheme_slots.resize(row.cells.len(), None);
+        for (i, g) in row.graphemes.iter().enumerate() {
+            if !g.rest.is_empty()
+                && let Some(slot @ None) = self.grapheme_slots.get_mut(usize::from(g.col))
+            {
+                *slot = Some(i);
+            }
+        }
+        true
     }
 
     fn push(&mut self, row: &snap::Row) -> Result<(), TermError> {
@@ -773,6 +811,11 @@ impl PageIn {
             return Err(bad("row wider than its page"));
         }
         let start = narrow::<u32>(self.page.cells.len() as u64, "cells in a page")?;
+        self.row_links.clear();
+        if !row.links.is_empty() {
+            self.row_links.resize(row.links.len(), 0);
+        }
+        let has_graphemes = self.prepare_graphemes(row);
         for (col, c) in row.cells.iter().enumerate() {
             let mut flags = (wide_bits(c.wide) << 2) | (semantic_bits(c.semantic) << 6);
             if c.flags & snap::row::cell_flag::ACS != 0 {
@@ -797,14 +840,8 @@ impl PageIn {
                     snap::Color::Default => 0,
                 }
             } else {
-                let extra = if row.graphemes.is_empty() {
-                    None
-                } else {
-                    row.graphemes
-                        .iter()
-                        .find(|g| usize::from(g.col) == col && !g.rest.is_empty())
-                };
-                if let Some(g) = extra {
+                if has_graphemes && let Some(idx) = self.grapheme_slots[col] {
+                    let g = &row.graphemes[idx];
                     flags |= KIND_GRAPHEME;
                     let index = start + narrow::<u32>(col as u64, "column")?;
                     let n = g.rest.chars().count();
@@ -816,16 +853,7 @@ impl PageIn {
                 }
                 c.codepoint
             };
-            let link = match c.link {
-                0 => 0,
-                n => {
-                    let l = row
-                        .links
-                        .get(usize::from(n) - 1)
-                        .ok_or_else(|| bad("link outside its row"))?;
-                    self.link(l)?
-                }
-            };
+            let link = self.row_link(row, c.link)?;
             let style = self.style(&style)?;
             self.page.cells.push(CellState {
                 content,
@@ -2151,4 +2179,322 @@ pub fn term_from_snapshot_resuming(
         })?;
     }
     Ok(import.finish()?)
+}
+
+#[cfg(test)]
+mod pages_of_tests {
+    use super::*;
+
+    fn collect_pages(rows: Vec<snap::Row>, cols: u16) -> Result<Vec<PageRows>, TermError> {
+        let screen = snap::term::Screen {
+            rows,
+            ..snap::term::Screen::default()
+        };
+        let mut out = Vec::new();
+        pages_of(&screen, cols, "", &mut |page| {
+            if let PageState::Rows(p) = page {
+                out.push(p.clone());
+            }
+            Ok(())
+        })?;
+        Ok(out)
+    }
+
+    fn text_cell(ch: char) -> snap::Cell {
+        snap::Cell {
+            codepoint: u32::from(ch),
+            ..snap::Cell::default()
+        }
+    }
+
+    fn decode_graphemes(page: &PageRows) -> Vec<(u32, String)> {
+        let mut out = Vec::new();
+        let g = &page.graphemes;
+        let mut i = 0;
+        while i + 1 < g.len() {
+            let cell = g[i];
+            let n = usize::try_from(g[i + 1]).expect("len");
+            let rest: String = g[i + 2..i + 2 + n]
+                .iter()
+                .map(|&cp| char::from_u32(cp).expect("char"))
+                .collect();
+            out.push((cell, rest));
+            i += 2 + n;
+        }
+        out
+    }
+
+    #[test]
+    fn pages_of_unsorted_graphemes() {
+        let row = snap::Row {
+            cells: vec![
+                text_cell('a'),
+                text_cell('b'),
+                text_cell('c'),
+                text_cell('d'),
+            ],
+            graphemes: vec![
+                snap::Grapheme {
+                    col: 3,
+                    rest: "\u{0308}".to_owned(),
+                },
+                snap::Grapheme {
+                    col: 1,
+                    rest: "\u{0301}".to_owned(),
+                },
+            ],
+            ..snap::Row::default()
+        };
+        let pages = collect_pages(vec![row], 4).expect("pages");
+        assert_eq!(pages.len(), 1);
+        let p = &pages[0];
+        assert_eq!(p.cells[0].flags & 3, 0);
+        assert_eq!(p.cells[1].flags & 3, KIND_GRAPHEME);
+        assert_eq!(p.cells[2].flags & 3, 0);
+        assert_eq!(p.cells[3].flags & 3, KIND_GRAPHEME);
+        assert_eq!(
+            decode_graphemes(p),
+            vec![(1, "\u{0301}".to_owned()), (3, "\u{0308}".to_owned())]
+        );
+    }
+
+    #[test]
+    fn pages_of_duplicate_graphemes_first_non_empty_wins() {
+        let row = snap::Row {
+            cells: vec![text_cell('a'), text_cell('b')],
+            graphemes: vec![
+                snap::Grapheme {
+                    col: 0,
+                    rest: "\u{0301}".to_owned(),
+                },
+                snap::Grapheme {
+                    col: 0,
+                    rest: "\u{0302}".to_owned(),
+                },
+            ],
+            ..snap::Row::default()
+        };
+        let pages = collect_pages(vec![row], 2).expect("pages");
+        let p = &pages[0];
+        assert_eq!(p.cells[0].flags & 3, KIND_GRAPHEME);
+        assert_eq!(decode_graphemes(p), vec![(0, "\u{0301}".to_owned())]);
+    }
+
+    #[test]
+    fn pages_of_empty_first_grapheme_does_not_shadow_non_empty() {
+        let row = snap::Row {
+            cells: vec![text_cell('e'), text_cell('x')],
+            graphemes: vec![
+                snap::Grapheme {
+                    col: 0,
+                    rest: String::new(),
+                },
+                snap::Grapheme {
+                    col: 0,
+                    rest: "\u{0301}".to_owned(),
+                },
+                snap::Grapheme {
+                    col: 0,
+                    rest: "\u{0308}".to_owned(),
+                },
+                snap::Grapheme {
+                    col: 1,
+                    rest: String::new(),
+                },
+            ],
+            ..snap::Row::default()
+        };
+        let pages = collect_pages(vec![row], 2).expect("pages");
+        let p = &pages[0];
+        assert_eq!(p.cells[0].flags & 3, KIND_GRAPHEME);
+        assert_eq!(p.cells[1].flags & 3, 0);
+        assert_eq!(decode_graphemes(p), vec![(0, "\u{0301}".to_owned())]);
+    }
+
+    #[test]
+    fn pages_of_grapheme_on_bg_only_cell_is_ignored() {
+        let mut bg_cell = snap::Cell {
+            flags: snap::row::cell_flag::BG_ONLY,
+            ..snap::Cell::default()
+        };
+        bg_cell.style.bg = snap::Color::Palette(5);
+        let row = snap::Row {
+            cells: vec![bg_cell, text_cell('a')],
+            graphemes: vec![
+                snap::Grapheme {
+                    col: 0,
+                    rest: "\u{0301}".to_owned(),
+                },
+                snap::Grapheme {
+                    col: 1,
+                    rest: "\u{0308}".to_owned(),
+                },
+            ],
+            ..snap::Row::default()
+        };
+        let pages = collect_pages(vec![row], 2).expect("pages");
+        let p = &pages[0];
+        assert_eq!(p.cells[0].flags & 3, KIND_BG_PALETTE);
+        assert_eq!(p.cells[1].flags & 3, KIND_GRAPHEME);
+        assert_eq!(decode_graphemes(p), vec![(1, "\u{0308}".to_owned())]);
+    }
+
+    #[test]
+    fn pages_of_unused_empty_uri_link_is_accepted_and_lazy() {
+        let unused_empty = snap::Hyperlink {
+            id: None,
+            uri: Vec::new(),
+            implicit: 0,
+        };
+        let used_second = snap::Hyperlink {
+            id: Some(b"k1".to_vec()),
+            uri: b"https://example.com/1".to_vec(),
+            implicit: 0,
+        };
+        let used_first = snap::Hyperlink {
+            id: None,
+            uri: b"https://example.com/2".to_vec(),
+            implicit: 7,
+        };
+        let row = snap::Row {
+            cells: vec![
+                snap::Cell {
+                    codepoint: u32::from('a'),
+                    link: 3,
+                    ..snap::Cell::default()
+                },
+                snap::Cell {
+                    codepoint: u32::from('b'),
+                    link: 2,
+                    ..snap::Cell::default()
+                },
+            ],
+            links: vec![unused_empty, used_second, used_first],
+            ..snap::Row::default()
+        };
+        let pages = collect_pages(vec![row], 2).expect("unused empty-URI link accepted");
+        let p = &pages[0];
+        // Link 3 was touched first -> id 1; link 2 touched second -> id 2;
+        // unused link 1 was never resolved into page.links.
+        assert_eq!(p.cells[0].link, 1);
+        assert_eq!(p.cells[1].link, 2);
+        assert_eq!(p.links.len(), 3); // [None, Some(used_first), Some(used_second)]
+        assert_eq!(
+            p.links[1].as_ref().expect("link 1"),
+            &LinkState {
+                uri: b"https://example.com/2".to_vec(),
+                id: LinkId::Implicit(7),
+            }
+        );
+        assert_eq!(
+            p.links[2].as_ref().expect("link 2"),
+            &LinkState {
+                uri: b"https://example.com/1".to_vec(),
+                id: LinkId::Explicit(b"k1".to_vec()),
+            }
+        );
+    }
+
+    #[test]
+    fn pages_of_deduplicates_links_within_and_across_rows() {
+        let link_a = snap::Hyperlink {
+            id: Some(b"same".to_vec()),
+            uri: b"https://example.com".to_vec(),
+            implicit: 0,
+        };
+        let link_diff_id = snap::Hyperlink {
+            id: Some(b"other".to_vec()),
+            uri: b"https://example.com".to_vec(),
+            implicit: 0,
+        };
+        let link_imp_1 = snap::Hyperlink {
+            id: None,
+            uri: b"https://example.com".to_vec(),
+            implicit: 1,
+        };
+        let link_imp_2 = snap::Hyperlink {
+            id: None,
+            uri: b"https://example.com".to_vec(),
+            implicit: 2,
+        };
+        let row1 = snap::Row {
+            cells: vec![
+                snap::Cell {
+                    codepoint: u32::from('a'),
+                    link: 1,
+                    ..snap::Cell::default()
+                },
+                snap::Cell {
+                    codepoint: u32::from('b'),
+                    link: 2, // duplicate of link 1 in a different row.links slot
+                    ..snap::Cell::default()
+                },
+                snap::Cell {
+                    codepoint: u32::from('c'),
+                    link: 1, // same row.links slot again
+                    ..snap::Cell::default()
+                },
+                snap::Cell {
+                    codepoint: u32::from('d'),
+                    link: 3, // different id
+                    ..snap::Cell::default()
+                },
+            ],
+            links: vec![link_a.clone(), link_a.clone(), link_diff_id],
+            ..snap::Row::default()
+        };
+        let row2 = snap::Row {
+            cells: vec![
+                snap::Cell {
+                    codepoint: u32::from('e'),
+                    link: 1, // same as row1's link_a
+                    ..snap::Cell::default()
+                },
+                snap::Cell {
+                    codepoint: u32::from('f'),
+                    link: 2, // implicit 1
+                    ..snap::Cell::default()
+                },
+                snap::Cell {
+                    codepoint: u32::from('g'),
+                    link: 3, // implicit 2
+                    ..snap::Cell::default()
+                },
+            ],
+            links: vec![link_a, link_imp_1, link_imp_2],
+            ..snap::Row::default()
+        };
+        let pages = collect_pages(vec![row1, row2], 4).expect("pages");
+        assert_eq!(pages.len(), 1);
+        let p = &pages[0];
+        // row1: cols 0, 1, 2 all share id 1; col 3 gets id 2
+        assert_eq!(p.cells[0].link, 1);
+        assert_eq!(p.cells[1].link, 1);
+        assert_eq!(p.cells[2].link, 1);
+        assert_eq!(p.cells[3].link, 2);
+        // row2: col 0 shares id 1 across rows; cols 1 and 2 get distinct ids 3 and 4
+        assert_eq!(p.cells[4].link, 1);
+        assert_eq!(p.cells[5].link, 3);
+        assert_eq!(p.cells[6].link, 4);
+        assert_eq!(p.links.len(), 5); // [None, link_a, link_diff_id, link_imp_1, link_imp_2]
+    }
+
+    #[test]
+    fn pages_of_rejects_out_of_bounds_link() {
+        let row = snap::Row {
+            cells: vec![snap::Cell {
+                codepoint: u32::from('a'),
+                link: 2,
+                ..snap::Cell::default()
+            }],
+            links: vec![snap::Hyperlink {
+                id: None,
+                uri: b"https://example.com".to_vec(),
+                implicit: 1,
+            }],
+            ..snap::Row::default()
+        };
+        let err = collect_pages(vec![row], 4).expect_err("out-of-bounds link must fail");
+        assert_eq!(err, bad("link outside its row"));
+    }
 }
