@@ -160,7 +160,7 @@ pub struct Grapheme {
 
 /// An OSC 8 hyperlink. URI and id are bytes: a terminal keeps what the
 /// program sent, UTF-8 or not.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Hyperlink {
     /// The `id=` parameter, if the program gave one.
     pub id: Option<Vec<u8>>,
