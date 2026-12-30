@@ -331,15 +331,16 @@ pub fn teardown(term: &Term, clear: bool, cursor: &crate::outer_cursor::OuterCur
 }
 
 /// The shortest gap between two frames to one client while a pane is
-/// flooding (it still had output when its read budget ran out). Frames are
-/// composed whole (D14), so their cost follows how often they are drawn,
-/// not how much output arrived; tmux instead writes each pane update as it
-/// happens. A frame that comes sooner waits for the rest of the interval
-/// and then shows everything since. Without a flood, or when the frame
-/// also carries a change that is not flood output (a key's echo in a quiet
-/// pane, a mode or status redraw: [`Compositor::expedite`]), the frame goes
-/// at once.
-pub const FRAME_INTERVAL: std::time::Duration = std::time::Duration::from_millis(10);
+/// streaming output (either in the read backlog or producing repeated
+/// non-interactive output writes). Frames are composed whole (D14), so
+/// their cost follows how often they are drawn, not how much output
+/// arrived; tmux instead writes each pane update as it happens. A frame
+/// that comes sooner waits for the rest of the interval (125 Hz) and then
+/// shows everything since. Without active output pacing, or when the frame
+/// carries an interactive echo or non-output change (a key's echo in a
+/// typed-in pane, a mode or status redraw: [`Compositor::expedite`]), the
+/// frame goes at once.
+pub const FRAME_INTERVAL: std::time::Duration = std::time::Duration::from_millis(8);
 
 /// What a client's last window drawing can lend the next one.
 #[derive(Debug, Default)]
@@ -449,6 +450,9 @@ pub struct Compositor {
     sent: Option<std::time::Instant>,
     /// A frame was held back by [`FRAME_INTERVAL`] until then.
     due: Option<std::time::Instant>,
+    /// A deferred frame is subject to [`FRAME_INTERVAL`] pacing even if a
+    /// later turn (such as a `FrameAck`) arrives with no new pane output.
+    held: bool,
     /// The next frame carries a change that is not flood output, so the
     /// flood's pacing does not hold it back.
     expedited: bool,
@@ -501,12 +505,18 @@ impl Compositor {
         let wait = self
             .sent
             .map(|t| t + FRAME_INTERVAL)
-            .filter(|&d| flood && !self.expedited && d > now);
+            .filter(|&d| (flood || self.held) && !self.expedited && d > now);
         self.due = wait;
+        self.held = wait.is_some();
         if wait.is_none() {
             self.expedited = false;
         }
         wait.is_none()
+    }
+    /// Remember that a frame deferred while output was queued is subject to
+    /// [`FRAME_INTERVAL`] pacing once the queue drains.
+    pub fn hold(&mut self) {
+        self.held = true;
     }
     /// The next frame shows a change that is not flood output: it is not
     /// paced. The next frame [`Self::paced`] lets through uses it up.
@@ -530,6 +540,7 @@ impl Compositor {
     pub fn invalidate(&mut self) {
         self.spare = self.last.take();
         self.forced.clear();
+        self.held = false;
         self.spare_tags = std::mem::take(&mut self.last_tags);
     }
     /// The last frame sent left the cursor shown.
@@ -1994,6 +2005,19 @@ mod tests {
         assert!(c.paced(sent, true), "expedited: at once");
         assert_eq!(c.due(), None);
         assert!(!c.paced(sent, true), "that frame used it up");
+        // A frame held back stays paced on an intervening non-flood turn
+        // (e.g. a FrameAck) until FRAME_INTERVAL elapses, and hold() carries
+        // pacing across a queued-output deferral.
+        assert!(!c.paced(sent, false), "held frame stays paced");
+        assert_eq!(c.due(), Some(sent + FRAME_INTERVAL));
+        assert!(c.paced(sent + FRAME_INTERVAL, false), "flushes at due");
+        assert_eq!(c.due(), None);
+        c.hold();
+        assert!(!c.paced(sent, false), "hold() keeps pacing after ack");
+        assert_eq!(c.due(), Some(sent + FRAME_INTERVAL));
+        c.expedite();
+        assert!(c.paced(sent, false), "expedite() overrides hold()");
+        assert_eq!(c.due(), None);
     }
 
     /// tty.c:82-83 thresholds for an 80x24 client: block at 15361 queued

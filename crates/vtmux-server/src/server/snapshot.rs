@@ -2078,6 +2078,7 @@ impl Server {
             changed: x.changed,
             unseen_changes: x.unseen_changes,
             output_at: x.output_ago_ms.map(|m| before(now, m)),
+            last_input_at: None,
             last_rename: x.rename_ago_ms.map(|m| before(now, m)),
             rect: geometry_in(&x.geometry),
             history_limit: usize::try_from(x.history_limit).unwrap_or(usize::MAX),

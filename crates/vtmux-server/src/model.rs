@@ -267,6 +267,10 @@ pub struct Pane {
     /// it or its screen view was released: a hidden pane keeps its view
     /// for a while after output (`Server::release_hidden_screens`).
     pub output_at: Option<Instant>,
+    /// When input was last queued to this pane's PTY (`Server::write_pane`
+    /// or `Server::copy_to_synchronized`): output arriving shortly after is
+    /// treated as an interactive echo and bypasses frame pacing.
+    pub last_input_at: Option<Instant>,
     pub last_rename: Option<Instant>,
     /// `wp->xoff`, `wp->yoff`, `wp->sx`, `wp->sy` as `layout_fix_panes` set
     /// them.
