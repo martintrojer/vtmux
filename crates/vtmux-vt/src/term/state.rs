@@ -1291,10 +1291,13 @@ impl PaneTerm {
                 .iter()
                 .filter_map(|(pin, data)| Some((screen_y(pin)?, *data)))
                 .collect(),
-            frozen_marks: self.frozen_marks.clone(),
+            frozen_marks: if self.alternate_on() {
+                self.osc133_lines()
+            } else {
+                Vec::new()
+            },
             saved: self
-                .saved
-                .as_ref()
+                .saved_rows()
                 .map(|rows| rows.iter().map(FrozenRow::to_state).collect()),
             alt_entry: self
                 .alt_entry
@@ -1442,7 +1445,7 @@ impl PaneTerm {
         self.alt_collected = p.alt_collected;
         self.clear_primary_history = p.clear_primary_history;
         self.redraw = p.redraw;
-        self.frozen_marks.clone_from(&p.frozen_marks);
+        self.frozen_marks = Some(p.frozen_marks.clone());
         self.saved = p
             .saved
             .as_ref()
@@ -1716,6 +1719,8 @@ impl StateImport {
             pane.term
                 .vtmux_set_active_screen(gv::ALTERNATE)
                 .map_err(ghostty_err)?;
+        } else {
+            pane.frozen_marks = None;
         }
         // Back where the parser was, with nothing it says kept.
         pane.feed_continuation(&continuation);

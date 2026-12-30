@@ -2958,8 +2958,8 @@ mod tests {
     /// The alternate screen coming up reads none of the primary history
     /// (tmux goes on showing it): it is read in place (Ghostty patch 0038),
     /// where copying it a row at a time made `vim` or `less` take seconds
-    /// to start over a long history. Only the visible rows are kept
-    /// (`saved_grid`). The history reads as it did, from the pane, its
+    /// to start over a long history. Nor does it read the visible rows
+    /// (`saved_grid`): `capture-pane -a` does. The history reads as it did, from the pane, its
     /// copy, a capture, and by history id.
     #[test]
     fn alternate_screen_reads_the_primary_history_in_place() {
@@ -2970,12 +2970,7 @@ mod tests {
         let before = reads();
         t.feed(b"\x1b[?1049h");
         assert!(t.alternate_on());
-        let rows = usize::from(t.rows());
-        assert!(
-            reads() - before <= rows + 1,
-            "{} rows read",
-            reads() - before
-        );
+        assert_eq!(reads(), before, "rows read");
         assert_eq!(t.history_size(), hsize);
         assert!((0..hsize).all(|y| t.row(y) == want[y]));
         let copy = t.copy_screen();
