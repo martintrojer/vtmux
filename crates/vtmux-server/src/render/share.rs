@@ -20,12 +20,13 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use vtmux_core::ids::SessionId;
+use vtmux_core::ids::{SessionId, WindowId};
 use vtmux_vt::Snapshot;
 
 use super::blend::TermColours;
 use super::compose::{ComposeCache, Draw};
 use super::scene::{Scene, SceneCache};
+use super::status::StatusCells;
 use super::window::BorderShare;
 use super::{Caps, Compositor};
 
@@ -87,6 +88,26 @@ pub enum Sharing {
     Off,
 }
 
+/// What a client-independent status redraw ([`super::status::StatusLine::prepare`])
+/// depends on within one turn, besides the model.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StatusKey {
+    pub session: SessionId,
+    pub window: Option<WindowId>,
+    pub cols: usize,
+    pub lines: usize,
+    pub caps: Caps,
+}
+
+/// A client's status drawing for one [`StatusKey`], shared with clients
+/// after it in the same turn when no format read the client itself or a
+/// per-client job/animation clock.
+#[derive(Debug)]
+pub struct SharedStatus {
+    pub screen: Rc<Vec<Vec<vtmux_core::styled::Cell>>>,
+    pub cells: Rc<StatusCells>,
+}
+
 /// What this turn's clients have drawn so far.
 #[derive(Debug, Default)]
 pub struct Turn {
@@ -95,9 +116,27 @@ pub struct Turn {
     /// one, so its rows are the drawing that went with it.
     claimed: Vec<Rc<Composition>>,
     frames: Vec<SharedFrame>,
+    statuses: Vec<(StatusKey, Rc<SharedStatus>)>,
 }
 
 impl Turn {
+    /// The status drawing another client made this turn with `key`.
+    #[must_use]
+    pub fn status(&self, key: &StatusKey) -> Option<Rc<SharedStatus>> {
+        self.statuses
+            .iter()
+            .find(|(k, _)| k == key)
+            .map(|(_, s)| Rc::clone(s))
+    }
+
+    /// Offer a client's client-independent status drawing to the clients
+    /// after it with `key`.
+    pub fn publish_status(&mut self, key: StatusKey, status: Rc<SharedStatus>) {
+        if self.status(&key).is_none() {
+            self.statuses.push((key, status));
+        }
+    }
+
     /// The drawing another client made this turn with `key`.
     #[must_use]
     pub fn draw(&self, key: &ShareKey) -> Option<Rc<SharedDraw>> {
@@ -128,6 +167,7 @@ impl Turn {
     /// ended): none of them is what a client would draw now.
     pub fn forget_draws(&mut self) {
         self.draws.clear();
+        self.statuses.clear();
     }
 
     /// The frames of this turn a client with `caps` and `size` may take.

@@ -790,6 +790,9 @@ pub struct Server {
     /// turn's pane graphics (`None` while no pane has any).
     graphics_ids: crate::render::graphics::Ids,
     graphics_tick: Option<Rc<crate::render::graphics::Tick>>,
+    /// Common phase for per-client `status-interval` timers so clients with
+    /// the same interval wake on the same turn and share status drawings.
+    status_epoch: Instant,
     /// Tests: every client draws alone ([`crate::render::share`] off).
     #[cfg(test)]
     pub(crate) sharing: crate::render::share::Sharing,
@@ -1114,6 +1117,7 @@ impl Server {
             clients: BTreeMap::new(),
             graphics_ids: crate::render::graphics::Ids::default(),
             graphics_tick: None,
+            status_epoch: Instant::now(),
             #[cfg(test)]
             sharing: crate::render::share::Sharing::On,
             #[cfg(test)]
@@ -3913,7 +3917,16 @@ impl Server {
         let window = (&mut screen, &mut tags[..], plain);
         self.draw_window(id, s, caps, window, (scene_y, area), held, drawing);
         let status_tags = plain.then_some(tags.as_mut_slice());
-        self.draw_status(id, s, caps, (&mut screen, status_tags), lines, top, jobs);
+        self.draw_status(
+            id,
+            s,
+            caps,
+            (&mut screen, status_tags),
+            lines,
+            top,
+            jobs,
+            turn,
+        );
         // screen-redraw.c:1813: the overlay over everything else.
         self.draw_popup(id, caps, &mut screen, held_popup);
         self.frame_shared(id, screen, tags, caps, turn)
@@ -3935,10 +3948,10 @@ impl Server {
         (y, area, lines, top): (u16, u16, u16, bool),
         drawing: &WindowDrawing,
         jobs: &crate::format_jobs::JobHandle,
-        turn: &crate::render::share::Turn,
+        turn: &mut crate::render::share::Turn,
     ) -> Option<Vec<u8>> {
         turn.frames(caps, (cols, rows)).next()?;
-        let status = self.prepare_status(id, s, caps, (cols, rows), lines, top, jobs.clone());
+        let status = self.prepare_status(id, s, caps, (cols, rows), lines, top, jobs.clone(), turn);
         let mut tags = vec![0; usize::from(rows)];
         let composition = &drawing.shared.composition;
         composition.compose.borrow().row_tags(&mut tags, y, area);
@@ -4112,7 +4125,7 @@ impl Server {
         area: (u16, u16),
     ) -> Option<crate::render::PlainFrame> {
         let client = self.clients.get(&id)?;
-        if client.popup.is_some() || !client.status.quiet() {
+        if client.popup.is_some() || !client.status.plain() {
             return None;
         }
         let (_, w, _) = self.model.current_of(s)?;
@@ -4910,9 +4923,10 @@ impl Server {
         lines: u16,
         top: bool,
         jobs: crate::format_jobs::JobHandle,
+        turn: &mut crate::render::share::Turn,
     ) {
         let size = (screen.cols, screen.rows);
-        let at = self.prepare_status(id, s, caps, size, lines, top, jobs);
+        let at = self.prepare_status(id, s, caps, size, lines, top, jobs, turn);
         if let Some(c) = self.clients.get(&id) {
             c.status.paint(screen, tags, at);
         }
@@ -4931,6 +4945,7 @@ impl Server {
         lines: u16,
         top: bool,
         jobs: crate::format_jobs::JobHandle,
+        turn: &mut crate::render::share::Turn,
     ) -> Option<u16> {
         let mut status = self
             .clients
@@ -4948,7 +4963,7 @@ impl Server {
                 ctx.tree_client = crate::format_ctx::TreeClient::Described;
                 ctx
             };
-            status.prepare(&source, ctx, s, caps, size, lines, top)
+            status.prepare(&source, ctx, s, caps, size, lines, top, Some(turn))
         };
         if let Some(c) = self.clients.get_mut(&id) {
             c.status = status;
@@ -4998,8 +5013,12 @@ impl Server {
     }
 
     /// `status_timer_start(c)`: the client's `status-interval` timer from
-    /// its session's options.
+    /// its session's options, aligned to [`Self::status_epoch`].
     pub(crate) fn status_timer_start(&mut self, id: ClientId) {
+        self.status_timer_start_at(id, Instant::now());
+    }
+
+    fn status_timer_start_at(&mut self, id: ClientId, now: Instant) {
         let Some(s) = self.clients.get(&id).and_then(|c| c.attached) else {
             return;
         };
@@ -5007,21 +5026,24 @@ impl Server {
         let on = self.model.status_lines(tree) != 0;
         let interval =
             u64::try_from(self.model.number_option(tree, "status-interval")).unwrap_or(0);
+        let epoch = self.status_epoch;
         if let Some(c) = self.clients.get_mut(&id) {
-            c.status.start_timer(Instant::now(), on, interval);
+            c.status.start_timer_aligned(now, epoch, on, interval);
         }
     }
 
     /// `status_timer_start_all`.
     pub(crate) fn status_timer_start_all(&mut self) {
+        let now = Instant::now();
         let ids: Vec<_> = self.clients.keys().copied().collect();
         for id in ids {
-            self.status_timer_start(id);
+            self.status_timer_start_at(id, now);
         }
     }
 
     /// The message and status timers that are due.
     fn status_timers(&mut self, now: Instant) {
+        let epoch = self.status_epoch;
         let ids: Vec<_> = self.clients.keys().copied().collect();
         for id in ids {
             let Some(s) = self.clients.get(&id).and_then(|c| c.attached) else {
@@ -5033,7 +5055,7 @@ impl Server {
             )
             .unwrap_or(0);
             if let Some(c) = self.clients.get_mut(&id) {
-                c.status.tick(now, interval);
+                c.status.tick_aligned(now, epoch, interval);
             }
         }
     }
@@ -9027,11 +9049,11 @@ mod tests {
             shared[0]
         );
         // Clients 1 and 2 (3 and 4 are another terminal and size; 0 is
-        // the first) took drawings and frames, plain ones without drawing
-        // them, others (under a message) drawn and compared.
+        // the first) took drawings and frames, plain ones (including
+        // status-only redraws) without drawing them.
         let took = |i: usize| shared[1][i];
         assert!(
-            took(1).0 > 0 && took(1).2 > 0 && took(2).0 > 0 && took(2).1 > 0 && took(2).2 > 0,
+            took(1).0 > 0 && took(1).2 > 0 && took(2).0 > 0 && took(2).2 > 0,
             "{:?}",
             shared[1]
         );
@@ -9215,6 +9237,218 @@ mod tests {
             .collect();
         assert_eq!(taken[1], 0, "the dark client took no drawing: {taken:?}");
         assert!(taken[2] > 0, "the alike client did: {taken:?}");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Two or more clients on the same session and width with client-independent
+    /// status formats compute `status_rows` once per turn and share the result.
+    #[test]
+    fn status_rows_are_shared_across_alike_clients() {
+        let (mut server, _p, s, dir) = share_server("status-share");
+        for words in [
+            &["set", "-g", "status-left", "[#S] "][..],
+            &["set", "-g", "status-right", "STATIC"],
+        ] {
+            run_words(&mut server, &dir, words);
+        }
+        let mut clients: Vec<_> = (0..3)
+            .map(|_| attach_test_client(&mut server, s, &dir))
+            .collect();
+        let ids: Vec<_> = clients.iter().map(|(id, _)| *id).collect();
+        let mut turn = |server: &mut super::Server| {
+            server.render_clients();
+            for (id, peer) in &mut clients {
+                frames(server, *id, peer);
+            }
+            ids.iter()
+                .map(|&id| shown_row(server, id, 9))
+                .collect::<Vec<_>>()
+        };
+        for _ in 0..3 {
+            turn(&mut server);
+        }
+        let before: Vec<_> = ids
+            .iter()
+            .map(|id| server.clients[id].status.shared_hits())
+            .collect();
+        for &id in &ids {
+            server.status_redraw_client(id);
+        }
+        let rows = turn(&mut server);
+        assert!(rows[0].contains("STATIC"), "{rows:?}");
+        assert_eq!(rows[0], rows[1], "identical status rows");
+        assert_eq!(rows[0], rows[2], "identical status rows");
+        let delta: Vec<_> = ids
+            .iter()
+            .zip(before)
+            .map(|(id, b)| server.clients[id].status.shared_hits() - b)
+            .collect();
+        assert_eq!(delta, [0, 1, 1], "leader draws once, followers reuse");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Status formats that read per-client variables (`#{client_name}`,
+    /// `#{client_prefix}`) are never shared across clients.
+    #[test]
+    fn client_dependent_status_is_never_shared() {
+        let (mut server, _p, s, dir) = share_server("status-client-dep");
+        for words in [
+            &["set", "-g", "status-left", "#{client_name} "][..],
+            &[
+                "set",
+                "-g",
+                "status-right",
+                "<#{?client_prefix,PREFIX,none}>",
+            ],
+        ] {
+            run_words(&mut server, &dir, words);
+        }
+        let mut clients: Vec<_> = (0..3)
+            .map(|_| attach_test_client(&mut server, s, &dir))
+            .collect();
+        let ids: Vec<_> = clients.iter().map(|(id, _)| *id).collect();
+        for (i, &id) in ids.iter().enumerate() {
+            server
+                .clients
+                .get_mut(&id)
+                .unwrap()
+                .hello
+                .as_mut()
+                .unwrap()
+                .tty
+                .as_mut()
+                .unwrap()
+                .name = format!("tty-{i}");
+        }
+        let mut turn = |server: &mut super::Server| {
+            server.render_clients();
+            for (id, peer) in &mut clients {
+                frames(server, *id, peer);
+            }
+            ids.iter()
+                .map(|&id| shown_row(server, id, 9))
+                .collect::<Vec<_>>()
+        };
+        for _ in 0..3 {
+            turn(&mut server);
+        }
+        server.on_client_input(ids[1], b"\x02").unwrap();
+        for &id in &ids {
+            server.status_redraw_client(id);
+        }
+        let rows = turn(&mut server);
+        assert!(
+            rows[0].contains("tty-0") && rows[0].contains("<none>"),
+            "{rows:?}"
+        );
+        assert!(
+            rows[1].contains("tty-1") && rows[1].contains("<PREFIX>"),
+            "{rows:?}"
+        );
+        assert!(
+            rows[2].contains("tty-2") && rows[2].contains("<none>"),
+            "{rows:?}"
+        );
+        let hits: Vec<_> = ids
+            .iter()
+            .map(|id| server.clients[id].status.shared_hits())
+            .collect();
+        assert_eq!(hits, [0, 0, 0], "client-dependent status is never shared");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A client showing a status message or command prompt renders its own
+    /// status without polluting the shared status cache for other clients.
+    #[test]
+    fn status_message_and_prompt_do_not_pollute_shared_status() {
+        let (mut server, _p, s, dir) = share_server("status-msg-prompt");
+        run_words(&mut server, &dir, &["set", "-g", "status-right", "NORMAL"]);
+        let mut clients: Vec<_> = (0..3)
+            .map(|_| attach_test_client(&mut server, s, &dir))
+            .collect();
+        let ids: Vec<_> = clients.iter().map(|(id, _)| *id).collect();
+        let mut turn = |server: &mut super::Server| {
+            server.render_clients();
+            for (id, peer) in &mut clients {
+                frames(server, *id, peer);
+            }
+            ids.iter()
+                .map(|&id| shown_row(server, id, 9))
+                .collect::<Vec<_>>()
+        };
+        for _ in 0..3 {
+            turn(&mut server);
+        }
+        // Client 0 shows a status message; clients 1 and 2 still share normal status.
+        let before: Vec<_> = ids
+            .iter()
+            .map(|id| server.clients[id].status.shared_hits())
+            .collect();
+        server.status_message_set(ids[0], "SECRET_MSG".into());
+        server.status_redraw_client(ids[1]);
+        server.status_redraw_client(ids[2]);
+        let rows = turn(&mut server);
+        assert!(rows[0].contains("SECRET_MSG"), "{rows:?}");
+        assert!(
+            rows[1].contains("NORMAL") && !rows[1].contains("SECRET_MSG"),
+            "{rows:?}"
+        );
+        assert!(
+            rows[2].contains("NORMAL") && !rows[2].contains("SECRET_MSG"),
+            "{rows:?}"
+        );
+        let delta: Vec<_> = ids
+            .iter()
+            .zip(before)
+            .map(|(id, b)| server.clients[id].status.shared_hits() - b)
+            .collect();
+        assert_eq!(
+            delta,
+            [0, 0, 1],
+            "client 1 leads, client 2 shares, client 0 is private"
+        );
+
+        // Clear the message, then open a command prompt on client 0.
+        server
+            .clients
+            .get_mut(&ids[0])
+            .unwrap()
+            .status
+            .clear_message();
+        turn(&mut server);
+        let before: Vec<_> = ids
+            .iter()
+            .map(|id| server.clients[id].status.shared_hits())
+            .collect();
+        let argv: Vec<Vec<u8>> = ["command-prompt", "-p", "MYPROMPT"]
+            .iter()
+            .map(|w| w.as_bytes().to_vec())
+            .collect();
+        let calls = vtmux_core::cmd::parse_argv_bytes(&argv).unwrap();
+        let item = crate::commands::Item::new(Some(ids[0]), dir.clone());
+        server.cmdq_append(
+            Some(ids[0]),
+            crate::cmdq::NewBatch::new(item, calls, crate::cmdq::End::Quiet),
+        );
+        server.cmdq_process();
+        server.status_redraw_client(ids[1]);
+        server.status_redraw_client(ids[2]);
+        let rows = turn(&mut server);
+        assert!(rows[0].contains("MYPROMPT"), "{rows:?}");
+        assert!(
+            rows[1].contains("NORMAL") && !rows[1].contains("MYPROMPT"),
+            "{rows:?}"
+        );
+        assert!(
+            rows[2].contains("NORMAL") && !rows[2].contains("MYPROMPT"),
+            "{rows:?}"
+        );
+        let delta: Vec<_> = ids
+            .iter()
+            .zip(before)
+            .map(|(id, b)| server.clients[id].status.shared_hits() - b)
+            .collect();
+        assert_eq!(delta, [0, 0, 1], "prompt does not pollute shared status");
         std::fs::remove_dir_all(dir).unwrap();
     }
 
