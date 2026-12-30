@@ -160,6 +160,7 @@ gets; with none or one starved, nothing changes.
 | Divide the rest, keep one step per turn | A busy pane's output still meets at most one step in progress; more steps per turn would delay a turn by several |
 | Count starved panes only | Panes merely due (idle for `IDLE`) compress in quiet turns, where the loop has nothing else to do; starvation is what says a pane's output outruns that |
 | `MAX_SHARE` 25 | A rest stays at least four steps, so compression takes at most a fifth of the loop however many panes stream |
+| Unattached idle turns rest `took.max(STEP_GAP)` instead of `rest()` | With no client attached (`!clients.values().any(|c| c.attached.is_some())`) and an idle loop, there is no interactive render path to shield; re-checked on every step so attaching restores the 100× rest on the next step, while busy turns keep starved-pane sharing and one step per turn keeps command clients responsive |
 
 Gate (run 2026-11-06, `docs/test-health/2026-11-06-history-compression-many-streaming.md`):
 20 streaming panes at 202.5-230.9 MB (median 216.7) against 202.3 MB idle and

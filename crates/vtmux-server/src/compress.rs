@@ -250,7 +250,9 @@ impl Server {
     /// [`QUIET`], the next due pane after the last one stepped runs one step.
     /// A busy turn (called at its end, after rendering) steps only a
     /// starved pane ([`STARVE`]). The rest after the step is shared by the
-    /// panes starved before it ([`rest`]).
+    /// panes starved before it ([`rest`]), except in an idle turn with no
+    /// client attached, where there is no interactive render path to shield
+    /// and the loop rests `took.max(STEP_GAP)` (re-checked on every step).
     pub(crate) fn compress_turn(&mut self, now: Instant, idle: bool) {
         let reads = vtmux_vt::history_reads();
         if reads != self.compress.reads {
@@ -281,11 +283,17 @@ impl Server {
         };
         self.compress.last = Some(id);
         let starved = self.starved(now);
+        let unattached = !self.clients.values().any(|c| c.attached.is_some());
         if let Some(p) = self.model.panes.get_mut(&id) {
             let start = Instant::now();
             p.compress.step(&mut p.term, now);
             let took = start.elapsed();
-            self.compress.rest_until = Some(now + took + rest(took, starved));
+            let pause = if idle && unattached {
+                took.max(STEP_GAP)
+            } else {
+                rest(took, starved)
+            };
+            self.compress.rest_until = Some(now + took + pause);
         }
     }
 }
@@ -734,5 +742,156 @@ mod tests {
         // A pane gone since the last step.
         assert_eq!(next(Some(PaneId(4))), Some(PaneId(5)));
         assert_eq!(next_due(panes[1..2].iter().copied(), None, now), None);
+    }
+
+    /// A server with one 80x24 session `a` whose pane has `pages` pages of
+    /// history observed at `t0`, ready to compress.
+    fn setup_history(pages: usize) -> (Server, PaneId, std::path::PathBuf, Instant) {
+        let dir = crate::server::snapshot::tests::temp_dir("cmp");
+        let (listener, socket) = crate::server::snapshot::tests::listener(&dir, "s");
+        let mut server =
+            Server::new(listener, socket, crate::server::ServerConfig::default()).unwrap();
+        let s = server
+            .create_session(crate::server::NewSession {
+                name: Some("a".into()),
+                window_name: Some("w".into()),
+                argv: vec!["cat".into()],
+                cwd: dir.clone(),
+                cols: 80,
+                rows: 24,
+                client_env: Vec::new(),
+                extra_env: Vec::new(),
+                update_env: false,
+                default_size: None,
+                cell_pixels: (0, 0),
+                group: None,
+                control_chars: None,
+            })
+            .unwrap();
+        let p = server.model.current_of(s).unwrap().2;
+        let t0 = Instant::now();
+        let pane = server.model.panes.get_mut(&p).unwrap();
+        pane.term.set_history_limit(100_000);
+        let page_rows = pane.term.compression_progress().1;
+        fill(&mut pane.term, pages * page_rows);
+        pane.compress.observe(&pane.term, t0);
+        (server, p, dir, t0)
+    }
+
+    /// An idle turn with no client attached uses the factor-1 rest
+    /// `took.max(STEP_GAP)` instead of the 100x interactive rest.
+    #[test]
+    fn unattached_idle_turn_uses_short_rest() {
+        let (mut server, p, dir, t0) = setup_history(4);
+        assert!(!server.clients.values().any(|c| c.attached.is_some()));
+        let now = t0 + IDLE;
+        let before = Instant::now();
+        server.compress_turn(now, true);
+        let wall = before.elapsed();
+        if server.model.panes[&p].term.compressed_pages() == 0 {
+            let _ = std::fs::remove_dir_all(dir);
+            return;
+        }
+        let delta = server.compress.rest_until.unwrap().duration_since(now);
+        assert!(delta >= STEP_GAP, "delta {delta:?} below STEP_GAP");
+        assert!(
+            delta <= wall + wall.max(STEP_GAP),
+            "unattached idle rest {delta:?} exceeded factor-1 bound (wall {wall:?})"
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// An idle turn with an attached client keeps the 100x rest `rest(took, 0)`.
+    #[test]
+    fn attached_idle_turn_keeps_100x_rest() {
+        let (mut server, p, dir, t0) = setup_history(4);
+        let (_cid, _peer) = crate::server::snapshot::tests::attach(&mut server, &dir, "a", &[]);
+        assert!(server.clients.values().any(|c| c.attached.is_some()));
+        let now = t0 + IDLE;
+        let before = Instant::now();
+        server.compress_turn(now, true);
+        let wall = before.elapsed();
+        if server.model.panes[&p].term.compressed_pages() == 0 {
+            let _ = std::fs::remove_dir_all(dir);
+            return;
+        }
+        let delta = server.compress.rest_until.unwrap().duration_since(now);
+        assert!(
+            delta >= STEP_GAP * 5,
+            "attached idle rest {delta:?} did not keep 100x rest (wall {wall:?})"
+        );
+        assert!(
+            delta <= wall + rest(wall, 0),
+            "attached idle rest {delta:?} exceeded rest(wall, 0) bound (wall {wall:?})"
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A busy turn with no client attached keeps the starved-pane `rest(took, starved)`.
+    #[test]
+    fn unattached_busy_turn_keeps_starved_rest() {
+        let (mut server, p, dir, t0) = setup_history(4);
+        assert!(!server.clients.values().any(|c| c.attached.is_some()));
+        let now = t0 + STARVE;
+        assert_eq!(server.starved(now), 1);
+        let before = Instant::now();
+        server.compress_turn(now, false);
+        let wall = before.elapsed();
+        if server.model.panes[&p].term.compressed_pages() == 0 {
+            let _ = std::fs::remove_dir_all(dir);
+            return;
+        }
+        let delta = server.compress.rest_until.unwrap().duration_since(now);
+        assert!(
+            delta >= STEP_GAP * 5,
+            "unattached busy rest {delta:?} did not keep starved rest (wall {wall:?})"
+        );
+        assert!(
+            delta <= wall + rest(wall, 1),
+            "unattached busy rest {delta:?} exceeded rest(wall, 1) bound (wall {wall:?})"
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Attaching mid-pass restores the 100x rest from the very next step.
+    #[test]
+    fn attaching_mid_pass_restores_100x_rest_on_next_step() {
+        let (mut server, p, dir, t0) = setup_history(6);
+        let t1 = t0 + IDLE;
+        let before1 = Instant::now();
+        server.compress_turn(t1, true);
+        let wall1 = before1.elapsed();
+        if server.model.panes[&p].term.compressed_pages() == 0 {
+            let _ = std::fs::remove_dir_all(dir);
+            return;
+        }
+        assert!(
+            server.model.panes[&p].compress.due.is_some(),
+            "pass should still be in progress after one step"
+        );
+        let delta1 = server.compress.rest_until.unwrap().duration_since(t1);
+        assert!(
+            delta1 <= wall1 + wall1.max(STEP_GAP),
+            "step 1 (unattached) rest {delta1:?} exceeded factor-1 bound (wall {wall1:?})"
+        );
+
+        // Attach mid-pass; the very next step must restore the 100x rest.
+        let (_cid, _peer) = crate::server::snapshot::tests::attach(&mut server, &dir, "a", &[]);
+        assert!(server.clients.values().any(|c| c.attached.is_some()));
+        let t2 = server.compress.rest_until.unwrap();
+        let before2 = Instant::now();
+        server.compress_turn(t2, true);
+        let wall2 = before2.elapsed();
+        assert_eq!(server.model.panes[&p].term.compressed_pages(), 2);
+        let delta2 = server.compress.rest_until.unwrap().duration_since(t2);
+        assert!(
+            delta2 >= STEP_GAP * 5,
+            "step 2 (attached) rest {delta2:?} did not restore 100x rest (wall {wall2:?})"
+        );
+        assert!(
+            delta2 <= wall2 + rest(wall2, 0),
+            "step 2 (attached) rest {delta2:?} exceeded rest(wall, 0) bound (wall {wall2:?})"
+        );
+        let _ = std::fs::remove_dir_all(dir);
     }
 }
