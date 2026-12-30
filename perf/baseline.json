@@ -1,31 +1,31 @@
 {
   "meta": {
-    "date": "2026-11-02 09:55 UTC",
-    "commit": "7c0c19e",
-    "host": "Linux-7.0.0-1014-aws-x86_64-with-glibc2.39",
-    "cpu": "Intel(R) Xeon(R) 6975P-C",
-    "cpus": 4,
-    "kernel": "7.0.0-1014-aws",
-    "load_at_start": 3.20458984375,
+    "date": "2026-12-30 19:52 UTC",
+    "commit": "2ec0fb4c",
+    "host": "Linux-7.4.0-x86_64-with-glibc2.44",
+    "cpu": "AMD Ryzen 7 5700X3D 8-Core Processor",
+    "cpus": 16,
+    "kernel": "7.4.0",
+    "load_at_start": 0.58154296875,
     "runs": 3,
     "versions": {
-      "tmux": "tmux 3.8",
-      "vtmux": "vtmux 0.0.0 (tmux 3.8)"
+      "tmux": "tmux 3.8a",
+      "vtmux": "vtmux 3.8a-1"
     }
   },
   "metrics": {
-    "idle_rss_mb": 7.95703125,
-    "scale_rss_mb": 13.60546875,
-    "history_spec_rss_mb": 105.7,
-    "cpu_ratio_plain": 0.4507042253521127,
-    "cpu_ratio_sgr": 0.6813186813186813
+    "idle_rss_mb": 9.875,
+    "scale_rss_mb": 17.83203125,
+    "history_spec_rss_mb": 108.3,
+    "cpu_ratio_plain": 0.30158730158730157,
+    "cpu_ratio_sgr": 0.3666666666666667
   },
   "info": {
-    "scale_rss_kb_per_pane": 15.458646616541353,
-    "history_spec_rss_mb_tmux": 65.8,
-    "cpu_s_plain_vtmux": 0.32,
-    "cpu_s_plain_tmux": 0.71,
-    "cpu_s_sgr_vtmux": 0.62,
-    "cpu_s_sgr_tmux": 0.91
+    "scale_rss_kb_per_pane": 20.2406015037594,
+    "history_spec_rss_mb_tmux": 66.3,
+    "cpu_s_plain_vtmux": 0.19,
+    "cpu_s_plain_tmux": 0.63,
+    "cpu_s_sgr_vtmux": 0.33,
+    "cpu_s_sgr_tmux": 0.9
   }
 }
