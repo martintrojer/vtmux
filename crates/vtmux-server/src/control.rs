@@ -295,12 +295,29 @@ pub fn extended_output_line(pane: PaneId, age: Duration, data: &[u8]) -> Vec<u8>
 }
 
 fn escape_output(mut line: Vec<u8>, data: &[u8]) -> Vec<u8> {
-    for &b in data {
-        if b < b' ' || b == b'\\' {
-            line.extend_from_slice(format!("\\{b:03o}").as_bytes());
-        } else {
-            line.push(b);
+    let escapes = data.iter().filter(|&&b| b < 0x20 || b == b'\\').count();
+    line.reserve(data.len() + 3 * escapes + 1);
+    if escapes == 0 {
+        line.extend_from_slice(data);
+        return line;
+    }
+    let mut start = 0;
+    for (i, &b) in data.iter().enumerate() {
+        if b < 0x20 || b == b'\\' {
+            if start < i {
+                line.extend_from_slice(&data[start..i]);
+            }
+            line.extend_from_slice(&[
+                b'\\',
+                b'0' + (b >> 6),
+                b'0' + ((b >> 3) & 7),
+                b'0' + (b & 7),
+            ]);
+            start = i + 1;
         }
+    }
+    if start < data.len() {
+        line.extend_from_slice(&data[start..]);
     }
     line
 }
@@ -1382,6 +1399,66 @@ mod tests {
             line,
             b"%output %3 a\\134b\\015\\012\\033[m\x7f\xc3\xa9".to_vec()
         );
+    }
+
+    #[test]
+    fn escape_output_matches_reference_for_all_bytes_and_mixed_runs() {
+        fn reference_escape(prefix: &[u8], data: &[u8]) -> Vec<u8> {
+            let mut out = prefix.to_vec();
+            for &b in data {
+                if b < b' ' || b == b'\\' {
+                    out.extend_from_slice(format!("\\{b:03o}").as_bytes());
+                } else {
+                    out.push(b);
+                }
+            }
+            out
+        }
+
+        // Every single byte value 0x00..=0xff individually and together.
+        for b in 0u8..=u8::MAX {
+            let got = escape_output(b"%output %0 ".to_vec(), &[b]);
+            let want = reference_escape(b"%output %0 ", &[b]);
+            assert_eq!(got, want, "byte 0x{b:02x}");
+            // Verify 0x7f and >= 0x80 stay raw, and < 0x20 or '\\' become \ooo.
+            let payload = &got[b"%output %0 ".len()..];
+            if b < 0x20 || b == b'\\' {
+                assert_eq!(payload.len(), 4, "byte 0x{b:02x}");
+                assert_eq!(payload[0], b'\\');
+            } else {
+                assert_eq!(payload, &[b], "byte 0x{b:02x}");
+            }
+        }
+
+        let all_bytes: Vec<u8> = (0u8..=u8::MAX).collect();
+        assert_eq!(
+            escape_output(b"%output %1 ".to_vec(), &all_bytes),
+            reference_escape(b"%output %1 ", &all_bytes)
+        );
+
+        // Edge cases: empty, all-clean, all-escaped, leading/trailing escapes,
+        // consecutive escapes, mixed ANSI/binary/UTF-8 runs.
+        let cases: &[&[u8]] = &[
+            b"",
+            b"plain printable ASCII 0123456789 ~!@#$%^&*()_+-=[]{}|;':\",./<>?",
+            b"\x00\x01\x07\x08\x09\x0a\x0d\x1b\x1f\\",
+            b"\nleading and trailing\n",
+            b"\\a\\b\\c\\",
+            b"\x1b[38;5;196mred\x1b[0m\r\n\x7f\x80\xff\xc3\xa9\xf0\x9f\x98\x80",
+            b"a\na\na\na\na\na\na\na\n",
+        ];
+        for &case in cases {
+            assert_eq!(
+                escape_output(b"%output %9 ".to_vec(), case),
+                reference_escape(b"%output %9 ", case),
+                "case {case:?}"
+            );
+            assert_eq!(
+                extended_output_line(PaneId(9), Duration::from_millis(42), case),
+                reference_escape(b"%extended-output %9 42 : ", case),
+                "extended case {case:?}"
+            );
+        }
     }
 
     #[test]
