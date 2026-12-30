@@ -423,6 +423,10 @@ pub struct PaneTerm {
     resize_faults: Vec<bool>,
     /// The primary screen's visible rows, copied as the alternate screen
     /// came up (tmux's `saved_grid`, screen.c:704-705), while it is up.
+    ///
+    /// Kept only as a state import gave it: Ghostty leaves the primary
+    /// screen as it was (patch 0028), so [`Self::saved_rows`] reads it in
+    /// place, but a writer from before that patch reflowed its primary.
     saved: Option<Rc<Vec<FrozenRow>>>,
     /// The oldest row of tmux's primary history (the active top when it
     /// has none), pinned as the alternate screen came up, and the history
@@ -442,8 +446,10 @@ pub struct PaneTerm {
     /// follow the line. Ghostty's own semantic prompt state marks rows
     /// differently (a `C` then an `A` on one line keeps only the prompt).
     marks: Vec<(TrackedGridRef, Osc133)>,
-    /// The marks of the primary history as the alternate screen came up.
-    frozen_marks: Vec<(usize, Osc133)>,
+    /// The marks of the primary screen as the alternate one came up, as a
+    /// state import gave them (see `saved`); else `marks` has them, whose
+    /// pins stay on the primary screen.
+    frozen_marks: Option<Vec<(usize, Osc133)>>,
     /// The input since the parser last left the ground state, while it has
     /// not returned to it (tmux's `since_ground`, input.c:1022-1024).
     pending: Vec<u8>,
@@ -753,7 +759,7 @@ impl PaneTerm {
             clear_primary_history: false,
             redraw: false,
             marks: Vec::new(),
-            frozen_marks: Vec::new(),
+            frozen_marks: None,
             pending: Vec::new(),
             pending_start: 0,
             dcs: Dcs::default(),
@@ -1010,11 +1016,11 @@ impl PaneTerm {
                     // The alternate screen is about to switch. tmux goes on
                     // showing the primary history (screen.c:700-721 saves
                     // only the visible rows), which Ghostty leaves as it is
-                    // and reads in place (patch 0038): only the visible
-                    // rows and the marks are kept.
+                    // and reads in place (patch 0038), as it does the
+                    // visible rows and the marks: nothing is copied.
                     ScanEvent::AltMode(b'h') if !self.alternate_on() => {
-                        self.saved = Some(Rc::new(self.freeze_visible()));
-                        self.frozen_marks = self.osc133_lines();
+                        self.saved = None;
+                        self.frozen_marks = None;
                         self.alt_entry = self.pin_oldest().map(|pin| (pin, self.retained_rows()));
                     }
                     // tmux's ED3 clears the grid's history, which under the
@@ -1698,6 +1704,7 @@ impl PaneTerm {
             // (screen.c `screen_alternate_off`), with history or without.
             if !self.alternate_on() {
                 self.saved = None;
+                self.frozen_marks = None;
                 self.alt_entry = None;
                 self.clear_primary_history = false;
             }
@@ -1710,6 +1717,7 @@ impl PaneTerm {
         self.term.vt_write(piece);
         if !self.alternate_on() {
             self.saved = None;
+            self.frozen_marks = None;
             let entry = self.alt_entry.take();
             if std::mem::take(&mut self.clear_primary_history) {
                 // Back on the primary screen: apply the ED3 that arrived
@@ -1860,20 +1868,25 @@ impl PaneTerm {
         self.term.vtmux_screen_scrollback_rows(0).unwrap_or(0)
     }
 
-    /// Copy the visible rows of the primary screen.
-    fn freeze_visible(&self) -> Vec<FrozenRow> {
-        let cols = usize::from(self.cols());
-        let top = self.retained_rows();
-        let mut last = None;
-        (top..top + usize::from(self.rows()))
-            .map(|y| FrozenRow::capture(&self.term, y, cols, &mut last))
-            .collect()
-    }
-
     /// The primary screen's visible rows as the alternate screen came up,
-    /// while it is up (`capture-pane -a`).
+    /// while it is up (`capture-pane -a`), at the size it had then: read
+    /// from the primary screen, which no resize under the alternate one
+    /// changes (patch 0028).
     pub(crate) fn saved_rows(&self) -> Option<Rc<Vec<FrozenRow>>> {
-        self.saved.clone()
+        if !self.alternate_on() {
+            return None;
+        }
+        if let Some(saved) = &self.saved {
+            return Some(Rc::clone(saved));
+        }
+        let (cols, rows) = self.term.vtmux_primary_size().ok()?;
+        let top = crate::capture::PRIMARY + self.primary_history_rows();
+        let mut last = None;
+        Some(Rc::new(
+            (top..top + usize::from(rows))
+                .map(|y| FrozenRow::capture(&self.term, y, usize::from(cols), &mut last))
+                .collect(),
+        ))
     }
 
     /// Apply an OSC 133 payload to the cursor's line, pinned so the data
@@ -2004,11 +2017,18 @@ impl PaneTerm {
     /// tmux's grid, oldest first (see [`PaneTerm::line_marks`]).
     #[must_use]
     pub fn osc133_lines(&self) -> Vec<(usize, Osc133)> {
-        if self.alternate_on() {
-            return self.frozen_marks.clone();
-        }
-        let hidden = self.hidden_rows();
-        let last = self.hsize + usize::from(self.rows());
+        // Under the alternate screen, the primary's rows at its own size.
+        let (retained, rows) = if self.alternate_on() {
+            if let Some(marks) = &self.frozen_marks {
+                return marks.clone();
+            }
+            let rows = self.term.vtmux_primary_size().map_or(0, |(_, rows)| rows);
+            (self.primary_history_rows(), rows)
+        } else {
+            (self.retained_rows(), self.rows())
+        };
+        let hidden = retained.saturating_sub(self.hsize);
+        let last = self.hsize + usize::from(rows);
         let mut out: Vec<(usize, Osc133)> = self
             .marks
             .iter()
@@ -3237,10 +3257,15 @@ impl PaneTerm {
     /// The `n` oldest history rows went under the alternate screen: the
     /// marks kept for them go and the others move up.
     fn drop_oldest_frozen_marks(&mut self, n: usize) {
-        self.frozen_marks = std::mem::take(&mut self.frozen_marks)
-            .into_iter()
-            .filter_map(|(y, m)| Some((y.checked_sub(n)?, m)))
-            .collect();
+        if let Some(marks) = &mut self.frozen_marks {
+            marks.retain_mut(|(y, _)| match y.checked_sub(n) {
+                Some(left) => {
+                    *y = left;
+                    true
+                }
+                None => false,
+            });
+        }
     }
 
     /// `grid_clear_history` (grid.c:515-525), as `clear-history` calls it on
