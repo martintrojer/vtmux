@@ -67,19 +67,55 @@ pub trait Clock {
     fn now_ms(&self) -> u64;
 }
 
-/// The real clock: the CPU time this thread has used since the clock was
-/// created, not wall time. An expansion runs on one thread from creation to
-/// the end, and the limit is there to stop a runaway one, which burns CPU.
-/// tmux counts wall time (`get_timer`, format.c:4750), so a host that
-/// preempts the process for [`TIME_LIMIT_MS`] in the middle of a finite
-/// template makes the rest of it empty (D-052).
 #[derive(Debug, Clone, Copy)]
-pub struct SystemClock(u64);
+struct CpuSample {
+    cpu_base: u64,
+    wall_at_last_read: u64,
+    last_cpu: u64,
+}
+
+/// The real clock: a lower bound on the CPU time this thread has used since the
+/// clock was created, not wall time. An expansion runs on one thread from
+/// creation to the end, and the limit is there to stop a runaway one, which
+/// burns CPU. tmux counts wall time (`get_timer`, format.c:4750), so a host
+/// that preempts the process for [`TIME_LIMIT_MS`] in the middle of a finite
+/// template makes the rest of it empty (D-052).
+///
+/// `CLOCK_THREAD_CPUTIME_ID` is not served from the vDSO on Linux, so reading
+/// it on every expansion step is expensive. Because thread CPU time cannot
+/// advance faster than wall time, this clock gates CPU reads behind monotonic
+/// wall time (`Instant`): it returns `0` while wall time is under 1 ms, records
+/// a CPU baseline on the first read at or after 1 ms, and only re-reads thread
+/// CPU time once `last_cpu + (wall_now - wall_at_last_read) + 2 >= TIME_LIMIT_MS`.
+#[derive(Debug, Clone)]
+pub struct SystemClock {
+    wall_start: std::time::Instant,
+    sample: std::cell::Cell<Option<CpuSample>>,
+    #[cfg(test)]
+    cpu_reads: std::cell::Cell<usize>,
+}
 
 impl SystemClock {
     #[must_use]
     pub fn new() -> Self {
-        Self(thread_cpu_ms())
+        Self {
+            wall_start: std::time::Instant::now(),
+            sample: std::cell::Cell::new(None),
+            #[cfg(test)]
+            cpu_reads: std::cell::Cell::new(0),
+        }
+    }
+
+    #[allow(clippy::unused_self)]
+    fn read_thread_cpu_ms(&self) -> u64 {
+        #[cfg(test)]
+        self.cpu_reads.set(self.cpu_reads.get() + 1);
+        thread_cpu_ms()
+    }
+
+    #[cfg(test)]
+    fn cpu_reads(&self) -> usize {
+        self.cpu_reads.get()
     }
 }
 
@@ -90,8 +126,38 @@ impl Default for SystemClock {
 }
 
 impl Clock for SystemClock {
+    /// Returns a lower bound on thread CPU time (in milliseconds) elapsed since
+    /// this clock was created, gated by monotonic wall time so short expansions
+    /// avoid `CLOCK_THREAD_CPUTIME_ID` syscalls while runaways still trip
+    /// [`TIME_LIMIT_MS`].
     fn now_ms(&self) -> u64 {
-        thread_cpu_ms().saturating_sub(self.0)
+        let wall_now = u64::try_from(self.wall_start.elapsed().as_millis()).unwrap_or(u64::MAX);
+        let Some(sample) = self.sample.get() else {
+            if wall_now < 1 {
+                return 0;
+            }
+            let cpu_base = self.read_thread_cpu_ms();
+            self.sample.set(Some(CpuSample {
+                cpu_base,
+                wall_at_last_read: wall_now,
+                last_cpu: 0,
+            }));
+            return 0;
+        };
+        let wall_delta = wall_now.saturating_sub(sample.wall_at_last_read);
+        if sample.last_cpu.saturating_add(wall_delta).saturating_add(2) < TIME_LIMIT_MS {
+            return sample.last_cpu;
+        }
+        let elapsed_cpu = self
+            .read_thread_cpu_ms()
+            .saturating_sub(sample.cpu_base)
+            .max(sample.last_cpu);
+        self.sample.set(Some(CpuSample {
+            cpu_base: sample.cpu_base,
+            wall_at_last_read: wall_now,
+            last_cpu: elapsed_cpu,
+        }));
+        elapsed_cpu
     }
 }
 
@@ -1066,6 +1132,31 @@ mod tests {
         let _ = expand_str("#{E:@a}", &ctx);
         // The limit is 100 ms; allow generous slack for a loaded CI host.
         assert!(start.elapsed() < std::time::Duration::from_millis(500));
+    }
+
+    #[test]
+    fn system_clock_short_expansion_makes_zero_cpu_reads() {
+        let ctx = map(&[("@a", "hello"), ("@b", "#{@a} world")]);
+        let ast = parse("#{E:@b} #{?@a,yes,no}").ast;
+        let clock = SystemClock::new();
+        let out = expand_with_clock(&ast, &ctx, &clock);
+        assert_eq!(out, "hello world yes");
+        assert_eq!(clock.cpu_reads(), 0);
+    }
+
+    #[test]
+    fn system_clock_runaway_stops_near_time_limit_cpu() {
+        let ctx = map(&[("@a", "#{E:@a}#{E:@a}x")]);
+        let ast = parse("#{E:@a}").ast;
+        let cpu_before = thread_cpu_ms();
+        let clock = SystemClock::new();
+        let _ = expand_with_clock(&ast, &ctx, &clock);
+        let cpu_used = thread_cpu_ms().saturating_sub(cpu_before);
+        assert!(clock.cpu_reads() > 0);
+        assert!(
+            (TIME_LIMIT_MS..=TIME_LIMIT_MS + 50).contains(&cpu_used),
+            "expected ~{TIME_LIMIT_MS} ms CPU, got {cpu_used} ms"
+        );
     }
 
     // The 110k-element cases take 50-90 ms in a debug build, close to the
