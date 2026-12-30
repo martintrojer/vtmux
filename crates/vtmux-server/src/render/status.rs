@@ -16,6 +16,7 @@
 //! `status-interval` timer), so a change nothing announces stays unseen
 //! until the next tick.
 
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use vtmux_core::colour::Colour;
@@ -84,7 +85,7 @@ pub struct StatusLine {
     force: bool,
     /// `sl->screen`: the status lines as last drawn, one row per line. It
     /// keeps its last content while the status is off.
-    screen: Vec<Vec<Cell>>,
+    screen: Rc<Vec<Vec<Cell>>>,
     /// The message came with the client from a snapshot (D27), and
     /// `screen`, which the image before had drawn, is not carried: the
     /// status as it would be drawn now stands in for it once.
@@ -120,6 +121,18 @@ pub struct StatusLine {
     /// The rows a frame last showed, as terminal cells, and what they were
     /// made from: frames between two status redraws copy them as they are.
     shown: Option<ShownRows>,
+    /// Tests: how many status redraws reused a shared status from [`super::share::Turn`].
+    #[cfg(test)]
+    shared_hits: usize,
+}
+
+/// Terminal cells and row tags for one set of status rows, shared across
+/// clients with the same [`super::share::StatusKey`].
+#[derive(Debug)]
+pub struct StatusCells {
+    rows: Vec<Vec<vtmux_vt::Cell>>,
+    /// Each row's tag ([`row_tag`]).
+    tags: Vec<u64>,
 }
 
 #[derive(Debug)]
@@ -127,9 +140,7 @@ struct ShownRows {
     /// `drawn`, whether `active` was shown (a message or prompt), the
     /// theme and how runs are cleared.
     key: (u64, bool, super::compose::Theme, super::compose::Clear),
-    rows: Vec<Vec<vtmux_vt::Cell>>,
-    /// Each row's tag ([`row_tag`]).
-    tags: Vec<u64>,
+    cells: Rc<StatusCells>,
 }
 
 thread_local! {
@@ -169,7 +180,7 @@ impl Default for StatusLine {
             redraw_window: false,
             redraw_borders: false,
             force: false,
-            screen: Vec::new(),
+            screen: Rc::default(),
             restored: false,
             active: Vec::new(),
             message: None,
@@ -182,21 +193,27 @@ impl Default for StatusLine {
             timer: None,
             drawn: 0,
             shown: None,
+            #[cfg(test)]
+            shared_hits: 0,
         }
     }
 }
 
 impl StatusLine {
+    /// Nothing over the panes: no message, prompt or frozen pane area, the
+    /// cursor not hidden. A frame with only a status redraw pending is still
+    /// plain: its window and status rows are all tagged.
+    #[must_use]
+    pub fn plain(&self) -> bool {
+        self.message.is_none() && self.prompt.is_none() && !self.frozen && !self.nocursor
+    }
+
     /// Nothing to draw and nothing over the panes: no redraw asked for, no
     /// message, prompt or frozen pane area, the cursor not hidden. The
     /// status rows are then the ones drawn last.
     #[must_use]
     pub fn quiet(&self) -> bool {
-        !self.redraw_pending()
-            && self.message.is_none()
-            && self.prompt.is_none()
-            && !self.frozen
-            && !self.nocursor
+        !self.redraw_pending() && self.plain()
     }
 
     /// `TTY_NOCURSOR`: the cursor is hidden while a message shows.
@@ -275,19 +292,27 @@ impl StatusLine {
     /// `status_timer_start`: with the status on, tick now and every
     /// `interval` seconds after; off, no timer.
     pub fn start_timer(&mut self, now: Instant, on: bool, interval: u64) {
+        self.start_timer_aligned(now, now, on, interval);
+    }
+
+    /// [`Self::start_timer`] with deadlines aligned to `epoch`, so clients
+    /// with the same `status-interval` wake on the same turn and hit
+    /// [`super::share::Turn`].
+    pub fn start_timer_aligned(&mut self, now: Instant, epoch: Instant, on: bool, interval: u64) {
         self.timer = None;
         if on {
-            self.fire_timer(now, interval);
+            self.fire_timer(now, epoch, interval);
         }
     }
 
     /// `status_timer_callback`: redraw unless a message or prompt is up,
-    /// and come back in `interval` seconds (0 stops the timer).
-    fn fire_timer(&mut self, now: Instant, interval: u64) {
+    /// and come back at the next `interval`-second tick aligned to `epoch`
+    /// (0 stops the timer).
+    fn fire_timer(&mut self, now: Instant, epoch: Instant, interval: u64) {
         if self.message.is_none() && self.prompt.is_none() {
             self.redraw = true;
         }
-        self.timer = (interval != 0).then(|| now + Duration::from_secs(interval));
+        self.timer = next_tick(epoch, now, interval);
     }
 
     /// `status_message_set` with a resolved delay in milliseconds (0 waits
@@ -414,13 +439,25 @@ impl StatusLine {
     /// (`status_message_callback`) and the status ticks, every `interval`
     /// seconds.
     pub fn tick(&mut self, now: Instant, interval: u64) {
+        self.tick_aligned(now, now, interval);
+    }
+
+    /// [`Self::tick`] with the next status tick aligned to `epoch`.
+    pub fn tick_aligned(&mut self, now: Instant, epoch: Instant, interval: u64) {
         if self.message_timer.is_some_and(|d| d <= now) {
             self.message_timer = None;
             self.clear_message();
         }
         if self.timer.is_some_and(|t| t <= now) {
-            self.fire_timer(now, interval);
+            self.fire_timer(now, epoch, interval);
         }
+    }
+
+    /// Tests: how many status redraws reused a shared status from [`super::share::Turn`].
+    #[cfg(test)]
+    #[must_use]
+    pub fn shared_hits(&self) -> usize {
+        self.shared_hits
     }
 
     /// When [`Self::tick`] next has something to do.
@@ -456,7 +493,16 @@ impl StatusLine {
         lines: u16,
         top: bool,
     ) {
-        let at = self.prepare(source, ctx, s, caps, (screen.cols, screen.rows), lines, top);
+        let at = self.prepare(
+            source,
+            ctx,
+            s,
+            caps,
+            (screen.cols, screen.rows),
+            lines,
+            top,
+            None,
+        );
         self.paint(screen, tags, at);
     }
 
@@ -473,32 +519,73 @@ impl StatusLine {
         (cols, screen_rows): (u16, u16),
         lines: u16,
         top: bool,
+        turn: Option<&mut super::share::Turn>,
     ) -> Option<u16> {
         let cols = usize::from(cols);
         let lines = usize::from(lines);
+        let over = self.message.is_some() || self.prompt.is_some();
+        let share_key = (!over && lines != 0).then(|| super::share::StatusKey {
+            session: s,
+            window: source.model.current_of(s).map(|(_, w, _)| w),
+            cols,
+            lines,
+            caps,
+        });
+        let mut publish_key = None;
+        let mut taken_cells = None;
         if self.needs_redraw(cols, lines) {
-            let ctx = &mut ctx();
-            self.redraw = false;
-            self.drawn += 1;
-            if let Some(m) = &self.message {
-                // A message is drawn over the status as last drawn
-                // (`sl->screen`, status_message_redraw), blank before the
-                // first draw. A client restored from a snapshot with a
-                // message up (D27) has drawn none in this image: the status
-                // as it would be drawn now stands in for it.
-                if std::mem::take(&mut self.restored) && self.screen.is_empty() && lines != 0 {
-                    self.screen = status_rows(source, ctx, s, cols, lines);
+            let shared = share_key.and_then(|key| turn.as_deref()?.status(&key));
+            if let Some(shared) = shared {
+                // Debug builds draw the status anyway and check it is the
+                // one taken from the turn.
+                #[cfg(debug_assertions)]
+                {
+                    let mut own_ctx = ctx();
+                    if let Some(j) = own_ctx.jobs.take() {
+                        own_ctx.jobs = Some(j.peek());
+                    }
+                    let own = status_rows(source, &own_ctx, s, cols, lines);
+                    assert_eq!(own, *shared.screen, "a shared status is the client's own");
                 }
-                self.active = message_rows(source, ctx, s, &self.screen, m, cols, lines);
-            } else if let Some(p) = &self.prompt {
-                let (rows, cursor) = prompt_rows(source, s, &self.screen, p, cols, lines);
-                self.active = rows;
-                self.prompt_cursor = cursor;
-            } else if lines != 0 {
-                self.screen = status_rows(source, ctx, s, cols, lines);
+                self.redraw = false;
+                self.drawn += 1;
+                self.screen = Rc::clone(&shared.screen);
+                taken_cells = Some(Rc::clone(&shared.cells));
+                #[cfg(test)]
+                {
+                    self.shared_hits += 1;
+                }
+            } else {
+                let ctx = &mut ctx();
+                self.redraw = false;
+                self.drawn += 1;
+                if let Some(m) = &self.message {
+                    // A message is drawn over the status as last drawn
+                    // (`sl->screen`, status_message_redraw), blank before the
+                    // first draw. A client restored from a snapshot with a
+                    // message up (D27) has drawn none in this image: the status
+                    // as it would be drawn now stands in for it.
+                    if std::mem::take(&mut self.restored) && self.screen.is_empty() && lines != 0 {
+                        self.screen = Rc::new(status_rows(source, ctx, s, cols, lines));
+                    }
+                    self.active = message_rows(source, ctx, s, &self.screen, m, cols, lines);
+                } else if let Some(p) = &self.prompt {
+                    let (rows, cursor) = prompt_rows(source, s, &self.screen, p, cols, lines);
+                    self.active = rows;
+                    self.prompt_cursor = cursor;
+                } else if lines != 0 {
+                    self.screen = Rc::new(status_rows(source, ctx, s, cols, lines));
+                    let client_seen = ctx.client.as_ref().is_some_and(|c| c.seen.get());
+                    let jobs_used = ctx
+                        .jobs
+                        .as_ref()
+                        .is_some_and(crate::format_jobs::JobHandle::used);
+                    if !client_seen && !jobs_used {
+                        publish_key = share_key;
+                    }
+                }
             }
         }
-        let over = self.message.is_some() || self.prompt.is_some();
         let rows = if over {
             &self.active
         } else if lines == 0 {
@@ -514,25 +601,30 @@ impl StatusLine {
         };
         let theme = source.theme(caps);
         let key = (self.drawn, over, theme.clone(), caps.clear());
-        let shown = match self.shown.take() {
-            Some(shown) if shown.key == key && shown.rows.iter().all(|r| r.len() == cols) => shown,
-            _ => {
-                let rows: Vec<Vec<vtmux_vt::Cell>> = rows
-                    .iter()
-                    .map(|drawn| {
-                        let mut cells = vec![vtmux_vt::Cell::default(); cols];
-                        for (cell, drawn) in cells.iter_mut().zip(drawn) {
-                            *cell = theme.cell(drawn);
-                        }
-                        let bgs: Vec<Colour> = drawn.iter().map(|c| c.style.bg).collect();
-                        draw_line_by(&mut cells, &bgs, Colour::Default, caps.clear(), false);
-                        cells
-                    })
-                    .collect();
-                let tags = rows.iter().map(|r| row_tag(r)).collect();
-                ShownRows { key, rows, tags }
+        let shown = if let Some(cells) = taken_cells {
+            ShownRows { key, cells }
+        } else {
+            match self.shown.take() {
+                Some(shown)
+                    if shown.key == key && shown.cells.rows.iter().all(|r| r.len() == cols) =>
+                {
+                    shown
+                }
+                _ => ShownRows {
+                    key,
+                    cells: render_cells(rows, cols, &theme, caps.clear()),
+                },
             }
         };
+        if let (Some(k), Some(t)) = (publish_key, turn) {
+            t.publish_status(
+                k,
+                Rc::new(super::share::SharedStatus {
+                    screen: Rc::clone(&self.screen),
+                    cells: Rc::clone(&shown.cells),
+                }),
+            );
+        }
         self.shown = Some(shown);
         Some(y)
     }
@@ -540,7 +632,7 @@ impl StatusLine {
     /// The tags of the rows [`Self::prepare`] made, from its first row.
     #[must_use]
     pub fn tags(&self) -> &[u64] {
-        self.shown.as_ref().map_or(&[], |s| s.tags.as_slice())
+        self.shown.as_ref().map_or(&[], |s| s.cells.tags.as_slice())
     }
 
     /// [`Self::draw`]'s drawing: the cursor hidden while a message or
@@ -568,7 +660,10 @@ impl StatusLine {
             return;
         };
         let cols = usize::from(screen.cols);
-        for ((row, cells), &tag) in (y..screen.rows).zip(&shown.rows).zip(&shown.tags) {
+        for ((row, cells), &tag) in (y..screen.rows)
+            .zip(&shown.cells.rows)
+            .zip(&shown.cells.tags)
+        {
             match tags
                 .as_deref_mut()
                 .and_then(|t| t.get_mut(usize::from(row)))
@@ -597,6 +692,44 @@ impl StatusLine {
                 lines != 0 && !fits(&self.screen, lines)
             }
     }
+}
+
+/// Convert styled status rows into terminal cells and compute their row tags.
+fn render_cells(
+    rows: &[Vec<Cell>],
+    cols: usize,
+    theme: &super::compose::Theme,
+    clear: super::compose::Clear,
+) -> Rc<StatusCells> {
+    let rows: Vec<Vec<vtmux_vt::Cell>> = rows
+        .iter()
+        .map(|drawn| {
+            let mut cells = vec![vtmux_vt::Cell::default(); cols];
+            for (cell, drawn) in cells.iter_mut().zip(drawn) {
+                *cell = theme.cell(drawn);
+            }
+            let bgs: Vec<Colour> = drawn.iter().map(|c| c.style.bg).collect();
+            draw_line_by(&mut cells, &bgs, Colour::Default, clear, false);
+            cells
+        })
+        .collect();
+    let tags = rows.iter().map(|r| row_tag(r)).collect();
+    Rc::new(StatusCells { rows, tags })
+}
+
+/// Next `interval`-second tick strictly after `now`, aligned to `epoch`
+/// so clients with the same `status-interval` wake on the same turn.
+fn next_tick(epoch: Instant, now: Instant, interval: u64) -> Option<Instant> {
+    if interval == 0 {
+        return None;
+    }
+    let aligned = now.checked_duration_since(epoch).and_then(|elapsed| {
+        let secs = (elapsed.as_secs() / interval)
+            .saturating_add(1)
+            .saturating_mul(interval);
+        epoch.checked_add(Duration::from_secs(secs))
+    });
+    Some(aligned.unwrap_or_else(|| now + Duration::from_secs(interval)))
 }
 
 /// `status_redraw` (status.c:215-312): every line from its
@@ -1116,6 +1249,29 @@ mod tests {
         assert!(!drawn(&mut sl));
         sl.tick(t0 + s(4), 2);
         assert!(drawn(&mut sl));
+    }
+
+    /// Clients that attach at staggered times with the same `status-interval`
+    /// align to the server's epoch so they wake on the same turn.
+    #[test]
+    fn aligned_status_timers_wake_on_the_same_deadline() {
+        let epoch = Instant::now();
+        let ms = Duration::from_millis;
+        let s = Duration::from_secs;
+        let mut a = StatusLine::default();
+        let mut b = StatusLine::default();
+        a.start_timer_aligned(epoch + ms(10), epoch, true, 2);
+        b.start_timer_aligned(epoch + ms(750), epoch, true, 2);
+        assert!(drawn(&mut a));
+        assert!(drawn(&mut b));
+        assert_eq!(a.deadline(), Some(epoch + s(2)));
+        assert_eq!(b.deadline(), Some(epoch + s(2)));
+        a.tick_aligned(epoch + s(2) + ms(3), epoch, 2);
+        b.tick_aligned(epoch + s(2) + ms(3), epoch, 2);
+        assert!(drawn(&mut a));
+        assert!(drawn(&mut b));
+        assert_eq!(a.deadline(), Some(epoch + s(4)));
+        assert_eq!(b.deadline(), Some(epoch + s(4)));
     }
 
     /// `status-interval 0` and `status off` keep no timer.
