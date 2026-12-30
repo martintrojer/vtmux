@@ -84,13 +84,17 @@ fn decode(bytes: &[u8]) -> Result<snap::Snapshot, String> {
     Ok(s)
 }
 
-/// `s` checked as [`Server::from_snapshot`] checks it, the error naming
-/// the part a page that does not check is in.
-fn check(s: &snap::Snapshot) -> Result<(), String> {
-    super::snapshot::validate(s).map_err(|e| match s.unreadable().first() {
+/// `s` checked as [`Server::from_snapshot`] checks it, returning the
+/// borrow token proving its history pages passed so [`restore`] does not
+/// decode them a second time. On a bad page, the error names the part it
+/// is in.
+fn check(s: &snap::Snapshot) -> Result<snap::PagesChecked<'_>, String> {
+    let checked = super::snapshot::validate_pages(s).map_err(|e| match s.unreadable().first() {
         Some((part, _)) => format!("{e}, in {part}"),
         None => e.to_string(),
-    })
+    })?;
+    super::snapshot::validate_records(s, checked).map_err(|e| e.to_string())?;
+    Ok(checked)
 }
 
 /// A stream decoded, its records not yet checked (their pages among
@@ -133,7 +137,7 @@ fn check_bytes(bytes: &[u8], snapshot_fd: Option<RawFd>) -> Result<(), String> {
     {
         return Err(snap::Error::Unsupported(name.to_owned()).to_string());
     }
-    check(&s).map_err(|e| match leave_hint(&s) {
+    let checked = check(&s).map_err(|e| match leave_hint(&s) {
         Some(hint) => format!("{e}: {hint}"),
         None => e,
     })?;
@@ -155,7 +159,7 @@ fn check_bytes(bytes: &[u8], snapshot_fd: Option<RawFd>) -> Result<(), String> {
         if hook().as_deref() == Some("check") {
             return Err(io::Error::other("test hook: the rebuild fails"));
         }
-        restore(&s, &kept, true, None)
+        restore(&s, &kept, true, None, Some(checked))
     })
     .map(drop)
 }
@@ -244,6 +248,7 @@ fn restore(
     kept: &[(snap::Role, OwnedFd)],
     dry_run: bool,
     salvaged: Option<&mut Vec<snap::Part>>,
+    checked: Option<snap::PagesChecked<'_>>,
 ) -> io::Result<Server> {
     let dup = |role: &snap::Role| {
         kept.iter()
@@ -278,11 +283,14 @@ fn restore(
         // if the snapshot ever carries one); the dry run never writes.
         debug_log: None,
     };
-    let mut server = match salvaged {
-        Some(salvaged) => {
+    let mut server = match (salvaged, checked) {
+        (Some(salvaged), _) => {
             Server::from_snapshot_salvaging(listener, config, s, &mut |role| dup(role), salvaged)?
         }
-        None => Server::from_snapshot(listener, config, s, &mut |role| dup(role))?,
+        (None, Some(pages)) => {
+            Server::from_snapshot_checked(listener, config, s, pages, &mut |role| dup(role))?
+        }
+        (None, None) => Server::from_snapshot(listener, config, s, &mut |role| dup(role))?,
     };
     if !dry_run {
         // Panes whose process exited while the image changed.
@@ -310,7 +318,7 @@ fn salvage(
         if hook().as_deref() == Some("always") {
             return Err(io::Error::other("test hook"));
         }
-        restore(s, kept, false, Some(&mut more))
+        restore(s, kept, false, Some(&mut more), None)
     })?;
     parts.extend(more);
     Ok((server, parts))
@@ -369,9 +377,13 @@ fn last_resorts(
         Err(e) => e,
     };
     without_terminals(s);
-    let bare = super::snapshot::validate(s)
+    let bare = super::snapshot::validate_pages(s)
+        .and_then(|pages| {
+            super::snapshot::validate_records(s, pages)?;
+            Ok(pages)
+        })
         .map_err(|e| e.to_string())
-        .and_then(|()| guarded(|| restore(s, kept, false, None)));
+        .and_then(|pages| guarded(|| restore(s, kept, false, None, Some(pages))));
     match bare {
         Ok(server) => Ok((server, Rebuilt::Bare(salvage_failed))),
         Err(e) => Err(format!(
@@ -485,11 +497,11 @@ pub fn resume(snapshot_fd: RawFd, switched_back: bool, socket: Option<&Path>) ->
         .filter(|_| !switched_back)
         .and_then(|fd| sys::inherited(fd).ok());
     let first = match (&decoded, &checked) {
-        (Ok(s), Ok(())) => guarded(|| match hook().as_deref() {
+        (Ok(s), Ok(pages)) => guarded(|| match hook().as_deref() {
             Some("1") if !switched_back => Err(io::Error::other("test hook")),
             Some("always") => Err(io::Error::other("test hook")),
             Some("panic") if !switched_back => panic!("test hook"),
-            _ => restore(s, &kept, false, None),
+            _ => restore(s, &kept, false, None, Some(*pages)),
         }),
         (Err(e), _) | (Ok(_), Err(e)) => Err(e.clone()),
     };
@@ -1522,7 +1534,7 @@ mod tests {
         s.without(&unreadable);
         let kept = placeholders(&s);
         let mut more = Vec::new();
-        let rebuilt = restore(&s, &kept, true, Some(&mut more)).unwrap();
+        let rebuilt = restore(&s, &kept, true, Some(&mut more), None).unwrap();
         assert_eq!(more, [snap::Part::PaneTerm(ids[2])]);
         assert_eq!(rebuilt.model.sessions.len(), 1);
         assert_eq!(rebuilt.model.panes.len(), 3);
@@ -1553,7 +1565,7 @@ mod tests {
             )
         );
         // Strictly, the import fails.
-        assert!(restore(&s, &kept, true, None).is_err());
+        assert!(restore(&s, &kept, true, None, None).is_err());
         drop((rebuilt, server));
     }
 }
