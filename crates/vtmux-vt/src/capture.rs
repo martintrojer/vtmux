@@ -1325,6 +1325,15 @@ impl ScreenCopy {
             .map_or(0, |r| tmux_used(&r).min(self.cols))
     }
 
+    /// Whether row `y` wraps onto the next row, without reading its cells.
+    #[must_use]
+    pub fn is_wrapped(&self, y: usize) -> bool {
+        self.screen_row(y)
+            .and_then(|at| self.row_ref(at))
+            .and_then(|r| r.row().ok()?.is_wrapped().ok())
+            .unwrap_or(false)
+    }
+
     /// Row `y` is a row of the alternate screen (history is the primary's).
     fn alternate_at(&self, y: usize) -> bool {
         self.alternate && y >= self.hsize
