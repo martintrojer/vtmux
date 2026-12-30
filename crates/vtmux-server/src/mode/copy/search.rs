@@ -173,14 +173,14 @@ fn text_matches(text: &[u8], pat: &[u8], cis: bool, at: usize) -> bool {
     })
 }
 
-/// The first cell in `cells` (the last with `rev`) of a line read as text,
-/// `text` (a character a cell, `sx` of them), at which the pattern's bytes
-/// `pat` match ([`text_matches`]), entirely inside the line.
+/// The first cell in `cells` (the last with `rev`) of `text` (a character
+/// a cell, `total_cells` of them — a line and any lines it wraps onto), at
+/// which the pattern's bytes `pat` match ([`text_matches`]).
 fn text_find(
     text: &str,
     pat: &[u8],
     cis: bool,
-    sx: usize,
+    total_cells: usize,
     cells: std::ops::RangeInclusive<usize>,
     rev: bool,
 ) -> Option<usize> {
@@ -190,7 +190,7 @@ fn text_find(
         tests::TEXT_SEARCHED.with(|n| n.set(n.get() + 1));
         text_matches(bytes, pat, cis, b)
     };
-    if bytes.len() == sx {
+    if bytes.len() == total_cells {
         // ASCII: a byte a cell.
         return if rev {
             cells.rev().find(|&x| at(x))
@@ -476,6 +476,43 @@ impl Grid {
         (ppx, ppy)
     }
 
+    /// Line `y` and any lines it wraps onto (up to `max_cells` cells, at
+    /// least `sx`) concatenated in `out`, when every line in the chain
+    /// reads as text ([`Grid::text`]). Returns `(first_bytes, total_cells)`
+    /// where `first_bytes` is the byte length of line `y`'s own text in
+    /// `out`. Returns `None` if any line in the chain cannot be read as
+    /// text, or if `need_full` is set and the wrapped chain continues past
+    /// `max_cells`.
+    fn wrapped_plain_text(
+        &self,
+        y: usize,
+        max_cells: usize,
+        need_full: bool,
+        out: &mut String,
+        scratch: &mut String,
+    ) -> Option<(usize, usize)> {
+        let wrapped = self.text(y, out)?;
+        let first_bytes = out.len();
+        let sx = self.sx();
+        let mut cells = sx;
+        if !wrapped {
+            return Some((first_bytes, cells));
+        }
+        let last = self.last();
+        let mut cur = y;
+        let mut cur_wrapped = true;
+        while cur_wrapped && cur < last && cells < max_cells {
+            cur += 1;
+            cur_wrapped = self.text(cur, scratch)?;
+            out.push_str(scratch);
+            cells += sx;
+        }
+        if need_full && cur_wrapped && cur < last {
+            return None;
+        }
+        Some((first_bytes, cells))
+    }
+
     /// `window_copy_search_jump` without the jump: where the search for
     /// `pat` from `(fx, fy)` towards `endline` finds a match, wrapping
     /// round the grid once if `wrap`.
@@ -493,52 +530,61 @@ impl Grid {
         // Most of a long history is lines of characters of one column
         // (plain or coloured log lines), and reading one as cells costs
         // many times what looking at its text does: a line of that kind
-        // the pattern cannot match is passed unread. For a plain pattern
-        // that is every one of them that has no cell to match one of the
-        // pattern's ([`Pattern::never_in_text`]); for a regular expression
-        // it is a line its text has no match in (the whole line, so not
-        // the first one searched from the middle going down: the text
-        // starting at the cursor can match what the whole does not, as for
-        // `\<`).
+        // (and any wrapped continuation lines) the pattern cannot match is
+        // passed unread. For a plain pattern that is every one of them that
+        // has no cell to match one of the pattern's
+        // ([`Pattern::never_in_text`]); for a regular expression it is a
+        // line its text has no match in (the whole line, so not the first
+        // one searched from the middle going down: the text starting at the
+        // cursor can match what the whole does not, as for `\<`).
         let skip_text = !text_paths_off();
         // A plain pattern of such characters is looked for in such a
-        // line's text, which finds what comparing its cells finds
-        // (`window_copy_search_compare` compares a cell's character, a
-        // blank as a space, and only ASCII ignoring case) at a fraction of
-        // the cost: a line that does not wrap holds a match only inside it
-        // (`window_copy_search_lr` fails one that runs past the last
-        // column).
+        // line's text (including wrapped continuations), which finds what
+        // comparing its cells finds (`window_copy_search_compare` compares
+        // a cell's character, a blank as a space, and only ASCII ignoring
+        // case) at a fraction of the cost.
         let plain = re.is_none().then_some(pat.bytes.as_deref()).flatten();
+        let max_cells = if re.is_some() {
+            SEARCH_MAX_LINE
+        } else {
+            sx + pat.cells.len().saturating_sub(1)
+        };
         let mut text = String::new();
-        // Whether line `y` is passed unread, and whether its text in `text`
-        // is the whole of it (read as text, not wrapped).
-        let read = |y: usize, whole: bool, text: &mut String| {
-            let is_text = skip_text && self.text(y, text) == Some(false);
-            let skip = is_text
-                && match re {
-                    None => pat.never_in_text(text.len() == sx),
-                    Some(re) => whole && matches!(re.span_with(text, false), Ok(None)),
-                };
+        let mut scratch = String::new();
+        // Whether line `y` is passed unread, and how many cells are in
+        // `text` when `y` (and its wrapped continuations) read as text.
+        let read = |y: usize, whole: bool, text: &mut String, scratch: &mut String| {
+            let total_cells = skip_text
+                .then(|| self.wrapped_plain_text(y, max_cells, re.is_some(), text, scratch))
+                .flatten()
+                .map(|(_, cells)| cells);
+            let skip = total_cells.is_some_and(|cells| match re {
+                None => pat.never_in_text(text.len() == cells),
+                Some(re) => whole && matches!(re.span_with(text, false), Ok(None)),
+            });
             #[cfg(test)]
             if skip {
                 tests::TEXT_SKIPPED.with(|n| n.set(n.get() + 1));
             }
-            (skip, is_text)
+            (skip, total_cells)
         };
-        let find_in_text = |text: &str, cells: std::ops::RangeInclusive<usize>, rev: bool| {
-            text_find(text, plain?, pat.cis, sx, cells, rev)
-        };
+        let find_in_text =
+            |text: &str, total_cells: usize, cells: std::ops::RangeInclusive<usize>, rev: bool| {
+                text_find(text, plain?, pat.cis, total_cells, cells, rev)
+            };
         if down {
             for i in fy..=endline {
-                let (skip, is_text) = read(i, fx == 0, &mut text);
+                let (skip, total_cells) = read(i, fx == 0, &mut text, &mut scratch);
                 if skip {
                     fx = 0;
                     continue;
                 }
                 found = match re {
                     Some(re) => self.search_lr_regex(re, i, fx, sx).map(|(px, _)| (px, i)),
-                    None if is_text && plain.is_some() => {
-                        find_in_text(&text, fx..=sx - 1, false).map(|px| (px, i))
+                    None if let Some(cells) = total_cells
+                        && plain.is_some() =>
+                    {
+                        find_in_text(&text, cells, fx..=sx - 1, false).map(|px| (px, i))
                     }
                     None => self.search_lr(pat, i, fx, sx).map(|px| (px, i)),
                 };
@@ -550,7 +596,7 @@ impl Grid {
         } else {
             let mut i = fy + 1;
             while endline < i {
-                let (skip, is_text) = read(i - 1, true, &mut text);
+                let (skip, total_cells) = read(i - 1, true, &mut text, &mut scratch);
                 if skip {
                     fx = sx - 1;
                     i -= 1;
@@ -561,8 +607,10 @@ impl Grid {
                         .search_rl_regex(re, i - 1, 0, fx + 1)
                         .map(|m| self.search_back_overlap(re, m, i, endline))
                         .map(|(px, py)| (px, py - 1)),
-                    None if is_text && plain.is_some() => {
-                        find_in_text(&text, 0..=fx, true).map(|px| (px, i - 1))
+                    None if let Some(cells) = total_cells
+                        && plain.is_some() =>
+                    {
+                        find_in_text(&text, cells, 0..=fx, true).map(|px| (px, i - 1))
                     }
                     None => self.search_rl(pat, i - 1, 0, fx + 1).map(|px| (px, i - 1)),
                 };
@@ -857,12 +905,13 @@ impl CopyMode {
         // ([`Self::count_text`]).
         let (shown_from, shown_to) = self.visible_lines();
         let mut text = String::new();
+        let mut scratch = String::new();
         loop {
             self.search.marks = Some(vec![0; sx * sy]);
             self.search.generation = 1;
             for py in start..end {
                 if !(shown_from..shown_to).contains(&py)
-                    && let Some(n) = self.count_text(re.as_ref(), pat, py, &mut text)
+                    && let Some(n) = self.count_text(re.as_ref(), pat, py, &mut text, &mut scratch)
                 {
                     nfound += n;
                     let now = Instant::now();
@@ -956,6 +1005,7 @@ impl CopyMode {
         pat: &Pattern,
         py: usize,
         text: &mut String,
+        scratch: &mut String,
     ) -> Option<usize> {
         if text_paths_off() {
             return None;
@@ -964,26 +1014,35 @@ impl CopyMode {
         if re.is_none() && pat.bytes.is_none() && !never(false) {
             return None;
         }
-        if self.backing.text(py, text)? {
-            return None;
-        }
+        let sx = self.backing.sx();
+        let max_cells = if re.is_some() {
+            SEARCH_MAX_LINE
+        } else {
+            sx + pat.cells.len().saturating_sub(1)
+        };
+        let (first_bytes, total_cells) =
+            self.backing
+                .wrapped_plain_text(py, max_cells, re.is_some(), text, scratch)?;
         #[cfg(test)]
         tests::TEXT_COUNTED.with(|n| n.set(n.get() + 1));
-        if never(text.len() == self.backing.sx()) {
+        if never(text.len() == total_cells) {
             return Some(0);
         }
         let cis = pat.cis;
         let plain = pat.bytes.as_deref();
         let (mut n, mut px) = (0, 0);
-        while px < text.len() {
+        while px < first_bytes {
             let end = if let Some(re) = re {
                 match re.span_with(&text[px..], px != 0) {
-                    Ok(Some(range)) if !range.is_empty() => px + range.end,
+                    Ok(Some(range)) if !range.is_empty() && px + range.start < first_bytes => {
+                        px + range.end
+                    }
                     _ => break,
                 }
             } else {
                 let pat = plain?;
-                let found = text.as_bytes()[px..].windows(pat.len()).position(|w| {
+                let limit = (first_bytes + pat.len() - 1).min(text.len());
+                let found = text.as_bytes()[px..limit].windows(pat.len()).position(|w| {
                     w.iter().zip(pat).all(|(&c, &p)| {
                         if cis {
                             c.to_ascii_lowercase() == p
@@ -1572,5 +1631,69 @@ mod tests {
         // ^ does not match after the start of the line.
         let re = Regex::new("^b", false).unwrap();
         assert_eq!(g.search_lr_regex(&re, 0, 3, 12), None);
+    }
+
+    /// Searching after a splitting lazy resize (80 -> 40) agrees with the
+    /// cell-by-cell slow path on plain, wrap-crossing, non-ASCII and regex
+    /// patterns without reading out-of-view plain split lines as cells.
+    #[test]
+    fn search_after_splitting_resize_agrees_with_cells_and_avoids_peeks() {
+        let peeked = || crate::mode::grid::tests::ROWS_PEEKED.with(std::cell::Cell::get);
+        let mut t = PaneTerm::new(80, 6, 2000);
+        for i in 0..300 {
+            let line = if i == 42 {
+                format!("{}CROSS_WRAP_NEEDLE caf\u{e9} tail {i}", "a".repeat(35))
+            } else {
+                format!(
+                    "row {i:04} \x1b[32mINFO\x1b[m payload {} end {i}",
+                    "0123456789".repeat(5)
+                )
+            };
+            t.feed(format!("{line}\r\n").as_bytes());
+        }
+        let env = Env {
+            vi: false,
+            line_numbers: 0,
+            separators: String::new(),
+            wrap_search: true,
+            mouse: false,
+            slider: None,
+            dragging: false,
+        };
+        let run = |cmd: &str, pat: &str, slow: bool| {
+            NO_TEXT.with(|f| f.set(slow));
+            let before = peeked();
+            let mut m = CopyMode::new(&t, (80, 6), false, (false, false), false, None);
+            m.resize(40, 6);
+            m.command(&env, cmd, &[pat.to_owned()], false).unwrap();
+            let res = (
+                m.search_info().2,
+                m.cursor(),
+                m.search_match(),
+                peeked() - before,
+            );
+            NO_TEXT.with(|f| f.set(false));
+            res
+        };
+        for (cmd, pat) in [
+            ("search-backward", "cross_wrap_needle"),
+            ("search-backward", "CROSS_WRAP_NEEDLE"),
+            ("search-forward", "cross_wrap_needle"),
+            ("search-backward-text", "caf\u{e9} tail"),
+            ("search-backward", "row 004.*end"),
+            ("search-backward", "payload [0-9]+"),
+            ("search-backward", "nowhere_at_all"),
+            ("search-backward-text", "7890123"),
+        ] {
+            let (want_info, want_cur, want_match, _) = run(cmd, pat, true);
+            let (got_info, got_cur, got_match, peeks) = run(cmd, pat, false);
+            assert_eq!(got_info, want_info, "{cmd} {pat:?}: info");
+            assert_eq!(got_cur, want_cur, "{cmd} {pat:?}: cursor");
+            assert_eq!(got_match, want_match, "{cmd} {pat:?}: match");
+            assert!(
+                peeks < 20,
+                "{cmd} {pat:?}: read {peeks} source rows as cells on plain split history"
+            );
+        }
     }
 }

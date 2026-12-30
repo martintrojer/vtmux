@@ -264,15 +264,16 @@ const SPACER_TAIL: u32 = u32::MAX;
 
 /// The style id bits of a Ghostty cell (see [`CellBits`]).
 const STYLE_BITS: u64 = 0xffff << 26;
+/// The OSC 133 semantic content bits of a Ghostty cell (see [`CellBits`]).
+const SEMANTIC_BITS: u64 = 0b11 << 46;
 
 impl Plain {
     /// The bits of a Ghostty cell that change nothing written, or are read
     /// apart: the OSC 133 semantic bits, the style when it is plain, and
     /// the link when any is.
     fn ignored(self) -> u64 {
-        const SEMANTIC: u64 = 0b11 << 46;
         const LINK: u64 = 1 << 45;
-        SEMANTIC
+        SEMANTIC_BITS
             | if self.any_style { STYLE_BITS | LINK } else { 0 }
             | if self.styled { STYLE_BITS } else { 0 }
     }
@@ -1262,6 +1263,57 @@ impl ScreenCopy {
             cells: to_cells(&cells, &self.links, self.alternate_at(y)),
             wrapped,
         }
+    }
+
+    /// `(used_row(y).cells.len(), wrapped)` without building cells, when
+    /// every cell in row `y` is plain (one column, no tab, wide character,
+    /// grapheme cluster or line drawing); `None` when the row is not plain
+    /// and has to be read with [`ScreenCopy::used_row`].
+    #[must_use]
+    pub fn measure(&self, y: usize) -> Option<(usize, bool)> {
+        let Some(row_ref) = self.screen_row(y).and_then(|at| self.row_ref(at)) else {
+            return Some((0, false));
+        };
+        let wrapped = row_ref
+            .row()
+            .and_then(libghostty_vt::screen::Row::is_wrapped)
+            .ok()?;
+        let text = {
+            let (raw, cps) = &mut *self.scratch.borrow_mut();
+            row_ref.row_cells(raw).ok()?;
+            raw.truncate(self.cols);
+            let kind = Plain {
+                any_style: true,
+                styled: false,
+                ascii: false,
+                wide: false,
+            };
+            plain_codepoints(raw, kind, cps)?;
+            match raw.iter().rposition(|c| c.bits() & !SEMANTIC_BITS != 0) {
+                None => Some(0),
+                Some(x) if cps[x] != 0 => Some(x + 1),
+                // A trailing blank with style, background colour or link
+                // bits set: fall back to `used_row` to resolve whether the
+                // style is non-default.
+                Some(_) => None,
+            }
+        };
+        if let Some(text) = text {
+            Some((text.max(tmux_used(&row_ref).min(self.cols)), wrapped))
+        } else {
+            let r = self.used_row(y);
+            Some((r.cells.len(), r.wrapped))
+        }
+    }
+
+    /// Whether row `y` wraps onto the next row, without reading its cells.
+    #[must_use]
+    pub fn is_wrapped(&self, y: usize) -> bool {
+        self.screen_row(y)
+            .and_then(|at| self.row_ref(at))
+            .and_then(|r| r.row().ok())
+            .and_then(|r| r.is_wrapped().ok())
+            .unwrap_or(false)
     }
 
     /// Row `y`'s tmux `cellused` ([`tmux_used`]), without reading its

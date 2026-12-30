@@ -38,16 +38,39 @@ impl vtmux_vt::Lines for Grid {
     }
 
     /// A line still unread is the entry copy's row, while the copy is as
-    /// wide as the grid (as [`Grid::text`] reads it): a capture of
-    /// all of history then keeps no row for each line.
+    /// wide as the grid and the line has not been reflowed (as
+    /// [`Grid::text`] reads it): a capture of all of history then keeps no
+    /// row for each line.
     fn entry_row(&self, y: usize) -> Option<(&ScreenCopy, usize)> {
         let line = self.lines.get(y)?;
+        if line.part.is_some() {
+            return None;
+        }
         let (src, source) = (line.src?, self.source.as_deref()?);
         (line.row.get().is_none() && source.cols() == self.sx).then_some((source, src))
     }
 
     fn used(&self, y: usize) -> usize {
         self.lines.get(y).map_or(0, |line| self.cellused(line))
+    }
+}
+
+/// A slice `from..to` of an unread plain source row after a lazy reflow,
+/// and whether this slice wraps onto the next line.
+///
+/// Invariant: only set for rows whose source row is plain (every cell one
+/// column, [`ScreenCopy::measure`] returned `Some`), with
+/// `from <= to <= source.cols()` and `to - from <= self.sx`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Part {
+    from: u32,
+    to: u32,
+    wrapped: bool,
+}
+
+impl Part {
+    fn len(self) -> usize {
+        (self.to - self.from) as usize
     }
 }
 
@@ -60,6 +83,8 @@ struct Line {
     row: OnceCell<Row>,
     /// The source row `row` comes from while it is unread.
     src: Option<usize>,
+    /// Which cells of `src` this line holds after a lazy reflow.
+    part: Option<Part>,
     /// When it scrolled into history, 0 if never (`grid_line_time`).
     time: i64,
     /// `GRID_LINE_START_PROMPT` and `GRID_LINE_START_OUTPUT`: OSC 133
@@ -75,11 +100,11 @@ struct Line {
 }
 
 impl Line {
-    /// The row of a line already read (all of them once a reflow starts).
+    /// The row of a line already read (e.g. after `read_one` or `read_all`).
     fn row(&self) -> &Row {
         self.row
             .get()
-            .expect("only a reflow reads rows this way, after Grid::read_all")
+            .expect("only an eager reflow step reads rows this way, after reading the line")
     }
 
     fn row_mut(&mut self) -> &mut Row {
@@ -137,6 +162,13 @@ pub struct Grid {
     /// The last lines [`Grid::peek`] read from `source` (by line number;
     /// emptied when the lines move).
     peeked: RefCell<VecDeque<(usize, Rc<Row>)>>,
+    /// The last source row read via [`ScreenCopy::used_row`] for lazy
+    /// reflow slices, so consecutive split sub-lines of the same source
+    /// row read from `source` once instead of once per piece.
+    last_src: RefCell<Option<(usize, Row)>>,
+    /// The last source row read via [`ScreenCopy::text`] for lazy reflow
+    /// slices, so consecutive split sub-lines read from `source` once.
+    last_text: RefCell<Option<(usize, String)>>,
 }
 
 static EMPTY: Row = Row {
@@ -161,6 +193,16 @@ fn used_cells(mut row: Row) -> Row {
     }
     row.cells.shrink_to_fit();
     row
+}
+
+/// Slice cells `part.from..part.to` of a source row, with `part.wrapped`.
+fn slice_row(row: &Row, part: Part) -> Row {
+    let to = (part.to as usize).min(row.cells.len());
+    let from = (part.from as usize).min(to);
+    Row {
+        cells: row.cells[from..to].to_vec(),
+        wrapped: part.wrapped,
+    }
 }
 
 /// Line `y` of `lines` if it is at or after `from`.
@@ -222,6 +264,8 @@ impl Grid {
             sx: usize::from(src.cols()),
             sy: gsy,
             peeked: RefCell::default(),
+            last_src: RefCell::default(),
+            last_text: RefCell::default(),
         };
         let (cx, cy) = grid.resize_keeping(sx, sy, cx, hsize + cy);
         (grid, cx, cy)
@@ -233,7 +277,7 @@ impl Grid {
     /// and only scrolled since, so the lines before `from` (above the
     /// cursor where it wrote) are as they were.
     pub fn extend_from(&mut self, src: &PaneTerm, from: usize) {
-        self.peeked.get_mut().clear();
+        self.clear_caches();
         let hsize = src.history_size();
         let n = hsize + usize::from(src.rows());
         let from = from.min(self.lines.len()).min(n);
@@ -246,6 +290,7 @@ impl Grid {
             .extend((from..n).zip(src.rows_in(from..n)).map(|(y, row)| Line {
                 row: OnceCell::from(used_cells(row)),
                 src: None,
+                part: None,
                 time: if y < hsize {
                     src.history_time(src.history_id(y))
                 } else {
@@ -268,6 +313,9 @@ impl Grid {
         self.hscrolled += hsize.saturating_sub(self.hsize);
         self.hsize = hsize;
         self.sy = n - hsize;
+        if self.lines.iter().all(|l| l.src.is_none()) {
+            self.drop_source();
+        }
     }
 
     #[must_use]
@@ -312,9 +360,13 @@ impl Grid {
         if let Some((_, row)) = peeked.iter().rev().find(|(py, _)| *py == y) {
             return RowRef::Read(Rc::clone(row));
         }
+        let (row, read_source) = self.read_part(source, src, line.part);
         #[cfg(test)]
-        tests::ROWS_PEEKED.with(|r| r.set(r.get() + 1));
-        let row = Rc::new(source.used_row(src));
+        if read_source {
+            tests::ROWS_PEEKED.with(|r| r.set(r.get() + 1));
+        }
+        let _ = read_source;
+        let row = Rc::new(row);
         if peeked.len() == PEEKED {
             peeked.pop_front();
         }
@@ -331,7 +383,29 @@ impl Grid {
     pub fn text(&self, y: usize, out: &mut String) -> Option<bool> {
         let line = self.lines.get(y)?;
         let (src, source) = (line.src?, self.source.as_ref()?);
-        if line.row.get().is_some() || source.cols() != self.sx {
+        if line.row.get().is_some() {
+            return None;
+        }
+        if let Some(part) = line.part {
+            let mut last = self.last_text.borrow_mut();
+            if !matches!(&*last, Some((cached, _)) if *cached == src) {
+                let mut buf = last.take().map_or_else(String::new, |(_, s)| s);
+                source.text(src, &mut buf)?;
+                *last = Some((src, buf));
+            }
+            let full = &last.as_ref().expect("source text cached").1;
+            let (from, to) = (part.from as usize, part.to as usize);
+            out.clear();
+            out.reserve(self.sx);
+            if full.is_ascii() {
+                out.push_str(&full[from..to]);
+            } else {
+                out.extend(full.chars().skip(from).take(to - from));
+            }
+            out.extend(std::iter::repeat_n(' ', self.sx.saturating_sub(to - from)));
+            return Some(part.wrapped);
+        }
+        if source.cols() != self.sx {
             return None;
         }
         source.text(src, out)
@@ -343,7 +417,7 @@ impl Grid {
     #[must_use]
     pub fn hyperlink(&self, x: usize, y: usize) -> Option<String> {
         let line = self.lines.get(y)?;
-        if line.src.is_none() {
+        if line.src.is_none() || line.part.is_some() {
             return line
                 .links
                 .iter()
@@ -406,6 +480,7 @@ impl Grid {
                 Line {
                     row: OnceCell::from(row),
                     src: None,
+                    part: None,
                     time: r.time,
                     prompt: flags & 0x8 != 0,
                     output: flags & 0x40 != 0,
@@ -422,17 +497,61 @@ impl Grid {
             sx,
             sy,
             peeked: RefCell::default(),
+            last_src: RefCell::default(),
+            last_text: RefCell::default(),
         }
+    }
+
+    fn clear_caches(&mut self) {
+        self.peeked.get_mut().clear();
+        *self.last_src.get_mut() = None;
+        *self.last_text.get_mut() = None;
+    }
+
+    fn drop_source(&mut self) {
+        self.source = None;
+        self.clear_caches();
+    }
+
+    /// Read row `src` (sliced to `part` if set) from `source`, caching the
+    /// last source row when slicing so consecutive split pieces of the
+    /// same source row only read `source` once. Returns `(row, read_source)`.
+    fn read_part(&self, source: &ScreenCopy, src: usize, part: Option<Part>) -> (Row, bool) {
+        let Some(part) = part else {
+            return (source.used_row(src), true);
+        };
+        let mut last = self.last_src.borrow_mut();
+        let read_source = if matches!(&*last, Some((cached, _)) if *cached == src) {
+            false
+        } else {
+            *last = Some((src, source.used_row(src)));
+            true
+        };
+        let full = &last.as_ref().expect("source row cached").1;
+        (slice_row(full, part), read_source)
     }
 
     fn line_row<'a>(&self, line: &'a Line) -> &'a Row {
         line.row.get_or_init(|| match (line.src, &self.source) {
-            (Some(y), Some(source)) => source.used_row(y),
+            (Some(y), Some(source)) => self.read_part(source, y, line.part).0,
             _ => Row::default(),
         })
     }
 
+    /// `cells.len()` of `line` without reading cells for plain unread lines
+    /// or lazy reflow slices.
     fn used(&self, line: &Line) -> usize {
+        if let Some(r) = line.row.get() {
+            return r.cells.len();
+        }
+        if let Some(part) = line.part {
+            return part.len();
+        }
+        if let (Some(y), Some(source)) = (line.src, self.source.as_deref())
+            && let Some((used, _)) = source.measure(y)
+        {
+            return used;
+        }
         self.line_row(line).cells.len()
     }
 
@@ -442,6 +561,9 @@ impl Grid {
     /// carried, else its cells (a reflowed line, view mode's), as
     /// [`Grid::used`] counts them.
     fn cellused(&self, line: &Line) -> usize {
+        if let Some(part) = line.part {
+            return part.len();
+        }
         match (line.used, line.src, self.source.as_deref()) {
             (Some(used), _, _) => used,
             (None, Some(src), Some(source)) => source.line_used(src),
@@ -450,21 +572,122 @@ impl Grid {
     }
 
     fn wrapped_line(&self, line: &Line) -> bool {
-        self.line_row(line).wrapped
+        if let Some(r) = line.row.get() {
+            return r.wrapped;
+        }
+        if let Some(part) = line.part {
+            return part.wrapped;
+        }
+        if let (Some(y), Some(source)) = (line.src, self.source.as_deref()) {
+            return source.is_wrapped(y);
+        }
+        false
     }
 
-    /// Read every unread line: a reflow rewrites them all.
+    /// Materialize one unread line for an eager reflow step (a join or a
+    /// non-plain split), clearing its source reference and reflow-dropped
+    /// metadata.
+    fn read_one(&self, line: &mut Line) {
+        if line.row.get().is_none() {
+            let row = match (line.src, self.source.as_deref()) {
+                (Some(y), Some(source)) => self.read_part(source, y, line.part).0,
+                _ => Row::default(),
+            };
+            let _ = line.row.set(row);
+        }
+        line.src = None;
+        line.part = None;
+        line.links = Box::default();
+        line.used = None;
+    }
+
+    /// Read every unread line and drop the entry copy once no line
+    /// references it.
+    #[cfg(test)]
     fn read_all(&mut self) {
         let mut lines = std::mem::take(&mut self.lines);
         for line in &mut lines {
-            self.line_row(line);
-            line.src = None;
-            // A reflowed line has no hyperlinks, restored or not, and
-            // counts its cells as its cellused.
-            line.links = Box::default();
-            line.used = None;
+            self.read_one(line);
         }
         self.lines = lines;
+        self.drop_source();
+    }
+
+    /// Try to move or split unread plain line `yy` lazily (keeping `src`
+    /// and a cell range `Part`) without reading its cells. Returns `false`
+    /// for already-read lines, joins, and non-plain rows.
+    fn reflow_lazy(&mut self, target: &mut Vec<Line>, line: &mut Option<Line>, yy: usize) -> bool {
+        let sx = self.sx;
+        let Some(l) = line.as_ref() else {
+            return false;
+        };
+        if l.row.get().is_some() {
+            return false;
+        }
+        let (Some(y), Some(source)) = (l.src, self.source.as_deref()) else {
+            return false;
+        };
+        // A line with `part` set was already verified plain on an earlier
+        // lazy reflow; an un-reflowed line is checked via `source.measure`.
+        let (from, used, wrapped) = if let Some(p) = l.part {
+            (p.from, p.len(), p.wrapped)
+        } else {
+            let Some((used, wrapped)) = source.measure(y) else {
+                return false;
+            };
+            (0, used, wrapped)
+        };
+        let Ok(used_u32) = u32::try_from(used) else {
+            return false;
+        };
+        if from.checked_add(used_u32).is_none() {
+            return false;
+        }
+        let part = |a: usize, b: usize, w: bool| {
+            let a = u32::try_from(a).expect("a <= used <= u32::MAX");
+            let b = u32::try_from(b).expect("b <= used <= u32::MAX");
+            Some(Part {
+                from: from + a,
+                to: from + b,
+                wrapped: w,
+            })
+        };
+        // Fits without splitting or joining (`width == used` since plain).
+        if used <= sx && (!wrapped || used == sx) {
+            let mut l = line.take().expect("live");
+            l.part = part(0, used, wrapped);
+            l.links = Box::default();
+            l.used = None;
+            target.push(l);
+            return true;
+        }
+        // Joins (`used < sx && wrapped`, or split whose wrapped last piece
+        // has room for the next line) read their lines eagerly.
+        if used <= sx || (wrapped && !used.is_multiple_of(sx)) {
+            return false;
+        }
+        let mut l = line.take().expect("live");
+        l.links = Box::default();
+        l.used = None;
+        l.part = part(0, sx, true);
+        target.push(l);
+        let lines = used.div_ceil(sx);
+        for i in 1..lines {
+            let last = i + 1 == lines;
+            target.push(Line {
+                src: Some(y),
+                part: part(
+                    i * sx,
+                    ((i + 1) * sx).min(used),
+                    if last { wrapped } else { true },
+                ),
+                ..Line::default()
+            });
+        }
+        if yy <= self.hscrolled {
+            self.hscrolled += lines - 1;
+        }
+        true
     }
 
     /// Lines whose row the copy keeps.
@@ -499,7 +722,7 @@ impl Grid {
 
     /// `screen_resize_cursor(s, sx, sy, 1, 0, 0)`.
     fn resize(&mut self, sx: usize, sy: usize) {
-        self.peeked.get_mut().clear();
+        self.clear_caches();
         let (sx, sy) = (sx.max(1), sy.max(1));
         let reflow = sx != self.sx;
         self.sx = sx;
@@ -529,9 +752,14 @@ impl Grid {
         self.lines.resize_with(self.hsize + sy, Line::default);
     }
 
-    /// `grid_reflow` to the current `sx`.
+    /// `grid_reflow` to the current `sx` (lazy for plain unread lines,
+    /// falling back to eager split/join only where needed).
     fn reflow(&mut self) {
-        self.read_all();
+        let lazy = self.source.is_some();
+        self.reflow_lines(lazy);
+    }
+
+    fn reflow_lines(&mut self, lazy: bool) {
         let sx = self.sx;
         let mut source: Vec<Option<Line>> = std::mem::take(&mut self.lines)
             .into_iter()
@@ -539,9 +767,14 @@ impl Grid {
             .collect();
         let mut target: Vec<Line> = Vec::with_capacity(source.len());
         for yy in 0..source.len() {
-            let Some(line) = source[yy].as_ref() else {
+            if source[yy].is_none() {
                 continue;
-            };
+            }
+            if lazy && self.reflow_lazy(&mut target, &mut source[yy], yy) {
+                continue;
+            }
+            self.read_one(source[yy].as_mut().expect("live line"));
+            let line = source[yy].as_ref().expect("live line");
             // `at`: the first cell past the width; `width`: the whole width.
             let (mut at, mut width) = (0, 0);
             for (i, c) in line.row().cells.iter().enumerate() {
@@ -566,6 +799,87 @@ impl Grid {
         self.hsize = target.len() - self.sy;
         self.hscrolled = self.hscrolled.min(self.hsize);
         self.lines = target;
+        if self.lines.iter().all(|l| l.src.is_none()) {
+            self.drop_source();
+        }
+    }
+
+    /// Reference eager resize+reflow oracle used in differential tests.
+    #[cfg(test)]
+    fn resize_keeping_eager(
+        &mut self,
+        sx: usize,
+        sy: usize,
+        cx: usize,
+        cy: usize,
+    ) -> (usize, usize) {
+        let wrap = (sx.max(1) != self.sx).then(|| self.wrap_position_eager(cx, cy));
+        self.clear_caches();
+        let (sx, sy) = (sx.max(1), sy.max(1));
+        let reflow = sx != self.sx;
+        self.sx = sx;
+        if sy != self.sy {
+            self.resize_y(sy);
+        }
+        if reflow {
+            self.read_all();
+            self.reflow_lines(false);
+        }
+        wrap.map_or((cx, cy), |w| self.unwrap_position_eager(w))
+    }
+
+    #[cfg(test)]
+    fn wrap_position_eager(&self, px: usize, py: usize) -> WrapPos {
+        let (mut ax, mut ay) = (0, 0);
+        for line in &self.lines[..py.min(self.lines.len())] {
+            let row = self.line_row(line);
+            if row.wrapped {
+                ax += row.cells.len();
+            } else {
+                ax = 0;
+                ay += 1;
+            }
+        }
+        let used = self
+            .lines
+            .get(py)
+            .map_or(0, |l| self.line_row(l).cells.len());
+        WrapPos {
+            x: (px < used).then_some(ax + px),
+            y: ay,
+        }
+    }
+
+    #[cfg(test)]
+    fn unwrap_position_eager(&self, pos: WrapPos) -> (usize, usize) {
+        let ey = self.lines.len() - 1;
+        let wrapped = |y: usize| self.line_row(&self.lines[y]).wrapped;
+        let mut yy = 0;
+        let mut ay = 0;
+        while yy < ey {
+            if ay == pos.y {
+                break;
+            }
+            if !wrapped(yy) {
+                ay += 1;
+            }
+            yy += 1;
+        }
+        let Some(mut wx) = pos.x else {
+            while yy < ey && wrapped(yy) {
+                yy += 1;
+            }
+            return (self.line_row(&self.lines[yy]).cells.len(), yy);
+        };
+        while yy < ey && wrapped(yy) {
+            let used = self.line_row(&self.lines[yy]).cells.len();
+            if wx < used {
+                break;
+            }
+            wx -= used;
+            yy += 1;
+        }
+        (wx, yy)
     }
 
     /// `grid_reflow_join`: pull cells of the lines below onto line `yy`
@@ -589,6 +903,9 @@ impl Grid {
             let line = yy + 1 + lines;
             if line == source.len() {
                 break;
+            }
+            if let Some(next) = source[line].as_mut() {
+                self.read_one(next);
             }
             // A join empties only the lines below the one it joins onto,
             // and the reflow goes past those: the lines below are live.
@@ -800,6 +1117,8 @@ pub(super) mod tests {
             sx,
             sy,
             peeked: RefCell::default(),
+            last_src: RefCell::default(),
+            last_text: RefCell::default(),
         }
     }
 
@@ -1000,5 +1319,327 @@ pub(super) mod tests {
         // empty line after it only.
         let (trimmed, _, _) = Grid::clone_of(&t, 20, 5, true);
         assert_eq!(trimmed.last(), g.last() - 1);
+    }
+
+    struct Rng(u64);
+
+    impl Rng {
+        fn next(&mut self, n: u64) -> u64 {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            self.0 % n
+        }
+    }
+
+    /// Generate random terminal output across feature bitmasks:
+    /// 1 ascii, 2 wide, 4 tab (including partly overwritten tabs),
+    /// 8 erase/rewrite/colour, 16 clusters, 32 alternate screen,
+    /// 64 OSC 133 marks + OSC 8 hyperlinks, 128 accented 1-col UTF-8.
+    fn random_content(r: &mut Rng, kinds: u64, w: u64) -> Vec<u8> {
+        use std::fmt::Write as _;
+        let mut o = String::new();
+        for _ in 0..(30 + r.next(60)) {
+            for _ in 0..r.next(4) {
+                let k = loop {
+                    let k = 1 << r.next(8);
+                    if k & kinds != 0 {
+                        break k;
+                    }
+                };
+                match k {
+                    1 => {
+                        for _ in 0..r.next(2 * w) {
+                            o.push((b'a' + u8::try_from(r.next(26)).expect("< 26")) as char);
+                            if r.next(9) == 0 {
+                                o.push(' ');
+                            }
+                        }
+                    }
+                    2 => {
+                        for _ in 0..r.next(w) {
+                            o.push(if r.next(4) == 0 { 'x' } else { '中' });
+                        }
+                    }
+                    4 => {
+                        o.push('\t');
+                        if r.next(4) == 0 {
+                            let _ = write!(o, "\x1b[{}Gabc", 1 + r.next(4));
+                        }
+                    }
+                    8 => match r.next(6) {
+                        0 => o.push_str("\x1b[41m\x1b[K\x1b[m"),
+                        1 => {
+                            let _ = write!(o, "\x1b[{}G\x1b[K", 1 + r.next(w));
+                        }
+                        2 => {
+                            let _ = write!(o, "\x1b[{}D\x1b[{}X", 1 + r.next(9), 1 + r.next(9));
+                        }
+                        3 => o.push_str("\x1b[1K"),
+                        4 => o.push_str("\x1b[32mgreen\x1b[m"),
+                        _ => o.push_str("     "),
+                    },
+                    16 => o.push_str("e\u{301}\u{1f469}\u{200d}\u{1f680}"),
+                    64 => {
+                        o.push_str(
+                            "\x1b]133;A\x07$ \x1b]8;;http://x/\x07link\x1b]8;;\x07\x1b]133;C\x07",
+                        );
+                    }
+                    128 => o.push_str("caf\u{e9} \u{fc}ber \u{2500} "),
+                    _ => {}
+                }
+            }
+            o.push_str("\r\n");
+        }
+        if kinds & 32 != 0 {
+            o.push_str("\x1b[?1049h\x1b[Halt screen text that is rather long\r\nxx");
+        }
+        o.into_bytes()
+    }
+
+    type GridDump = (
+        Vec<(Row, i64, bool, bool, usize)>,
+        usize,
+        usize,
+        usize,
+        usize,
+    );
+
+    fn dump(g: &Grid) -> GridDump {
+        (
+            g.lines
+                .iter()
+                .enumerate()
+                .map(|(y, l)| {
+                    (
+                        (*g.peek(y)).clone(),
+                        l.time,
+                        l.prompt,
+                        l.output,
+                        g.cellused(l),
+                    )
+                })
+                .collect(),
+            g.hsize,
+            g.hscrolled,
+            g.sx,
+            g.sy,
+        )
+    }
+
+    /// Differential fuzz test: >= 1,600 randomized multi-resize cases
+    /// comparing lazy reflow against the eager oracle across cells, wraps,
+    /// times, OSC 133 marks, `cellused`, `hsize`, `hscrolled`, cursor,
+    /// `text()`, `hyperlink()`, and `entry_row()`/`capture_lines()`.
+    #[test]
+    fn lazy_reflow_matches_eager_oracle() {
+        use vtmux_vt::Lines as _;
+        let kinds_list = [1, 3, 5, 9, 17, 33, 65, 255];
+        let seeds_per_kind: u64 = 200; // 8 * 200 = 1,600 multi-step cases
+        let mut total_cases = 0usize;
+        for &kinds in &kinds_list {
+            for seed in 1..=seeds_per_kind {
+                total_cases += 1;
+                let mut r = Rng(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ kinds | 1);
+                let w = u16::try_from(8 + r.next(40)).expect("w fits u16");
+                let h = u16::try_from(3 + r.next(10)).expect("h fits u16");
+                let mut t = PaneTerm::new(w, h, 5000);
+                t.feed(&random_content(&mut r, kinds, u64::from(w)));
+                let trim = r.next(5) == 0;
+                let (mut eager, cx, cy) = Grid::clone_of(&t, usize::from(w), usize::from(h), trim);
+                let (mut lazy, cx2, cy2) = Grid::clone_of(&t, usize::from(w), usize::from(h), trim);
+                assert_eq!((cx, cy), (cx2, cy2));
+                let y0 = usize::try_from(r.next(eager.last() as u64 + 1)).expect("fits");
+                let (mut ce, mut cl) = if r.next(2) == 0 {
+                    ((cx, cy), (cx, cy))
+                } else {
+                    ((3, y0), (3, y0))
+                };
+                let mut sizes = Vec::new();
+                for _ in 0..4 {
+                    let nw = 5 + usize::try_from(r.next(60)).expect("fits");
+                    let nh = if r.next(3) == 0 {
+                        2 + usize::try_from(r.next(12)).expect("fits")
+                    } else {
+                        eager.sy
+                    };
+                    sizes.push((nw, nh));
+                    ce = eager.resize_keeping_eager(nw, nh, ce.0, ce.1);
+                    cl = lazy.resize_keeping(nw, nh, cl.0, cl.1);
+                    assert_eq!(ce, cl, "kinds={kinds} seed={seed} sizes={sizes:?}: cursor");
+                    let (mut s1, mut s2) = (String::new(), String::new());
+                    for y in 0..lazy.lines.len() {
+                        if lazy.lines[y].part.is_some() {
+                            assert!(
+                                lazy.entry_row(y).is_none(),
+                                "reflowed line must not expose entry_row"
+                            );
+                        }
+                        if let Some(wr) = lazy.text(y, &mut s2) {
+                            let row = lazy.peek(y);
+                            s1.clear();
+                            for c in &row.cells {
+                                s1.push_str(if c.text.is_empty() {
+                                    " "
+                                } else {
+                                    c.text.as_str()
+                                });
+                            }
+                            while s1.chars().count() < lazy.sx {
+                                s1.push(' ');
+                            }
+                            assert_eq!(
+                                (&s1, row.wrapped),
+                                (&s2, wr),
+                                "kinds={kinds} seed={seed} sizes={sizes:?} line {y}: text()"
+                            );
+                        }
+                        for x in [0, 2, lazy.sx.saturating_sub(1)] {
+                            assert_eq!(
+                                lazy.hyperlink(x, y),
+                                eager.hyperlink(x, y),
+                                "kinds={kinds} seed={seed} sizes={sizes:?} ({x},{y}): hyperlink()"
+                            );
+                        }
+                    }
+                }
+                assert_eq!(
+                    dump(&lazy),
+                    dump(&eager),
+                    "kinds={kinds} seed={seed} {w}x{h} -> {sizes:?}"
+                );
+                if seed <= 5 {
+                    let opts = vtmux_vt::CaptureOpts {
+                        join: true,
+                        start: vtmux_vt::LineRef::Start,
+                        end: vtmux_vt::LineRef::End,
+                        ..vtmux_vt::CaptureOpts::default()
+                    };
+                    assert_eq!(
+                        vtmux_vt::capture_lines(&lazy, lazy.sx(), opts),
+                        vtmux_vt::capture_lines(&eager, eager.sx(), opts),
+                        "kinds={kinds} seed={seed}: capture_lines"
+                    );
+                }
+            }
+        }
+        assert!(total_cases >= 1000, "{total_cases}");
+    }
+
+    /// Plain unread lines stay lazy across splitting and non-splitting
+    /// resizes (including `wrap_position` / `unwrap_position`), consecutive
+    /// split sub-lines read their source row only once via `last_src`, and
+    /// `source` is dropped once no line retains a `src`.
+    #[test]
+    fn lazy_reflow_keeps_no_rows_and_caches_split_source_reads() {
+        let mut t = PaneTerm::new(80, 5, 2000);
+        for i in 0..500 {
+            t.feed(format!("line {i:04} caf\u{e9} {}", "abcdefghij".repeat(6)).as_bytes());
+            t.feed(b"\r\n");
+        }
+        let (mut g, cx, cy) = Grid::clone_of(&t, 80, 5, false);
+        assert!(g.source.is_some());
+        assert_eq!(g.kept_lines(), 0);
+
+        // Splitting resize 80 -> 40 keeps zero materialized rows.
+        let (cx, cy) = g.resize_keeping(40, 5, cx, cy);
+        assert_eq!(g.kept_lines(), 0);
+        assert!(g.source.is_some());
+
+        // Peeking both split halves of the same source row reads from
+        // `source` only once via `last_src`.
+        let before = ROWS_PEEKED.with(std::cell::Cell::get);
+        let first = g.peek(0);
+        let second = g.peek(1);
+        assert_eq!(g.lines[0].src, g.lines[1].src);
+        assert_eq!(
+            ROWS_PEEKED.with(std::cell::Cell::get) - before,
+            1,
+            "consecutive split pieces must share one source read"
+        );
+        assert!(first.wrapped);
+        assert!(!second.wrapped);
+        drop((first, second));
+
+        // Non-ASCII UTF-8 `text()` works on split pieces too.
+        let mut s = String::new();
+        assert_eq!(g.text(0, &mut s), Some(true));
+        assert!(s.contains("caf\u{e9}"));
+        assert_eq!(s.chars().count(), 40);
+        assert_eq!(g.text(1, &mut s), Some(false));
+        assert_eq!(s.chars().count(), 40);
+
+        // Widening resize 40 -> 80 joins every wrapped pair; with `trim`
+        // there is no trailing blank line left unread, so `source` is
+        // dropped automatically once no line retains a `src`.
+        let (mut g_trim, tcx, tcy) = Grid::clone_of(&t, 80, 5, true);
+        let (tcx, tcy) = g_trim.resize_keeping(40, 5, tcx, tcy);
+        assert!(g_trim.source.is_some());
+        let _ = g_trim.resize_keeping(80, 5, tcx, tcy);
+        assert!(
+            g_trim.lines.iter().all(|l| l.src.is_none()),
+            "all lines joined"
+        );
+        assert!(g_trim.source.is_none(), "source dropped once unused");
+        let _ = (cx, cy);
+
+        // `read_all()` also drops `self.source`.
+        let (mut g2, _, _) = Grid::clone_of(&t, 80, 5, false);
+        assert!(g2.source.is_some());
+        g2.read_all();
+        assert!(g2.source.is_none());
+    }
+
+    /// A grid restored by live-upgrade (`Grid::import`, which has `source: None`)
+    /// must clear restored `used` and `links` on width resize just like a
+    /// directly cloned grid.
+    #[test]
+    fn imported_grid_clears_used_and_links_on_width_resize() {
+        // 10 -> 40 join: trailing spaces and `cellused` must match direct reflow.
+        let mut t1 = PaneTerm::new(10, 4, 100);
+        t1.feed(b"0123456789abcde   \r\nnext");
+        let (mut direct_join, cx1, cy1) = Grid::clone_of(&t1, 10, 4, false);
+        let (imported_join, _, _) = Grid::clone_of(&t1, 10, 4, false);
+        let (rows1, hsize1, scrolled1, sx1, sy1) = imported_join.export();
+        let mut imported_join = Grid::import(&rows1, (hsize1, scrolled1, sx1, sy1), &t1);
+        let _ = direct_join.resize_keeping(40, 4, cx1, cy1);
+        let _ = imported_join.resize_keeping(40, 4, cx1, cy1);
+        assert_eq!(
+            imported_join.cellused(&imported_join.lines[0]),
+            direct_join.cellused(&direct_join.lines[0]),
+        );
+        let opts = vtmux_vt::CaptureOpts {
+            start: vtmux_vt::LineRef::Start,
+            end: vtmux_vt::LineRef::End,
+            join: true,
+            ..vtmux_vt::CaptureOpts::default()
+        };
+        assert_eq!(
+            vtmux_vt::capture_lines(&imported_join, 40, opts),
+            vtmux_vt::capture_lines(&direct_join, 40, opts),
+        );
+        assert_eq!(
+            imported_join.export().0[0].cells_used,
+            direct_join.export().0[0].cells_used,
+        );
+
+        // 40 -> 10 split: `cellused` is recomputed and hyperlinks are cleared.
+        let mut t2 = PaneTerm::new(40, 4, 100);
+        t2.feed(b"0123456789abcdefghij\x1b]8;;https://example.com\x1b\\link\x1b]8;;\x1b\\tail");
+        let (mut direct_split, cx2, cy2) = Grid::clone_of(&t2, 40, 4, false);
+        let (imported_split, _, _) = Grid::clone_of(&t2, 40, 4, false);
+        let (rows2, hsize2, scrolled2, sx2, sy2) = imported_split.export();
+        let mut imported_split = Grid::import(&rows2, (hsize2, scrolled2, sx2, sy2), &t2);
+        let _ = direct_split.resize_keeping(10, 4, cx2, cy2);
+        let _ = imported_split.resize_keeping(10, 4, cx2, cy2);
+        for y in 0..direct_split.lines.len() {
+            assert_eq!(
+                imported_split.cellused(&imported_split.lines[y]),
+                direct_split.cellused(&direct_split.lines[y]),
+            );
+            for x in 0..10 {
+                assert_eq!(imported_split.hyperlink(x, y), direct_split.hyperlink(x, y));
+            }
+        }
     }
 }
