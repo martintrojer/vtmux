@@ -15,6 +15,7 @@ use mio::unix::SourceFd;
 use mio::{Interest, Token};
 use vtmux_core::ids::PaneId;
 
+use crate::pane_io::OutQueue;
 use crate::server::Server;
 
 /// Pipe tokens: `PIPE_BASE + pane id`, between the jobs' and the popups'.
@@ -31,7 +32,7 @@ pub struct PanePipe {
     /// `-O`: the command's stdin is the pane's output (else `/dev/null`).
     output: bool,
     /// Pane output not yet taken by the command (`pipe_event->output`).
-    out: Vec<u8>,
+    out: OutQueue,
 }
 
 impl PanePipe {
@@ -50,7 +51,12 @@ impl PanePipe {
     /// Bytes of pane output the command has not taken yet.
     #[must_use]
     pub fn pending(&self) -> &[u8] {
-        &self.out
+        self.out.pending()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn queue_head(&self) -> usize {
+        self.out.head()
     }
 
     /// The descriptor, borrowed.
@@ -93,7 +99,7 @@ impl Server {
             pid,
             input,
             output,
-            out,
+            out: OutQueue::from_vec(out),
         })
     }
 }
@@ -109,11 +115,11 @@ impl PanePipe {
     /// pipe (EPIPE once the command has gone).
     fn flush(&mut self) -> bool {
         while !self.out.is_empty() {
-            match rustix::io::write(&self.fd, &self.out) {
+            match rustix::io::write(&self.fd, self.out.pending()) {
+                Ok(0) | Err(rustix::io::Errno::AGAIN) => break,
                 Ok(n) => {
-                    self.out.drain(..n);
+                    self.out.consume(n);
                 }
-                Err(rustix::io::Errno::AGAIN) => break,
                 Err(rustix::io::Errno::INTR) => {}
                 Err(_) => return false,
             }
@@ -151,7 +157,7 @@ impl Server {
             pid: spawned.pid.as_raw_nonzero().get(),
             input,
             output,
-            out: Vec::new(),
+            out: OutQueue::default(),
         };
         match self.model.panes.get_mut(&p) {
             Some(pane) => pane.pipe = Some(pipe),
@@ -188,7 +194,7 @@ impl Server {
         let Some(pipe) = self.model.panes.get_mut(&p).and_then(|x| x.pipe.as_mut()) else {
             return;
         };
-        pipe.out.extend_from_slice(bytes);
+        pipe.out.push(bytes);
         self.pipe_service(p);
     }
 
@@ -254,5 +260,58 @@ impl Server {
             return false;
         }
         pane.status.is_some()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::PanePipe;
+    use crate::pane_io::OutQueue;
+    use std::io::Read as _;
+    use std::os::fd::OwnedFd;
+
+    /// Partial writes advance `OutQueue::head` without shifting the tail:
+    /// `pending()` returns only the unwritten suffix, and draining yields
+    /// every byte in exact order.
+    #[test]
+    fn partial_write_keeps_exact_order_and_advances_pending() {
+        let (ours, mut peer) = std::os::unix::net::UnixStream::pair().unwrap();
+        ours.set_nonblocking(true).unwrap();
+        let mut pipe = PanePipe {
+            fd: OwnedFd::from(ours),
+            pid: 0,
+            input: false,
+            output: true,
+            out: OutQueue::default(),
+        };
+        // 2 MiB is larger than 2x the kernel socket buffer, so the initial
+        // flush writes a prefix without compacting, leaving `head > 0`.
+        let data: Vec<u8> = (0..(2 * 1024 * 1024u32))
+            .map(|i| u8::try_from(i % 251).unwrap())
+            .collect();
+        pipe.out.push(&data);
+        assert!(pipe.flush());
+        assert!(!pipe.drained());
+        assert!(
+            pipe.out.head() > 0,
+            "initial partial write should advance head without compacting"
+        );
+        let left = pipe.pending().len();
+        assert!(left > 0 && left < data.len());
+        assert_eq!(pipe.pending(), &data[data.len() - left..]);
+
+        let mut got = Vec::with_capacity(data.len());
+        let mut chunk = vec![0u8; 16 * 1024];
+        while got.len() < data.len() {
+            let n = peer.read(&mut chunk).unwrap();
+            assert!(n > 0);
+            got.extend_from_slice(&chunk[..n]);
+            assert!(pipe.flush());
+            let remaining = pipe.pending().len();
+            assert_eq!(pipe.pending(), &data[data.len() - remaining..]);
+        }
+        assert!(pipe.drained());
+        assert_eq!(pipe.pending(), b"");
+        assert_eq!(got, data);
     }
 }

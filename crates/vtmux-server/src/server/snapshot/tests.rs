@@ -2550,6 +2550,70 @@ fn pipe_pane_output_not_yet_written_survives() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// Snapshotting a `pipe-pane` after a partial drain (`head > 0`) carries
+/// only the unwritten tail and resets `head = 0` on adopt, so bytes
+/// already written to the socket are not re-sent after rebuild.
+#[test]
+fn pipe_pane_snapshot_after_partial_drain_does_not_resend() {
+    let dir = temp_dir("pipe-partial");
+    let mut a = server(&dir);
+    ok(&mut a, &dir, &["new-session", "-d", "-s", "s", "cat", "-"]);
+    let (ours, mut peer) = std::os::unix::net::UnixStream::pair().unwrap();
+    ours.set_nonblocking(true).unwrap();
+    let pipe = a
+        .pipe_adopt(PaneId(0), OwnedFd::from(ours), 0, (false, true), Vec::new())
+        .unwrap();
+    a.model.panes.get_mut(&PaneId(0)).unwrap().pipe = Some(pipe);
+
+    // 2 MiB guarantees the initial flush + a partial read advance `head`
+    // without compacting (`0 < head < len - head`).
+    let flood: Vec<u8> = (0..(2 * 1024 * 1024u32))
+        .map(|i| u8::try_from(i % 251).unwrap())
+        .collect();
+    a.pipe_write(PaneId(0), &flood);
+
+    let mut got = Vec::with_capacity(flood.len());
+    let mut chunk = vec![0u8; 64 * 1024];
+    let n = peer.read(&mut chunk).unwrap();
+    assert!(n > 0);
+    got.extend_from_slice(&chunk[..n]);
+    a.pipe_event(PaneId(0));
+
+    let pending_before = {
+        let p = a.model.panes[&PaneId(0)].pipe.as_ref().unwrap();
+        assert!(p.queue_head() > 0, "expected partial drain with head > 0");
+        assert!(!p.drained());
+        let pending = p.pending().to_vec();
+        assert!(!pending.is_empty() && pending.len() < flood.len());
+        assert_eq!(pending, &flood[flood.len() - pending.len()..]);
+        pending
+    };
+
+    let mut b = rebuild(&a, &dir, "b");
+    drop(a);
+
+    {
+        let p = b.model.panes[&PaneId(0)].pipe.as_ref().unwrap();
+        assert_eq!(p.queue_head(), 0, "pipe_adopt must restore with head = 0");
+        assert_eq!(p.pending(), pending_before.as_slice());
+    }
+
+    while !b.model.panes[&PaneId(0)].pipe.as_ref().unwrap().drained() {
+        let n = peer.read(&mut chunk).unwrap();
+        assert!(n > 0);
+        got.extend_from_slice(&chunk[..n]);
+        b.pipe_event(PaneId(0));
+    }
+    b.pipe_close(PaneId(0));
+    peer.read_to_end(&mut got).unwrap();
+
+    assert_eq!(got.len(), flood.len());
+    assert_eq!(got, flood);
+
+    drop(b);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 /// A directory in `dir` whose name is not UTF-8 (a byte 0xff), or `None`
 /// where the file system refuses one (APFS: `EILSEQ`).
 fn non_utf8_dir(dir: &Path) -> Option<PathBuf> {
