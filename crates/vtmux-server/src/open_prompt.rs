@@ -446,7 +446,7 @@ impl Server {
     }
 
     /// The pane prompt client `c`'s keys go to (server-client.c:1837-1847).
-    fn client_pane_prompt(&self, c: ClientId) -> Option<PaneId> {
+    pub(crate) fn client_pane_prompt(&self, c: ClientId) -> Option<PaneId> {
         let s = self.clients.get(&c)?.attached?;
         let (_, w, active) = self.model.current_of(s)?;
         let window = self.model.windows.get(&w)?;

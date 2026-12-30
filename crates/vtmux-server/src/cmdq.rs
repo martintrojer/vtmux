@@ -307,6 +307,12 @@ impl Cmdq {
             .is_some_and(|s| s.iter().any(|s| Some(s.id) != current))
     }
 
+    /// Whether queue `q` has no queued steps at all.
+    #[must_use]
+    pub fn queue_empty(&self, q: QueueId) -> bool {
+        self.queues.get(&q).is_none_or(VecDeque::is_empty)
+    }
+
     /// Every queue with a step in it. A live upgrade can't carry the work
     /// in a queue across `execve`, so its preflight waits for them
     /// (live-upgrade spec, decision 26).
