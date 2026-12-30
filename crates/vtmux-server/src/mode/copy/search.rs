@@ -1065,43 +1065,6 @@ impl Grid {
         (ppx, ppy)
     }
 
-    /// Line `y` and any lines it wraps onto (up to `max_cells` cells, at
-    /// least `sx`) concatenated in `out`, when every line in the chain
-    /// reads as text ([`Grid::text`]). Returns `(first_bytes, total_cells)`
-    /// where `first_bytes` is the byte length of line `y`'s own text in
-    /// `out`. Returns `None` if any line in the chain cannot be read as
-    /// text, or if `need_full` is set and the wrapped chain continues past
-    /// `max_cells`.
-    fn wrapped_plain_text(
-        &self,
-        y: usize,
-        max_cells: usize,
-        need_full: bool,
-        out: &mut String,
-        scratch: &mut String,
-    ) -> Option<(usize, usize)> {
-        let wrapped = self.text(y, out)?;
-        let first_bytes = out.len();
-        let sx = self.sx();
-        let mut cells = sx;
-        if !wrapped {
-            return Some((first_bytes, cells));
-        }
-        let last = self.last();
-        let mut cur = y;
-        let mut cur_wrapped = true;
-        while cur_wrapped && cur < last && cells < max_cells {
-            cur += 1;
-            cur_wrapped = self.text(cur, scratch)?;
-            out.push_str(scratch);
-            cells += sx;
-        }
-        if need_full && cur_wrapped && cur < last {
-            return None;
-        }
-        Some((first_bytes, cells))
-    }
-
     /// `window_copy_search_jump` without the jump: where the search for
     /// `pat` from `(fx, fy)` towards `endline` finds a match, wrapping
     /// round the grid once if `wrap`.
