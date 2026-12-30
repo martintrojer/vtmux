@@ -7,7 +7,7 @@ use std::rc::Rc;
 use vtmux_core::cmd::{CommandCall, ConfigEnv};
 use vtmux_core::format::{self, FormatContext, LoopItem, OptionScope, OptionsLoop};
 use vtmux_core::options::{
-    OptionError, OptionHost, OptionsStore, SetOutcome, Target, commit_set, prepare_set,
+    OptionError, OptionHost, OptionsStore, PreparedSet, SetOutcome, Target, commit_set, prepare_set,
 };
 
 use super::Item;
@@ -25,9 +25,10 @@ pub(super) fn option_target(found: Found) -> Target {
     }
 }
 
-/// Borrow the non-option model while the core mutates the option store.
-/// Its expansion context reads the store supplied by `apply_set`, so -F
-/// sees changes made earlier in the same command list.
+/// Borrow the intact server model during phase 1 (`prepare_set` /
+/// `prepare_from_prompt` / `prepare_rename_array_key`), before phase 2
+/// (`commit_set`) mutates `server.model.options`. Its expansion context reads
+/// the store supplied by the caller, so `-F` and `%if` see the real options.
 pub(super) struct Host<'a> {
     pub model: &'a Model,
     pub info: &'a ServerInfo,
@@ -171,17 +172,17 @@ pub fn exec(
     commit_set(&mut server.model.options, prepared)
 }
 
-/// Run `f` over the option store with a [`Host`] for target `found` and
-/// no client (what a mode's prompt callback has).
-pub(crate) fn with_option_host<R>(
+/// Run `prepare` against the intact `server.model.options` with a [`Host`]
+/// for target `found` and no client (what a mode's prompt callback has),
+/// then commit the resulting [`PreparedSet`].
+pub(crate) fn commit_with_option_host(
     server: &mut Server,
     found: Found,
-    f: impl FnOnce(&mut OptionsStore, &mut dyn OptionHost) -> R,
-) -> R {
+    prepare: impl FnOnce(&OptionsStore, &mut dyn OptionHost) -> Result<PreparedSet, OptionError>,
+) -> Result<SetOutcome, OptionError> {
     let clients = server.client_views();
-    let mut options = std::mem::replace(&mut server.model.options, OptionsStore::empty());
-    let result = f(
-        &mut options,
+    let prepared = prepare(
+        &server.model.options,
         &mut Host {
             model: &server.model,
             info: &server.info,
@@ -192,9 +193,8 @@ pub(crate) fn with_option_host<R>(
             formats: Vec::new(),
             jobs: None,
         },
-    );
-    server.model.options = options;
-    result
+    )?;
+    commit_set(&mut server.model.options, prepared)
 }
 
 impl Server {

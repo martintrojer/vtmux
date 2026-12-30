@@ -10014,6 +10014,83 @@ mod tests {
     }
 
     #[test]
+    fn customize_mode_prompt_if_sees_intact_options_default_and_non_default() {
+        use crate::server::snapshot::tests::run;
+        use vtmux_core::options::{ArrayKey, TreeId};
+        let ok = |out: String, what: &str| {
+            assert!(out.contains("--exit Some(0)--"), "{what} failed: {out:?}");
+            out
+        };
+        let (mut server, p, s, _, dir) = setup();
+        let w = server.model.panes[&p].window;
+        let found = crate::target::Found {
+            session: Some(s),
+            window: Some(w),
+            pane: Some(p),
+            ..Default::default()
+        };
+
+        // 1. Default option value: `status-position` defaults to `bottom`.
+        //    `prepare_from_prompt` via `commit_with_option_host` must see the
+        //    real options store (not an empty swapped-in store).
+        let default_hook = "%if #{==:#{status-position},bottom}\nset-option -g @cust_def yes\n%else\nset-option -g @cust_def no\n%endif";
+        crate::commands::set_option::commit_with_option_host(&mut server, found, |o, h| {
+            o.prepare_from_prompt(
+                TreeId::GlobalSession,
+                "after-new-session",
+                Some(&ArrayKey::Index(0)),
+                default_hook,
+                h,
+            )
+        })
+        .expect("customize set_from_prompt with default status-position");
+        let out = ok(
+            run(&mut server, &dir, &["show-hooks", "-g"]),
+            "show-hooks -g (default)",
+        );
+        assert!(
+            out.contains("@cust_def yes") && !out.contains("@cust_def no"),
+            "customize %if should see default status-position=bottom: {out:?}"
+        );
+
+        // 2. Non-default option value: change `status-position` to `top` and
+        //    set a user option `@cust_flag`, then verify customize mode sees both.
+        ok(
+            run(
+                &mut server,
+                &dir,
+                &["set-option", "-g", "status-position", "top"],
+            ),
+            "set status-position top",
+        );
+        ok(
+            run(&mut server, &dir, &["set-option", "-g", "@cust_flag", "1"]),
+            "set @cust_flag 1",
+        );
+        let non_default_hook = "%if #{&&:#{==:#{status-position},top},#{@cust_flag}}\nset-option -g @cust_nondef yes\n%else\nset-option -g @cust_nondef no\n%endif";
+        crate::commands::set_option::commit_with_option_host(&mut server, found, |o, h| {
+            o.prepare_from_prompt(
+                TreeId::GlobalSession,
+                "after-new-session",
+                Some(&ArrayKey::Index(1)),
+                non_default_hook,
+                h,
+            )
+        })
+        .expect("customize set_from_prompt with non-default options");
+        let out = ok(
+            run(&mut server, &dir, &["show-hooks", "-g"]),
+            "show-hooks -g (non-default)",
+        );
+        assert!(
+            out.contains("@cust_nondef yes") && !out.contains("@cust_nondef no"),
+            "customize %if should see non-default status-position=top and @cust_flag=1: {out:?}"
+        );
+
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn user_option_in_status_left_triggers_full_redraw() {
         use crate::server::snapshot::tests::run;
         let ok = |out: String, what: &str| {

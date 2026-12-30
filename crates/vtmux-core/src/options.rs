@@ -283,11 +283,10 @@ static EMPTY: Options = Options {
 };
 
 impl OptionsStore {
-    /// An empty store with a fresh generation stamp, so caches keyed on
-    /// [`Self::generation`] never collide with another store.
+    /// The three global trees as tmux builds them at start (tmux.c:524-553).
     #[must_use]
-    pub fn empty() -> Self {
-        Self {
+    pub fn new(defaults: &Defaults) -> Self {
+        let mut store = Self {
             server: Options::default(),
             global_session: Options::default(),
             global_window: Options::default(),
@@ -299,16 +298,9 @@ impl OptionsStore {
             hook_fires: HashMap::new(),
             monitors: HashMap::new(),
             monitor_serial: 0,
-            term: String::new(),
+            term: defaults.term.clone(),
             generation: Generation::next(),
-        }
-    }
-
-    /// The three global trees as tmux builds them at start (tmux.c:524-553).
-    #[must_use]
-    pub fn new(defaults: &Defaults) -> Self {
-        let mut store = Self::empty();
-        store.term.clone_from(&defaults.term);
+        };
         for def in table::table() {
             match def.scope {
                 Scope::Server => store.server.set_default(def, &defaults.term),
@@ -824,10 +816,5 @@ mod tests {
             OptionsStore::new(&Defaults::default()).generation(),
             store.generation()
         );
-        let e1 = OptionsStore::empty();
-        let e2 = OptionsStore::empty();
-        assert_ne!(e1.generation(), 0);
-        assert_ne!(e1.generation(), e2.generation());
-        assert_ne!(e1.generation(), store.generation());
     }
 }

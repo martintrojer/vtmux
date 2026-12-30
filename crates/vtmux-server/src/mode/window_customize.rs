@@ -1686,9 +1686,10 @@ impl Server {
                 if !editable {
                     return;
                 }
-                let result = crate::commands::set_option::with_option_host(self, found, |o, h| {
-                    o.set_from_prompt(*tree, name, key.as_ref(), &value, h)
-                });
+                let result =
+                    crate::commands::set_option::commit_with_option_host(self, found, |o, h| {
+                        o.prepare_from_prompt(*tree, name, key.as_ref(), &value, h)
+                    });
                 if result.is_err() {
                     return;
                 }
@@ -2066,9 +2067,10 @@ impl Server {
                 {
                     return;
                 }
-                let result = crate::commands::set_option::with_option_host(self, found, |o, h| {
-                    o.set_from_prompt(*tree, name, key.as_ref(), s, h)
-                });
+                let result =
+                    crate::commands::set_option::commit_with_option_host(self, found, |o, h| {
+                        o.prepare_from_prompt(*tree, name, key.as_ref(), s, h)
+                    });
                 if let Err(e) = result {
                     fail(self, e.to_string());
                     return;
@@ -2142,16 +2144,17 @@ impl Server {
                 if s.is_empty() || !valid_tree(*tree) {
                     return;
                 }
-                let result = crate::commands::set_option::with_option_host(self, found, |o, h| {
-                    o.rename_array_key(*tree, name, key, s, h)
-                });
+                let result =
+                    crate::commands::set_option::commit_with_option_host(self, found, |o, h| {
+                        o.prepare_rename_array_key(*tree, name, key, s, h)
+                    });
                 match result {
                     Err(e) => {
                         fail(self, e.to_string());
                         return;
                     }
-                    Ok(false) => return,
-                    Ok(true) => self.options_push_changes(name),
+                    Ok(vtmux_core::options::SetOutcome::Unchanged) => return,
+                    Ok(_) => self.options_push_changes(name),
                 }
             }
             Ask::Command { table, key } => {
