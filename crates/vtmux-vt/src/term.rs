@@ -2372,22 +2372,28 @@ impl PaneTerm {
         self.sync_pen();
     }
 
+    /// Whether active row `y` holds no text (Ghostty's `trailingBlankLines`
+    /// test). Reads that row's cells only: the pane's [`Self::screen`] view
+    /// would read, and keep, the whole grid.
+    fn row_blank(&self, y: u16, cells: &mut Vec<libghostty_vt::screen::Cell>) -> bool {
+        let at = Point::Active(PointCoordinate {
+            x: 0,
+            y: u32::from(y),
+        });
+        self.term.grid_ref(at).is_ok_and(|row| {
+            row.row_cells(cells).is_ok() && cells.iter().all(|c| !c.has_text().unwrap_or(true))
+        })
+    }
+
     /// Whether the bottom `n` rows of the screen hold no text (Ghostty's
     /// `trailingBlankLines` test). Reads those rows' cells only: the
     /// pane's [`Self::screen`] view would read, and keep, the whole grid.
     fn bottom_rows_blank(&self, n: u16) -> bool {
         let rows = self.rows();
         let mut cells = Vec::new();
-        (rows.saturating_sub(n)..rows).all(|y| {
-            let at = Point::Active(PointCoordinate {
-                x: 0,
-                y: u32::from(y),
-            });
-            self.term.grid_ref(at).is_ok_and(|row| {
-                row.row_cells(&mut cells).is_ok()
-                    && cells.iter().all(|c| !c.has_text().unwrap_or(true))
-            })
-        })
+        (rows.saturating_sub(n)..rows)
+            .rev()
+            .all(|y| self.row_blank(y, &mut cells))
     }
 
     /// Write `seq` (cursor moves in screen coordinates) with origin mode
@@ -2461,17 +2467,20 @@ impl PaneTerm {
 
     /// How many rows at the bottom of the screen hold no text, below the
     /// cursor's (its line is content, however empty: both reflows keep it).
+    /// Reads only those rows' cells, scanning upward from the bottom: the
+    /// pane's [`Self::screen`] view would read, and keep, the whole grid.
     fn trailing_blank_rows(&self) -> u16 {
-        let below = self.rows().saturating_sub(1 + self.cursor().1);
-        let view = self.screen();
-        let snap = view.snapshot();
-        let width = usize::from(snap.cols).max(1);
-        let blank = snap
-            .cells
-            .rchunks(width)
-            .take_while(|row| row.iter().all(|c| c.text.is_empty()))
+        let rows = self.rows();
+        let below = rows.saturating_sub(self.cursor().1.saturating_add(1));
+        if below == 0 {
+            return 0;
+        }
+        let mut cells = Vec::new();
+        let blank = (rows - below..rows)
+            .rev()
+            .take_while(|&y| self.row_blank(y, &mut cells))
             .count();
-        u16::try_from(blank).unwrap_or(u16::MAX).min(below)
+        u16::try_from(blank).unwrap_or(u16::MAX)
     }
 
     /// After Ghostty reflowed the screen to a new width: give it the blank
@@ -8974,5 +8983,86 @@ mod tests {
             (x.text.as_str(), cx, x.style.fg),
             ("X", 1, Color::Palette(1))
         );
+    }
+
+    #[test]
+    fn width_resize_keeps_released_screen_unallocated() {
+        let mut t = PaneTerm::new(80, 24, 100);
+        t.feed(b"hello world\r\nsecond line");
+        let _ = t.screen();
+        assert!(t.holds_screen());
+        t.release_screen();
+        assert!(!t.holds_screen());
+
+        assert!(t.resize(40, 24));
+        assert!(!t.holds_screen());
+        assert!(t.resize(100, 24));
+        assert!(!t.holds_screen());
+        assert!(t.resize(60, 12));
+        assert!(!t.holds_screen());
+        assert!(t.resize(80, 30));
+        assert!(!t.holds_screen());
+    }
+
+    #[test]
+    fn trailing_blank_rows_edge_cases() {
+        // Never-written cells are blank.
+        let t = PaneTerm::new(10, 5, 0);
+        assert_eq!(t.trailing_blank_rows(), 4);
+
+        // Cursor on bottom row returns 0 without reading any rows.
+        let mut t = PaneTerm::new(10, 5, 0);
+        t.feed(b"\x1b[5;1H");
+        assert_eq!(t.trailing_blank_rows(), 0);
+
+        // ECH-erased cells are blank.
+        let mut t = PaneTerm::new(10, 5, 0);
+        t.feed(b"\x1b[5;1Habc\x1b[5;1H\x1b[3X\x1b[1;1H");
+        assert_eq!(t.trailing_blank_rows(), 4);
+
+        // Background-only erase (ED / EL / ECH with non-default bg) is blank.
+        let mut t = PaneTerm::new(10, 5, 0);
+        t.feed(b"\x1b[5;1H\x1b[41m\x1b[2K\x1b[4;1H\x1b[3X\x1b[0m\x1b[1;1H");
+        assert_eq!(t.trailing_blank_rows(), 4);
+
+        // Explicit space is NOT blank.
+        let mut t = PaneTerm::new(10, 5, 0);
+        t.feed(b"\x1b[5;1H \x1b[1;1H");
+        assert_eq!(t.trailing_blank_rows(), 0);
+
+        // Coloured space is NOT blank.
+        let mut t = PaneTerm::new(10, 5, 0);
+        t.feed(b"\x1b[5;1H\x1b[41m \x1b[0m\x1b[1;1H");
+        assert_eq!(t.trailing_blank_rows(), 0);
+
+        // Linked space is NOT blank.
+        let mut t = PaneTerm::new(10, 5, 0);
+        t.feed(b"\x1b[5;1H\x1b]8;;https://example.com\x1b\\ \x1b]8;;\x1b\\\x1b[1;1H");
+        assert_eq!(t.trailing_blank_rows(), 0);
+
+        // Protected space (DECSCA) is NOT blank.
+        let mut t = PaneTerm::new(10, 5, 0);
+        t.feed(b"\x1b[5;1H\x1b[1\"q \x1b[0\"q\x1b[1;1H");
+        assert_eq!(t.trailing_blank_rows(), 0);
+
+        // NBSP (U+00A0) is NOT blank.
+        let mut t = PaneTerm::new(10, 5, 0);
+        t.feed("\x1b[5;1H\u{00a0}\x1b[1;1H".as_bytes());
+        assert_eq!(t.trailing_blank_rows(), 0);
+
+        // Wide char is NOT blank (and rows below it are still counted).
+        let mut t = PaneTerm::new(10, 5, 0);
+        t.feed("\x1b[4;1H\u{754c}\x1b[1;1H".as_bytes());
+        assert_eq!(t.trailing_blank_rows(), 1);
+        t.feed("\x1b[5;1H\u{754c}\x1b[1;1H".as_bytes());
+        assert_eq!(t.trailing_blank_rows(), 0);
+
+        // Combining mark is NOT blank (on letter and on space).
+        let mut t = PaneTerm::new(10, 5, 0);
+        t.feed("\x1b[5;1He\u{0301}\x1b[1;1H".as_bytes());
+        assert_eq!(t.trailing_blank_rows(), 0);
+        let mut t = PaneTerm::new(10, 5, 0);
+        t.feed("\x1b[5;1H \u{0301}\x1b[1;1H".as_bytes());
+        assert_eq!(t.trailing_blank_rows(), 0);
     }
 }
