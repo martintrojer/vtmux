@@ -18,6 +18,68 @@ const SEARCH_ALL_TIMEOUT: Duration = Duration::from_millis(200);
 /// `WINDOW_COPY_SEARCH_MAX_LINE`: how far a regular expression follows
 /// wrapped lines.
 const SEARCH_MAX_LINE: usize = 2000;
+/// Maximum rows batched into a single `Vec<RowRef>` for non-plain literal
+/// wrapped lines before falling back to per-row scanning with deadline checks.
+const SEARCH_NON_PLAIN_BATCH_ROWS: usize = 256;
+
+/// Why a search marking pass stopped early.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DeadlineHit {
+    /// Exceeded `SEARCH_TIMEOUT` (10 s): abort and clear marks.
+    Timeout,
+    /// Exceeded `SEARCH_ALL_TIMEOUT` (200 ms): mark visible lines only.
+    Stopped,
+}
+
+/// Time bounds enforced across and within logical lines during `search_marks`.
+#[derive(Clone, Copy)]
+struct SearchDeadline {
+    timeout_at: Instant,
+    stop_at: Option<Instant>,
+}
+
+impl SearchDeadline {
+    fn check(self) -> Option<DeadlineHit> {
+        let now = Instant::now();
+        if now > self.timeout_at {
+            return Some(DeadlineHit::Timeout);
+        }
+        if self.stop_at.is_some_and(|s| now > s) {
+            return Some(DeadlineHit::Stopped);
+        }
+        None
+    }
+}
+
+/// Optional limits for [`LogicalLine::load_from_bounded`].
+#[derive(Clone, Copy, Default)]
+struct LoadLimits {
+    max_cells: Option<usize>,
+    max_non_plain_rows: Option<usize>,
+    deadline: Option<SearchDeadline>,
+}
+
+/// Outcome of loading a logical line forward from `start_y`.
+enum LoadOutcome {
+    Complete(usize),
+    ExceedsCellLimit,
+    ExceedsNonPlainLimit,
+    Deadline(DeadlineHit),
+}
+
+/// Outcome of loading a logical line backward from `cur_y`.
+enum RevLoad {
+    Complete(usize),
+    ExceedsCellLimit,
+}
+
+/// Whether a regex must be evaluated per physical row rather than across a
+/// whole logical line: patterns with start/word-boundary anchors, or patterns
+/// that can match the empty string (tmux skips an empty match for one row and
+/// tries the next row).
+fn regex_needs_per_row(re: &Regex) -> bool {
+    re.has_start_anchor() || !matches!(re.span_with("", false), Ok(None))
+}
 
 /// Which way the last search went (`searchtype`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -377,6 +439,32 @@ impl LogicalLine {
         skip_text: bool,
         need_text: bool,
     ) -> usize {
+        match self.load_from_bounded(
+            grid,
+            start_y,
+            max_y,
+            skip_text,
+            need_text,
+            LoadLimits::default(),
+        ) {
+            LoadOutcome::Complete(end_y) => end_y,
+            LoadOutcome::ExceedsCellLimit
+            | LoadOutcome::ExceedsNonPlainLimit
+            | LoadOutcome::Deadline(_) => unreachable!("unbounded load"),
+        }
+    }
+
+    /// Load the logical line starting at `start_y`, enforcing optional cell,
+    /// non-plain row, and wall-clock deadline limits during loading.
+    fn load_from_bounded(
+        &mut self,
+        grid: &Grid,
+        start_y: usize,
+        max_y: usize,
+        skip_text: bool,
+        need_text: bool,
+        limits: LoadLimits,
+    ) -> LoadOutcome {
         let sx = grid.sx();
         self.start_y = start_y;
         self.text.clear();
@@ -384,7 +472,20 @@ impl LogicalLine {
         self.all_plain_text = true;
 
         let mut y = start_y;
+        let mut rows_loaded = 0usize;
         loop {
+            if let Some(limit) = limits.max_cells
+                && (y - start_y + 1) * sx > limit
+            {
+                return LoadOutcome::ExceedsCellLimit;
+            }
+            if rows_loaded > 0
+                && rows_loaded.is_multiple_of(64)
+                && let Some(dl) = limits.deadline
+                && let Some(hit) = dl.check()
+            {
+                return LoadOutcome::Deadline(hit);
+            }
             let base_byte = self.text.len();
             let wrapped = if y == start_y
                 && skip_text
@@ -403,11 +504,27 @@ impl LogicalLine {
                 if !need_text {
                     self.all_plain_text = false;
                     self.all_ascii = false;
+                    if let Some(max_np) = limits.max_non_plain_rows
+                        && y - start_y >= max_np
+                    {
+                        return LoadOutcome::ExceedsNonPlainLimit;
+                    }
                     while y < max_y && grid.is_wrapped(y) {
                         y += 1;
+                        if let Some(max_np) = limits.max_non_plain_rows
+                            && y - start_y >= max_np
+                        {
+                            return LoadOutcome::ExceedsNonPlainLimit;
+                        }
+                        if (y - start_y).is_multiple_of(64)
+                            && let Some(dl) = limits.deadline
+                            && let Some(hit) = dl.check()
+                        {
+                            return LoadOutcome::Deadline(hit);
+                        }
                     }
                     self.end_y = y;
-                    return y;
+                    return LoadOutcome::Complete(y);
                 }
                 if self.all_plain_text {
                     self.all_plain_text = false;
@@ -427,6 +544,7 @@ impl LogicalLine {
                 }
                 row.wrapped
             };
+            rows_loaded += 1;
             if !wrapped || y >= max_y {
                 self.end_y = y;
                 break;
@@ -434,7 +552,49 @@ impl LogicalLine {
             y += 1;
         }
         self.all_ascii = self.all_plain_text && self.text.len() == (self.end_y - start_y + 1) * sx;
-        self.end_y
+        LoadOutcome::Complete(self.end_y)
+    }
+
+    /// True iff the very last cell of this loaded logical line is a padding
+    /// cell (a wide character sitting in the last two columns of `end_y`).
+    fn has_trailing_padding(&self) -> bool {
+        !self.all_plain_text && self.cell_offsets.last() == Some(&self.text.len())
+    }
+
+    /// Exact tmux `window_copy_cstrtocellpos` lookup used only when
+    /// [`Self::has_trailing_padding`] is true, preserving exact tmux 3.8a
+    /// parity on trailing wide characters in the last column.
+    fn cell_of_exact(&self, min_cell: usize, byte_pos: usize) -> usize {
+        let ncells = self.cell_offsets.len();
+        let bytes = self.text.as_bytes();
+        let s = &bytes[byte_pos..];
+        for cell in min_cell..ncells {
+            let mut pos = 0;
+            let mut matched = true;
+            for c in cell..ncells {
+                if pos >= s.len() {
+                    matched = false;
+                    break;
+                }
+                let start = self.cell_offsets[c];
+                let end = self.cell_offsets.get(c + 1).copied().unwrap_or(bytes.len());
+                let d = &bytes[start..end];
+                let n = if d.len() == 1 {
+                    1
+                } else {
+                    d.len().min(s.len() - pos)
+                };
+                if s[pos..pos + n] != d[..n] {
+                    matched = false;
+                    break;
+                }
+                pos += n;
+            }
+            if matched {
+                return cell;
+            }
+        }
+        ncells
     }
 
     fn ensure_cell_offsets(&mut self) {
@@ -467,6 +627,9 @@ impl LogicalLine {
             return byte_pos.max(min_cell).min(self.text.len());
         }
         self.ensure_cell_offsets();
+        if self.has_trailing_padding() {
+            return self.cell_of_exact(min_cell, byte_pos);
+        }
         if byte_pos >= self.text.len() {
             return self.cell_offsets.len();
         }
@@ -487,6 +650,9 @@ impl LogicalLine {
             return byte_pos.max(min_cell).min(self.text.len());
         }
         self.ensure_cell_offsets();
+        if self.has_trailing_padding() {
+            return self.cell_of_exact(min_cell, byte_pos);
+        }
         if byte_pos >= self.text.len() {
             return self.cell_offsets.len();
         }
@@ -511,6 +677,7 @@ impl LogicalLine {
         let mut pos_cell = row_base + first;
         let mut pos_byte = self.cell_to_byte(pos_cell);
         let not_bol = first != 0;
+        let trailing_pad = self.has_trailing_padding();
         let mut save: Option<(usize, usize)> = None;
         while let Ok(Some(range)) = re.span_with(&self.text[pos_byte..], not_bol) {
             if range.is_empty() {
@@ -525,9 +692,13 @@ impl LogicalLine {
             if end_cell >= limit {
                 return Some((start_cell - row_base, width));
             }
-            save = Some((start_cell - row_base, width));
+            save = (width > 0).then_some((start_cell - row_base, width));
             pos_cell = end_cell;
-            pos_byte += range.end;
+            pos_byte = if trailing_pad {
+                pos_byte + range.end
+            } else {
+                self.cell_to_byte(pos_cell)
+            };
         }
         save
     }
@@ -537,12 +708,13 @@ impl LogicalLine {
     fn search_fwd_regex(
         &mut self,
         re: &Regex,
-        anchored: bool,
+        per_row: bool,
         min_cell: usize,
         max_cell: usize,
         sx: usize,
     ) -> Option<(usize, usize)> {
-        if !anchored {
+        let per_row = per_row || self.has_trailing_padding();
+        if !per_row {
             let start_byte = self.cell_to_byte(min_cell);
             let range = re
                 .span_with(&self.text[start_byte..], !min_cell.is_multiple_of(sx))
@@ -583,14 +755,16 @@ impl LogicalLine {
     fn search_rev_regex(
         &mut self,
         re: &Regex,
-        anchored: bool,
+        per_row: bool,
         max_cell: usize,
         sx: usize,
     ) -> Option<(usize, usize)> {
-        if !anchored {
+        let per_row = per_row || self.has_trailing_padding();
+        if !per_row {
             let mut pos_cell = 0;
             let mut pos_byte = 0;
             let mut best: Option<(usize, usize)> = None;
+            let mut last_match: Option<(usize, usize)> = None;
             while let Ok(Some(range)) = re.span_with(&self.text[pos_byte..], false) {
                 if range.is_empty() {
                     break;
@@ -600,16 +774,19 @@ impl LogicalLine {
                     break;
                 }
                 let end_cell = self.byte_to_end_cell_from(start_cell, pos_byte + range.end);
-                // If this match starts at col 0 of a continuation row and ends
-                // at the exact same cell as a previous match that crossed into
-                // this row, keep the earlier start (`search_back_overlap`).
+                let start_row = start_cell / sx;
+                // `search_back_overlap` only steps back to `start_row - 1`
+                // when the immediately preceding row's last match (including
+                // suppressed overlaps) ends at the exact same cell.
                 let is_overlap = start_cell.is_multiple_of(sx)
-                    && start_cell > 0
-                    && best.is_some_and(|(_, prev_end)| prev_end == end_cell);
+                    && start_row > 0
+                    && last_match.is_some_and(|(prev_row, prev_end)| {
+                        prev_row + 1 == start_row && prev_end == end_cell
+                    });
                 if !is_overlap {
                     best = Some((start_cell, end_cell));
                 }
-                let start_row = start_cell / sx;
+                last_match = Some((start_row, end_cell));
                 let next_row_cell = (start_row + 1) * sx;
                 if end_cell > next_row_cell && next_row_cell <= max_cell {
                     pos_cell = next_row_cell;
@@ -618,7 +795,7 @@ impl LogicalLine {
                     break;
                 } else {
                     pos_cell = end_cell;
-                    pos_byte += range.end;
+                    pos_byte = self.cell_to_byte(pos_cell);
                 }
             }
             return best.map(|(c, _)| (c % sx, self.start_y + c / sx));
@@ -763,7 +940,6 @@ impl Grid {
     /// Whether `pat` matches at column `ax` of line `py`, following wrapped
     /// lines. A TAB cell in the text shifts the columns after it by the
     /// padding it brings (`window_copy_search_lr`).
-    #[cfg(test)]
     fn matches_at(&self, pat: &Pattern, ax: usize, py: usize) -> bool {
         let (sx, endline) = (self.sx(), self.last());
         let mut padding = 0;
@@ -791,13 +967,11 @@ impl Grid {
 
     /// `window_copy_search_lr`: the first match starting in
     /// `first..last` of line `py`.
-    #[cfg(test)]
     fn search_lr(&self, pat: &Pattern, py: usize, first: usize, last: usize) -> Option<usize> {
         (first..last).find(|&ax| self.matches_at(pat, ax, py))
     }
 
     /// `window_copy_search_rl`: the last one.
-    #[cfg(test)]
     fn search_rl(&self, pat: &Pattern, py: usize, first: usize, last: usize) -> Option<usize> {
         (first..last).rev().find(|&ax| self.matches_at(pat, ax, py))
     }
@@ -954,6 +1128,32 @@ impl Grid {
         self.search_from(pat, re, start, fy, false, down)
     }
 
+    /// Per-row forward fallback over one wrapped logical line starting at `y`.
+    fn search_down_per_row(
+        &self,
+        pat: &Pattern,
+        re: Option<&Regex>,
+        (mut cur_fx, mut py): (usize, usize),
+        endline: usize,
+    ) -> Result<(usize, usize), usize> {
+        let sx = self.sx();
+        loop {
+            let found = match re {
+                Some(re) => self.search_lr_regex(re, py, cur_fx, sx).map(|(px, _)| px),
+                None => self.search_lr(pat, py, cur_fx, sx),
+            };
+            if let Some(px) = found {
+                return Ok((px, py));
+            }
+            cur_fx = 0;
+            let wrapped = py < self.last() && self.is_wrapped(py);
+            py += 1;
+            if !wrapped || py > endline {
+                return Err(py);
+            }
+        }
+    }
+
     fn search_from_down(
         &self,
         pat: &Pattern,
@@ -964,35 +1164,42 @@ impl Grid {
         let sx = self.sx();
         let skip_text = !text_paths_off();
         let plain = re.is_none().then_some(pat.bytes.as_deref()).flatten();
-        let anchored = re.is_some_and(Regex::has_start_anchor);
+        let per_row = re.is_some_and(regex_needs_per_row);
+        let limits = LoadLimits {
+            max_cells: re.is_some().then_some(SEARCH_MAX_LINE),
+            max_non_plain_rows: re.is_none().then_some(SEARCH_NON_PLAIN_BATCH_ROWS),
+            deadline: None,
+        };
         let mut line = LogicalLine::new();
         let mut y = fy;
         while y <= endline {
-            let end_y = line.load_from(self, y, self.last(), skip_text, re.is_some());
+            let end_y =
+                match line.load_from_bounded(self, y, self.last(), skip_text, re.is_some(), limits)
+                {
+                    LoadOutcome::Complete(end_y) => end_y,
+                    LoadOutcome::ExceedsCellLimit | LoadOutcome::ExceedsNonPlainLimit => {
+                        match self.search_down_per_row(pat, re, (fx, y), endline) {
+                            Ok(pos) => return Some(pos),
+                            Err(next_y) => {
+                                fx = 0;
+                                y = next_y;
+                                continue;
+                            }
+                        }
+                    }
+                    LoadOutcome::Deadline(_) => unreachable!("no deadline in search_from_down"),
+                };
             let search_end_y = end_y.min(endline);
             let rows_in_range = search_end_y - y + 1;
             let max_cell = rows_in_range * sx - 1;
-            let total_cells = (end_y - y + 1) * sx;
             let found = match re {
-                Some(re) if total_cells <= SEARCH_MAX_LINE => {
-                    let m = line.search_fwd_regex(re, anchored, fx, max_cell, sx);
+                Some(re) => {
+                    let m = line.search_fwd_regex(re, per_row, fx, max_cell, sx);
                     #[cfg(test)]
-                    if m.is_none() && line.all_plain_text && !anchored && fx == 0 {
+                    if m.is_none() && line.all_plain_text && !per_row && fx == 0 {
                         tests::TEXT_SKIPPED.with(|n| n.set(n.get() + rows_in_range));
                     }
                     m
-                }
-                Some(re) => {
-                    let mut cur_fx = fx;
-                    let mut res = None;
-                    for py in y..=search_end_y {
-                        if let Some((px, _)) = self.search_lr_regex(re, py, cur_fx, sx) {
-                            res = Some((px, py));
-                            break;
-                        }
-                        cur_fx = 0;
-                    }
-                    res
                 }
                 None if line.all_plain_text => {
                     if pat.never_in_text(line.all_ascii) {
@@ -1008,17 +1215,13 @@ impl Grid {
                 None => {
                     let rows: Vec<_> = (y..=end_y).map(|r| self.peek(r)).collect();
                     let mut cur_fx = fx;
-                    let mut res = None;
-                    for row_idx in 0..rows_in_range {
-                        if let Some(px) =
-                            (cur_fx..sx).find(|&ax| matches_at_rows(&rows, sx, pat, ax, row_idx))
-                        {
-                            res = Some((px, y + row_idx));
-                            break;
-                        }
+                    (0..rows_in_range).find_map(|row_idx| {
+                        let res = (cur_fx..sx)
+                            .find(|&ax| matches_at_rows(&rows, sx, pat, ax, row_idx))
+                            .map(|px| (px, y + row_idx));
                         cur_fx = 0;
-                    }
-                    res
+                        res
+                    })
                 }
             };
             if found.is_some() {
@@ -1030,6 +1233,29 @@ impl Grid {
         None
     }
 
+    /// Walk `start_y` backwards across wrapped rows down to `endline`,
+    /// returning `None` if the logical line `start_y..=end_y` exceeds
+    /// `max_cells`.
+    fn walk_wrapped_start(
+        &self,
+        mut start_y: usize,
+        end_y: usize,
+        endline: usize,
+        max_cells: Option<usize>,
+    ) -> Option<usize> {
+        let sx = self.sx();
+        if max_cells.is_some_and(|limit| (end_y - start_y + 1) * sx > limit) {
+            return None;
+        }
+        while start_y > endline && self.is_wrapped(start_y - 1) {
+            start_y -= 1;
+            if max_cells.is_some_and(|limit| (end_y - start_y + 1) * sx > limit) {
+                return None;
+            }
+        }
+        Some(start_y)
+    }
+
     /// Load the logical line ending at `cur_y` (known unwrapped) going
     /// backwards down to `endline`, using a 1-row lookahead in `scratch` so
     /// every physical row is read from [`Grid::text`] at most once in
@@ -1039,16 +1265,21 @@ impl Grid {
         line: &mut LogicalLine,
         (cur_y, endline): (usize, usize),
         (skip_text, need_text): (bool, bool),
+        max_cells: Option<usize>,
         scratch: &mut RevScratch,
-    ) -> usize {
+    ) -> RevLoad {
         let sx = self.sx();
+        if max_cells.is_some_and(|limit| sx > limit) {
+            scratch.pending_y = None;
+            return RevLoad::ExceedsCellLimit;
+        }
         let finish_single = |line: &mut LogicalLine| {
             line.start_y = cur_y;
             line.end_y = cur_y;
             line.cell_offsets.clear();
             line.all_plain_text = true;
             line.all_ascii = line.text.len() == sx;
-            cur_y
+            RevLoad::Complete(cur_y)
         };
         let cur_is_plain = if scratch.pending_y == Some(cur_y) {
             scratch.pending_y = None;
@@ -1059,12 +1290,11 @@ impl Grid {
         };
 
         if !cur_is_plain {
-            let mut start_y = cur_y;
-            while start_y > endline && self.is_wrapped(start_y - 1) {
-                start_y -= 1;
-            }
+            let Some(start_y) = self.walk_wrapped_start(cur_y, cur_y, endline, max_cells) else {
+                return RevLoad::ExceedsCellLimit;
+            };
             line.load(self, start_y, cur_y, skip_text, need_text);
-            return start_y;
+            return RevLoad::Complete(start_y);
         }
         if cur_y == endline {
             return finish_single(line);
@@ -1075,71 +1305,119 @@ impl Grid {
                 scratch.pending_y = Some(cur_y - 1);
                 finish_single(line)
             }
-            Some(true) => {
-                scratch.rev_buf.clear();
-                scratch.rev_lens.clear();
-                scratch.rev_buf.push_str(&line.text);
-                scratch.rev_lens.push(line.text.len());
-                scratch.rev_buf.push_str(&scratch.pending_buf);
-                scratch.rev_lens.push(scratch.pending_buf.len());
-                let mut start_y = cur_y - 1;
-                let mut all_plain = true;
-                while start_y > endline {
-                    let prev = start_y - 1;
-                    match self.text(prev, &mut scratch.pending_buf) {
-                        Some(true) => {
-                            scratch.rev_buf.push_str(&scratch.pending_buf);
-                            scratch.rev_lens.push(scratch.pending_buf.len());
-                            start_y = prev;
-                        }
-                        Some(false) => {
-                            scratch.pending_y = Some(prev);
-                            break;
-                        }
-                        None => {
-                            if !self.is_wrapped(prev) {
-                                break;
-                            }
-                            all_plain = false;
-                            start_y = prev;
-                            while start_y > endline && self.is_wrapped(start_y - 1) {
-                                start_y -= 1;
-                            }
-                            break;
-                        }
-                    }
-                }
-                if all_plain {
-                    line.text.clear();
-                    line.text.reserve(scratch.rev_buf.len());
-                    let mut end = scratch.rev_buf.len();
-                    for &len in scratch.rev_lens.iter().rev() {
-                        let start = end - len;
-                        line.text.push_str(&scratch.rev_buf[start..end]);
-                        end = start;
-                    }
-                    line.start_y = start_y;
-                    line.end_y = cur_y;
-                    line.cell_offsets.clear();
-                    line.all_plain_text = true;
-                    line.all_ascii = line.text.len() == (cur_y - start_y + 1) * sx;
-                } else {
-                    line.load(self, start_y, cur_y, skip_text, need_text);
-                }
-                start_y
-            }
+            Some(true) => self.load_rev_wrapped_plain(
+                line,
+                (cur_y, endline),
+                (skip_text, need_text),
+                max_cells,
+                scratch,
+            ),
             None => {
                 if self.is_wrapped(cur_y - 1) {
-                    let mut start_y = cur_y - 1;
-                    while start_y > endline && self.is_wrapped(start_y - 1) {
-                        start_y -= 1;
-                    }
+                    let Some(start_y) =
+                        self.walk_wrapped_start(cur_y - 1, cur_y, endline, max_cells)
+                    else {
+                        return RevLoad::ExceedsCellLimit;
+                    };
                     line.load(self, start_y, cur_y, skip_text, need_text);
-                    start_y
+                    RevLoad::Complete(start_y)
                 } else {
                     finish_single(line)
                 }
             }
+        }
+    }
+
+    fn load_rev_wrapped_plain(
+        &self,
+        line: &mut LogicalLine,
+        (cur_y, endline): (usize, usize),
+        (skip_text, need_text): (bool, bool),
+        max_cells: Option<usize>,
+        scratch: &mut RevScratch,
+    ) -> RevLoad {
+        let sx = self.sx();
+        if max_cells.is_some_and(|limit| 2 * sx > limit) {
+            scratch.pending_y = None;
+            return RevLoad::ExceedsCellLimit;
+        }
+        scratch.rev_buf.clear();
+        scratch.rev_lens.clear();
+        scratch.rev_buf.push_str(&line.text);
+        scratch.rev_lens.push(line.text.len());
+        scratch.rev_buf.push_str(&scratch.pending_buf);
+        scratch.rev_lens.push(scratch.pending_buf.len());
+        let mut start_y = cur_y - 1;
+        let mut all_plain = true;
+        while start_y > endline {
+            let prev = start_y - 1;
+            match self.text(prev, &mut scratch.pending_buf) {
+                Some(true) => {
+                    if max_cells.is_some_and(|limit| (cur_y - prev + 1) * sx > limit) {
+                        scratch.pending_y = None;
+                        return RevLoad::ExceedsCellLimit;
+                    }
+                    scratch.rev_buf.push_str(&scratch.pending_buf);
+                    scratch.rev_lens.push(scratch.pending_buf.len());
+                    start_y = prev;
+                }
+                Some(false) => {
+                    scratch.pending_y = Some(prev);
+                    break;
+                }
+                None => {
+                    if !self.is_wrapped(prev) {
+                        break;
+                    }
+                    all_plain = false;
+                    let Some(sy) = self.walk_wrapped_start(prev, cur_y, endline, max_cells) else {
+                        scratch.pending_y = None;
+                        return RevLoad::ExceedsCellLimit;
+                    };
+                    start_y = sy;
+                    break;
+                }
+            }
+        }
+        if all_plain {
+            line.text.clear();
+            line.text.reserve(scratch.rev_buf.len());
+            let mut end = scratch.rev_buf.len();
+            for &len in scratch.rev_lens.iter().rev() {
+                let start = end - len;
+                line.text.push_str(&scratch.rev_buf[start..end]);
+                end = start;
+            }
+            line.start_y = start_y;
+            line.end_y = cur_y;
+            line.cell_offsets.clear();
+            line.all_plain_text = true;
+            line.all_ascii = line.text.len() == (cur_y - start_y + 1) * sx;
+        } else {
+            line.load(self, start_y, cur_y, skip_text, need_text);
+        }
+        RevLoad::Complete(start_y)
+    }
+
+    /// Per-row backward regex fallback over one wrapped logical line ending
+    /// at or past `cur_y`.
+    fn search_up_per_row_regex(
+        &self,
+        re: &Regex,
+        (mut cur_fx, mut py): (usize, usize),
+        endline: usize,
+    ) -> Result<(usize, usize), usize> {
+        let sx = self.sx();
+        loop {
+            if let Some(m) = self.search_rl_regex(re, py, 0, cur_fx + 1) {
+                let (px, ppy) = self.search_back_overlap(re, m, py + 1, endline);
+                return Ok((px, ppy - 1));
+            }
+            cur_fx = sx - 1;
+            if py == endline || !self.is_wrapped(py - 1) {
+                return Err(py);
+            }
+            py -= 1;
         }
     }
 
@@ -1153,7 +1431,8 @@ impl Grid {
         let sx = self.sx();
         let skip_text = !text_paths_off();
         let plain = re.is_none().then_some(pat.bytes.as_deref()).flatten();
-        let anchored = re.is_some_and(Regex::has_start_anchor);
+        let per_row = re.is_some_and(regex_needs_per_row);
+        let max_cells = re.is_some().then_some(SEARCH_MAX_LINE);
         let mut line = LogicalLine::new();
         let mut scratch = RevScratch::default();
         let mut y_plus_1 = fy + 1;
@@ -1161,51 +1440,52 @@ impl Grid {
         while endline < y_plus_1 {
             let cur_y = y_plus_1 - 1;
             let mut end_y = cur_y;
+            let mut exceeds = max_cells.is_some_and(|limit| sx > limit);
             if first_iter {
                 first_iter = false;
-                while end_y < self.last() && self.is_wrapped(end_y) {
+                while !exceeds && end_y < self.last() && self.is_wrapped(end_y) {
                     end_y += 1;
+                    exceeds = max_cells.is_some_and(|limit| (end_y - cur_y + 1) * sx > limit);
                 }
             }
-            let start_y = if end_y == cur_y {
-                self.load_rev_unwrapped(
+            let start_y = if exceeds {
+                None
+            } else if end_y == cur_y {
+                match self.load_rev_unwrapped(
                     &mut line,
                     (cur_y, endline),
                     (skip_text, re.is_some()),
+                    max_cells,
                     &mut scratch,
-                )
-            } else {
-                let mut sy = cur_y;
-                while sy > endline && self.is_wrapped(sy - 1) {
-                    sy -= 1;
+                ) {
+                    RevLoad::Complete(sy) => Some(sy),
+                    RevLoad::ExceedsCellLimit => None,
                 }
-                line.load(self, sy, end_y, skip_text, re.is_some());
-                sy
+            } else {
+                self.walk_wrapped_start(cur_y, end_y, endline, max_cells)
+                    .inspect(|&sy| line.load(self, sy, end_y, skip_text, re.is_some()))
+            };
+            let Some(start_y) = start_y else {
+                let re = re.expect("cell limit only set for regex");
+                match self.search_up_per_row_regex(re, (fx, cur_y), endline) {
+                    Ok(pos) => return Some(pos),
+                    Err(next_y_plus_1) => {
+                        y_plus_1 = next_y_plus_1;
+                        fx = sx - 1;
+                        continue;
+                    }
+                }
             };
             let rows_in_range = cur_y - start_y + 1;
             let max_cell = (cur_y - start_y) * sx + fx;
-            let total_cells = (end_y - start_y + 1) * sx;
             let found = match re {
-                Some(re) if total_cells <= SEARCH_MAX_LINE => {
-                    let m = line.search_rev_regex(re, anchored, max_cell, sx);
+                Some(re) => {
+                    let m = line.search_rev_regex(re, per_row, max_cell, sx);
                     #[cfg(test)]
-                    if m.is_none() && line.all_plain_text && !anchored {
+                    if m.is_none() && line.all_plain_text && !per_row {
                         tests::TEXT_SKIPPED.with(|n| n.set(n.get() + rows_in_range));
                     }
                     m
-                }
-                Some(re) => {
-                    let mut cur_fx = fx;
-                    let mut res = None;
-                    for py in (start_y..=cur_y).rev() {
-                        if let Some(m) = self.search_rl_regex(re, py, 0, cur_fx + 1) {
-                            let (px, ppy) = self.search_back_overlap(re, m, py + 1, endline);
-                            res = Some((px, ppy - 1));
-                            break;
-                        }
-                        cur_fx = sx - 1;
-                    }
-                    res
                 }
                 None if line.all_plain_text => {
                     if pat.never_in_text(line.all_ascii) {
@@ -1218,21 +1498,25 @@ impl Grid {
                         None
                     }
                 }
+                None if end_y - start_y >= SEARCH_NON_PLAIN_BATCH_ROWS => {
+                    let mut cur_fx = fx;
+                    (start_y..=cur_y).rev().find_map(|py| {
+                        let res = self.search_rl(pat, py, 0, cur_fx + 1).map(|px| (px, py));
+                        cur_fx = sx - 1;
+                        res
+                    })
+                }
                 None => {
                     let rows: Vec<_> = (start_y..=end_y).map(|r| self.peek(r)).collect();
                     let mut cur_fx = fx;
-                    let mut res = None;
-                    for row_idx in (0..rows_in_range).rev() {
-                        if let Some(px) = (0..=cur_fx)
+                    (0..rows_in_range).rev().find_map(|row_idx| {
+                        let res = (0..=cur_fx)
                             .rev()
                             .find(|&ax| matches_at_rows(&rows, sx, pat, ax, row_idx))
-                        {
-                            res = Some((px, start_y + row_idx));
-                            break;
-                        }
+                            .map(|px| (px, start_y + row_idx));
                         cur_fx = sx - 1;
-                    }
-                    res
+                        res
+                    })
                 }
             };
             if found.is_some() {
@@ -1490,6 +1774,98 @@ impl CopyMode {
         regex: bool,
         visible_only: bool,
     ) -> bool {
+        self.search_marks_with_timeouts(
+            pat,
+            regex,
+            visible_only,
+            SEARCH_ALL_TIMEOUT,
+            SEARCH_TIMEOUT,
+        )
+    }
+
+    fn search_marks_pass(
+        &mut self,
+        line: &mut LogicalLine,
+        pat: &Pattern,
+        re: Option<&Regex>,
+        (start, end, shown_from, shown_to): (usize, usize, usize, usize),
+        (skip_text, per_row): (bool, bool),
+        deadline: SearchDeadline,
+    ) -> (usize, Option<DeadlineHit>) {
+        let (sx, sy) = (self.backing.sx(), self.backing.sy());
+        self.search.marks = Some(vec![0; sx * sy]);
+        self.search.generation = 1;
+        let limits = LoadLimits {
+            max_cells: re.is_some().then_some(SEARCH_MAX_LINE),
+            max_non_plain_rows: re.is_none().then_some(SEARCH_NON_PLAIN_BATCH_ROWS),
+            deadline: Some(deadline),
+        };
+        let mut nfound = 0usize;
+        let mut py = start;
+        while py < end {
+            let hit = match line.load_from_bounded(
+                &self.backing,
+                py,
+                self.backing.last(),
+                skip_text,
+                re.is_some(),
+                limits,
+            ) {
+                LoadOutcome::Complete(end_y) => {
+                    let visible = py < shown_to && end_y >= shown_from;
+                    let search_end_y = end_y.min(end - 1);
+                    let (count, line_hit) = self.mark_logical_line(
+                        line,
+                        pat,
+                        re,
+                        (py, search_end_y, end_y),
+                        (per_row, visible),
+                        deadline,
+                    );
+                    nfound += count;
+                    py = end_y + 1;
+                    line_hit.or_else(|| deadline.check())
+                }
+                LoadOutcome::ExceedsCellLimit => {
+                    let re = re.expect("cell limit only set for regex");
+                    let (count, next_y, line_hit) = self.mark_rows_regex_fallback(
+                        re,
+                        (py, end),
+                        (shown_from, shown_to),
+                        deadline,
+                    );
+                    nfound += count;
+                    py = next_y;
+                    line_hit
+                }
+                LoadOutcome::ExceedsNonPlainLimit => {
+                    let (count, next_y, line_hit) = self.mark_rows_plain_fallback(
+                        pat,
+                        (py, end),
+                        (shown_from, shown_to),
+                        deadline,
+                    );
+                    nfound += count;
+                    py = next_y;
+                    line_hit
+                }
+                LoadOutcome::Deadline(dl_hit) => Some(dl_hit),
+            };
+            if hit.is_some() {
+                return (nfound, hit);
+            }
+        }
+        (nfound, None)
+    }
+
+    fn search_marks_with_timeouts(
+        &mut self,
+        pat: Option<&Pattern>,
+        regex: bool,
+        visible_only: bool,
+        all_timeout: Duration,
+        hard_timeout: Duration,
+    ) -> bool {
         let owned;
         let pat = if let Some(p) = pat {
             p
@@ -1506,69 +1882,155 @@ impl CopyMode {
         } else {
             None
         };
-        let (sx, sy) = (self.backing.sx(), self.backing.sy());
+        let sy = self.backing.sy();
         let start_time = Instant::now();
         let (mut start, mut end, mut stop) = if visible_only {
             let (s, e) = self.visible_lines();
             (s, e, None)
         } else {
-            (0, self.hsize() + sy, Some(start_time + SEARCH_ALL_TIMEOUT))
+            (0, self.hsize() + sy, Some(start_time + all_timeout))
         };
         let mut nfound = 0usize;
         let mut stopped = false;
         let (shown_from, shown_to) = self.visible_lines();
         let skip_text = !text_paths_off();
-        let anchored = re.as_ref().is_some_and(Regex::has_start_anchor);
+        let per_row = re.as_ref().is_some_and(regex_needs_per_row);
         let mut line = LogicalLine::new();
         loop {
-            self.search.marks = Some(vec![0; sx * sy]);
-            self.search.generation = 1;
-            let mut py = start;
-            while py < end {
-                let end_y = line.load_from(
-                    &self.backing,
-                    py,
-                    self.backing.last(),
-                    skip_text,
-                    re.is_some(),
-                );
-                let visible = py < shown_to && end_y >= shown_from;
-                let search_end_y = end_y.min(end - 1);
-                nfound += self.mark_logical_line(
-                    &mut line,
-                    pat,
-                    re.as_ref(),
-                    anchored,
-                    (py, search_end_y, end_y),
-                    visible,
-                );
-                py = end_y + 1;
-                let now = Instant::now();
-                if now - start_time > SEARCH_TIMEOUT {
+            let deadline = SearchDeadline {
+                timeout_at: start_time + hard_timeout,
+                stop_at: stop,
+            };
+            let (count, hit) = self.search_marks_pass(
+                &mut line,
+                pat,
+                re.as_ref(),
+                (start, end, shown_from, shown_to),
+                (skip_text, per_row),
+                deadline,
+            );
+            nfound += count;
+            match hit {
+                Some(DeadlineHit::Timeout) => {
                     self.search.timeout = true;
-                    break;
+                    self.clear_marks();
+                    return true;
                 }
-                if stop.is_some_and(|s| now > s) {
+                Some(DeadlineHit::Stopped) if stop.is_some() => {
+                    stopped = true;
+                    // Too slow for all of history: just what is in view.
+                    (start, end) = self.visible_lines();
+                    stop = None;
+                }
+                Some(DeadlineHit::Stopped) => {
                     stopped = true;
                     break;
                 }
+                None => break,
             }
-            if self.search.timeout {
-                self.clear_marks();
-                return true;
-            }
-            if stopped && stop.is_some() {
-                // Too slow for all of history: just what is in view.
-                (start, end) = self.visible_lines();
-                stop = None;
-                continue;
-            }
-            break;
         }
         if !visible_only {
             self.set_count(nfound, stopped);
         }
         true
+    }
+
+    /// Per-row regex marking fallback for logical lines exceeding
+    /// `SEARCH_MAX_LINE`, checking `deadline` within and after every row.
+    fn mark_rows_regex_fallback(
+        &mut self,
+        re: &Regex,
+        (py, end): (usize, usize),
+        (shown_from, shown_to): (usize, usize),
+        deadline: SearchDeadline,
+    ) -> (usize, usize, Option<DeadlineHit>) {
+        let sx = self.backing.sx();
+        let mut nfound = 0usize;
+        let mut row_y = py;
+        while row_y < end {
+            let visible = (shown_from..shown_to).contains(&row_y);
+            let mut px = 0;
+            let mut row_matches = 0usize;
+            while px < sx {
+                let Some((x, width)) = self.backing.search_lr_regex(re, row_y, px, sx) else {
+                    break;
+                };
+                nfound += 1;
+                row_matches += 1;
+                let w = if visible {
+                    self.mark_match(x, row_y, width, true)
+                } else {
+                    width
+                };
+                if w == 0 {
+                    break;
+                }
+                px = x + w;
+                if row_matches.is_multiple_of(16)
+                    && let Some(hit) = deadline.check()
+                {
+                    return (nfound, row_y + 1, Some(hit));
+                }
+            }
+            let wrapped = row_y < self.backing.last() && self.backing.is_wrapped(row_y);
+            row_y += 1;
+            if let Some(hit) = deadline.check() {
+                return (nfound, row_y, Some(hit));
+            }
+            if !wrapped {
+                break;
+            }
+        }
+        (nfound, row_y, None)
+    }
+
+    /// Per-row literal marking fallback for very long non-plain wrapped lines,
+    /// checking `deadline` within and after every row.
+    fn mark_rows_plain_fallback(
+        &mut self,
+        pat: &Pattern,
+        (py, end): (usize, usize),
+        (shown_from, shown_to): (usize, usize),
+        deadline: SearchDeadline,
+    ) -> (usize, usize, Option<DeadlineHit>) {
+        let sx = self.backing.sx();
+        let mut nfound = 0usize;
+        let mut row_y = py;
+        while row_y < end {
+            let visible = (shown_from..shown_to).contains(&row_y);
+            let mut px = 0;
+            let mut row_matches = 0usize;
+            while px < sx {
+                let Some(x) = self.backing.search_lr(pat, row_y, px, sx) else {
+                    break;
+                };
+                nfound += 1;
+                row_matches += 1;
+                let w = if visible {
+                    self.mark_match(x, row_y, pat.cells.len(), false)
+                } else {
+                    pat.cells.len()
+                };
+                if w == 0 {
+                    break;
+                }
+                px = x + w;
+                if row_matches.is_multiple_of(16)
+                    && let Some(hit) = deadline.check()
+                {
+                    return (nfound, row_y + 1, Some(hit));
+                }
+            }
+            let wrapped = row_y < self.backing.last() && self.backing.is_wrapped(row_y);
+            row_y += 1;
+            if let Some(hit) = deadline.check() {
+                return (nfound, row_y, Some(hit));
+            }
+            if !wrapped {
+                break;
+            }
+        }
+        (nfound, row_y, None)
     }
 
     /// Count (and mark, when `visible`) all matches starting in
@@ -1578,64 +2040,54 @@ impl CopyMode {
         line: &mut LogicalLine,
         pat: &Pattern,
         re: Option<&Regex>,
-        anchored: bool,
         (py, search_end_y, end_y): (usize, usize, usize),
-        visible: bool,
-    ) -> usize {
+        (per_row, visible): (bool, bool),
+        deadline: SearchDeadline,
+    ) -> (usize, Option<DeadlineHit>) {
         let sx = self.backing.sx();
         let rows_in_range = search_end_y - py + 1;
         let max_start_cell = rows_in_range * sx;
-        let total_cells = (end_y - py + 1) * sx;
-        let mut nfound = 0;
 
         match re {
-            Some(re) if total_cells <= SEARCH_MAX_LINE => {
+            Some(re) => {
                 #[cfg(test)]
                 if !visible && line.all_plain_text {
                     tests::TEXT_COUNTED.with(|n| n.set(n.get() + rows_in_range));
                 }
-                nfound += self.mark_logical_regex(
+                self.mark_logical_regex(
                     line,
                     re,
-                    anchored,
+                    per_row,
                     (py, rows_in_range, max_start_cell),
                     visible,
-                );
-            }
-            Some(re) => {
-                for row_y in py..=search_end_y {
-                    let mut px = 0;
-                    while px < sx {
-                        let Some((x, width)) = self.backing.search_lr_regex(re, row_y, px, sx)
-                        else {
-                            break;
-                        };
-                        nfound += 1;
-                        let w = if visible {
-                            self.mark_match(x, row_y, width, true)
-                        } else {
-                            width
-                        };
-                        if w == 0 {
-                            break;
-                        }
-                        px = x + w;
-                    }
-                }
+                    deadline,
+                )
             }
             None if line.all_plain_text => {
                 #[cfg(test)]
                 if !visible {
                     tests::TEXT_COUNTED.with(|n| n.set(n.get() + rows_in_range));
                 }
-                nfound += self.mark_logical_plain(line, pat, py, max_start_cell, visible);
+                self.mark_logical_plain(line, pat, py, max_start_cell, visible, deadline)
             }
             None => {
+                let top = self.hsize() - self.oy;
+                let bottom = top + self.backing.sy();
+                let mut nfound = 0usize;
+                let mut hit = None;
                 let mut to_mark: Vec<(usize, usize)> = Vec::new();
                 {
                     let rows: Vec<_> = (py..=end_y).map(|r| self.backing.peek(r)).collect();
                     for row_idx in 0..rows_in_range {
+                        if row_idx > 0
+                            && row_idx.is_multiple_of(16)
+                            && let Some(dl_hit) = deadline.check()
+                        {
+                            hit = Some(dl_hit);
+                            break;
+                        }
                         let row_y = py + row_idx;
+                        let on_screen = visible && (top..bottom).contains(&row_y);
                         let mut px = 0;
                         while px < sx {
                             let Some(x) =
@@ -1645,7 +2097,7 @@ impl CopyMode {
                             };
                             nfound += 1;
                             let mut w = pat.cells.len();
-                            if visible {
+                            if on_screen {
                                 to_mark.push((x, row_y));
                                 let mut i = 0;
                                 while i < w && x + i < sx {
@@ -1667,9 +2119,9 @@ impl CopyMode {
                 for (x, row_y) in to_mark {
                     self.mark_match(x, row_y, pat.cells.len(), false);
                 }
+                (nfound, hit)
             }
         }
-        nfound
     }
 
     fn mark_logical_plain(
@@ -1679,15 +2131,17 @@ impl CopyMode {
         py: usize,
         max_start_cell: usize,
         visible: bool,
-    ) -> usize {
+        deadline: SearchDeadline,
+    ) -> (usize, Option<DeadlineHit>) {
         if pat.never_in_text(line.all_ascii) {
-            return 0;
+            return (0, None);
         }
         let Some(pat_bytes) = pat.bytes.as_deref() else {
-            return 0;
+            return (0, None);
         };
         let sx = self.backing.sx();
-        let mut nfound = 0;
+        let width = pat.cells.len();
+        let mut nfound = 0usize;
         let mut pos_cell = 0;
         let mut pos_byte = 0;
         while pos_cell < max_start_cell {
@@ -1710,37 +2164,43 @@ impl CopyMode {
             }
             let start_row = start_cell / sx;
             nfound += 1;
-            let w = if visible {
-                self.mark_match(start_cell % sx, py + start_row, pat.cells.len(), false)
-            } else {
-                pat.cells.len()
-            };
-            if w == 0 {
+            if visible {
+                self.mark_match(start_cell % sx, py + start_row, width, false);
+            }
+            if width == 0 {
                 break;
             }
+            let end_cell = start_cell + width;
             let next_row_cell = (start_row + 1) * sx;
-            if start_cell + w > next_row_cell {
+            if end_cell > next_row_cell {
                 pos_cell = next_row_cell;
                 pos_byte = line.cell_to_byte(pos_cell);
             } else {
-                pos_cell = start_cell + w;
+                pos_cell = end_cell;
                 pos_byte = found_byte + pat_bytes.len();
             }
+            if nfound.is_multiple_of(256)
+                && let Some(hit) = deadline.check()
+            {
+                return (nfound, Some(hit));
+            }
         }
-        nfound
+        (nfound, None)
     }
 
     fn mark_logical_regex(
         &mut self,
         line: &mut LogicalLine,
         re: &Regex,
-        anchored: bool,
+        per_row: bool,
         (py, rows_in_range, max_start_cell): (usize, usize, usize),
         visible: bool,
-    ) -> usize {
+        deadline: SearchDeadline,
+    ) -> (usize, Option<DeadlineHit>) {
         let sx = self.backing.sx();
-        let mut nfound = 0;
-        if anchored {
+        let per_row = per_row || line.has_trailing_padding();
+        let mut nfound = 0usize;
+        if per_row {
             for row_idx in 0..rows_in_range {
                 let row_base = row_idx * sx;
                 let row_limit = row_base + sx;
@@ -1762,16 +2222,24 @@ impl CopyMode {
                     let end_cell = line.byte_to_end_cell_from(start_cell, pos_byte + range.end);
                     let width = end_cell - start_cell;
                     nfound += 1;
-                    let w = if visible {
-                        self.mark_match(start_cell - row_base, py + row_idx, width, true)
-                    } else {
-                        width
-                    };
-                    if w == 0 || start_cell + w >= row_limit {
+                    if visible {
+                        self.mark_match(start_cell - row_base, py + row_idx, width, true);
+                    }
+                    if width == 0 || end_cell >= row_limit {
                         break;
                     }
                     pos_cell = end_cell;
-                    pos_byte += range.end;
+                    pos_byte = line.cell_to_byte(pos_cell);
+                    if nfound.is_multiple_of(64)
+                        && let Some(hit) = deadline.check()
+                    {
+                        return (nfound, Some(hit));
+                    }
+                }
+                if (row_idx + 1).is_multiple_of(16)
+                    && let Some(hit) = deadline.check()
+                {
+                    return (nfound, Some(hit));
                 }
             }
         } else {
@@ -1794,25 +2262,27 @@ impl CopyMode {
                 let start_row = start_cell / sx;
                 let width = end_cell - start_cell;
                 nfound += 1;
-                let w = if visible {
-                    self.mark_match(start_cell % sx, py + start_row, width, true)
-                } else {
-                    width
-                };
-                if w == 0 {
+                if visible {
+                    self.mark_match(start_cell % sx, py + start_row, width, true);
+                }
+                if width == 0 {
                     break;
                 }
                 let next_row_cell = (start_row + 1) * sx;
-                if start_cell + w > next_row_cell {
-                    pos_cell = next_row_cell;
-                    pos_byte = line.cell_to_byte(pos_cell);
+                pos_cell = if end_cell > next_row_cell {
+                    next_row_cell
                 } else {
-                    pos_cell = end_cell;
-                    pos_byte += range.end;
+                    end_cell
+                };
+                pos_byte = line.cell_to_byte(pos_cell);
+                if nfound.is_multiple_of(64)
+                    && let Some(hit) = deadline.check()
+                {
+                    return (nfound, Some(hit));
                 }
             }
         }
-        nfound
+        (nfound, None)
     }
 
     /// `searchcount` and `searchmore` once all of history was looked at:
@@ -2692,5 +3162,795 @@ mod tests {
             fwd_peeks <= total_rows + 16,
             "wide W=16 forward regex peeked {fwd_peeks} times for {total_rows} rows"
         );
+    }
+
+    /// Genuine per-row reference `search_from` (no `LogicalLine` multi-row
+    /// batching and no `Grid::text` fast path).
+    fn ref_search_from(
+        grid: &Grid,
+        pat: &Pattern,
+        re: Option<&Regex>,
+        (mut fx, fy): (usize, usize),
+        endline: usize,
+        wrap: bool,
+        down: bool,
+    ) -> Option<(usize, usize)> {
+        let sx = grid.sx();
+        let mut found = None;
+        if down {
+            for i in fy..=endline {
+                found = match re {
+                    Some(re) => grid.search_lr_regex(re, i, fx, sx).map(|(px, _)| (px, i)),
+                    None => grid.search_lr(pat, i, fx, sx).map(|px| (px, i)),
+                };
+                if found.is_some() {
+                    break;
+                }
+                fx = 0;
+            }
+        } else {
+            let mut i = fy + 1;
+            while endline < i {
+                found = match re {
+                    Some(re) => grid
+                        .search_rl_regex(re, i - 1, 0, fx + 1)
+                        .map(|m| grid.search_back_overlap(re, m, i, endline))
+                        .map(|(px, py)| (px, py - 1)),
+                    None => grid.search_rl(pat, i - 1, 0, fx + 1).map(|px| (px, i - 1)),
+                };
+                if found.is_some() {
+                    break;
+                }
+                fx = sx - 1;
+                i -= 1;
+            }
+        }
+        if found.is_some() || !wrap {
+            return found;
+        }
+        let start = if down { (0, 0) } else { (sx - 1, grid.last()) };
+        ref_search_from(grid, pat, re, start, fy, false, down)
+    }
+
+    /// Genuine per-row reference `search_marks`.
+    fn ref_search_marks(m: &mut CopyMode, pat: &Pattern, regex: bool, visible_only: bool) {
+        let re = if regex {
+            let Some(re) = pat.regex() else {
+                m.search.marks = None;
+                return;
+            };
+            Some(re)
+        } else {
+            None
+        };
+        let (sx, sy) = (m.backing.sx(), m.backing.sy());
+        let (start, end) = if visible_only {
+            m.visible_lines()
+        } else {
+            (0, m.hsize() + sy)
+        };
+        m.search.marks = Some(vec![0; sx * sy]);
+        m.search.generation = 1;
+        let mut nfound = 0usize;
+        for py in start..end {
+            let mut px = 0;
+            loop {
+                let found = match &re {
+                    Some(re) => m.backing.search_lr_regex(re, py, px, sx),
+                    None => m
+                        .backing
+                        .search_lr(pat, py, px, sx)
+                        .map(|x| (x, pat.cells.len())),
+                };
+                let Some((x, width)) = found else { break };
+                nfound += 1;
+                let w = m.mark_match(x, py, width, re.is_some());
+                if w == 0 {
+                    break;
+                }
+                px = x + w;
+            }
+        }
+        if !visible_only {
+            m.set_count(nfound, false);
+        }
+    }
+
+    /// Genuine per-row reference `CopyMode::search`.
+    fn ref_search_step(m: &mut CopyMode, env: &Env, down: bool, mut regex: bool) -> bool {
+        let Some(s) = m.search.string.clone() else {
+            return false;
+        };
+        if regex && !has_regex_chars(&s) {
+            regex = false;
+        }
+        m.search.down = down;
+        if m.search.timeout {
+            return false;
+        }
+        let visible_only =
+            if m.search.all || m.pane_search.as_ref().is_none_or(|(_, r)| *r != regex) {
+                m.search.all = false;
+                false
+            } else {
+                m.pane_search.as_ref().is_some_and(|(p, _)| *p == s)
+            };
+        if !visible_only && m.search.marks.is_some() {
+            m.clear_marks();
+        }
+        m.pane_search = Some((s.clone(), regex));
+
+        let pat = Pattern::new(&s);
+        if pat.cells.is_empty() {
+            return false;
+        }
+        let wrap = env.wrap_search;
+        let mut from = m.grid_cursor();
+        let endline = if down {
+            if env.vi {
+                from = if m.search.marks.is_some() {
+                    m.after_mark(from, wrap)
+                } else {
+                    m.move_right(from, wrap)
+                };
+            }
+            m.last_row()
+        } else {
+            from = m.move_left(from, wrap);
+            0
+        };
+        let re = if regex {
+            let Some(re) = pat.regex() else {
+                return false;
+            };
+            Some(re)
+        } else {
+            None
+        };
+        let Some((px, py)) =
+            ref_search_from(&m.backing, &pat, re.as_ref(), from, endline, wrap, down)
+        else {
+            return false;
+        };
+        m.scroll_to_pos(env, px, py, true);
+        ref_search_marks(m, &pat, regex, visible_only);
+        let mut at_cursor = m.grid_cursor();
+        if down
+            && let Some(at) = m.mark_at(at_cursor.0, at_cursor.1)
+            && at > 0
+            && m.search.marks.is_some()
+            && m.mark(at) == m.mark(at - 1)
+        {
+            let from = m.after_mark(at_cursor, wrap);
+            if let Some((px, py)) =
+                ref_search_from(&m.backing, &pat, re.as_ref(), from, endline, wrap, down)
+            {
+                m.scroll_to_pos(env, px, py, true);
+            }
+            at_cursor = m.grid_cursor();
+        }
+        if down {
+            if !env.vi {
+                let after = m.after_mark(at_cursor, wrap);
+                m.set_grid_cursor(after);
+            }
+        } else if let Some(start) = m.mark_at(at_cursor.0, at_cursor.1) {
+            let id = m.mark(start);
+            let mut pos = at_cursor;
+            while let Some(at) = m.mark_at(pos.0, pos.1) {
+                if m.search.marks.is_none() || m.mark(at) != id {
+                    break;
+                }
+                m.set_grid_cursor(pos);
+                if at == 0 {
+                    break;
+                }
+                pos = m.move_left(pos, false);
+            }
+        }
+        true
+    }
+
+    #[derive(Debug, PartialEq, Eq)]
+    struct SearchSnapshot {
+        info: Option<(i64, bool)>,
+        cursor: (usize, usize),
+        oy: usize,
+        matched: String,
+        marks: Option<Vec<u8>>,
+    }
+
+    fn snapshot_of(m: &CopyMode) -> SearchSnapshot {
+        SearchSnapshot {
+            info: m.search_info().2,
+            cursor: m.cursor(),
+            oy: m.oy,
+            matched: m.search_match(),
+            marks: m.search.marks.clone(),
+        }
+    }
+
+    fn test_env(vi: bool, wrap_search: bool) -> Env {
+        Env {
+            vi,
+            line_numbers: 0,
+            separators: String::new(),
+            wrap_search,
+            mouse: false,
+            slider: None,
+            dragging: false,
+        }
+    }
+
+    /// Run `init_cmds` then `cmd pattern`, `search-again` x2, `search-reverse`
+    /// x2 on both the production fast path and the genuine per-row reference
+    /// oracle, asserting full state parity at every step.
+    fn assert_matches_per_row_reference(
+        t: &PaneTerm,
+        env: &Env,
+        init_cmds: &[&str],
+        cmd: &str,
+        pattern: &str,
+        ctx: &str,
+    ) -> Vec<SearchSnapshot> {
+        let size = (usize::from(t.cols()), usize::from(t.rows()));
+        let mut fast = CopyMode::new(t, size, false, (false, false), false, None);
+        let mut oracle = CopyMode::new(t, size, false, (false, false), false, None);
+        for &ic in init_cmds {
+            fast.command(env, ic, &[], false).unwrap();
+            oracle.command(env, ic, &[], false).unwrap();
+        }
+
+        let down = cmd.starts_with("search-forward");
+        let regex = !cmd.ends_with("-text");
+        oracle.search.string = Some(pattern.to_owned());
+        oracle.search.kind = if down {
+            SearchKind::Down
+        } else {
+            SearchKind::Up
+        };
+        oracle.search.regex = regex;
+        oracle.search.timeout = false;
+
+        let mut fast_snaps = Vec::with_capacity(5);
+        for (step_idx, (c, args)) in [
+            (cmd, vec![pattern.to_owned()]),
+            ("search-again", vec![]),
+            ("search-again", vec![]),
+            ("search-reverse", vec![]),
+            ("search-reverse", vec![]),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            NO_TEXT.with(|f| f.set(false));
+            fast.command(env, c, &args, false).unwrap();
+            NO_TEXT.with(|f| f.set(true));
+            if step_idx == 0 {
+                ref_search_step(&mut oracle, env, down, regex);
+            } else {
+                let reverse = c == "search-reverse";
+                let step_down = match oracle.search.kind {
+                    SearchKind::Off => continue,
+                    SearchKind::Down => !reverse,
+                    SearchKind::Up => reverse,
+                };
+                let step_regex = oracle.search.regex;
+                ref_search_step(&mut oracle, env, step_down, step_regex);
+            }
+            NO_TEXT.with(|f| f.set(false));
+
+            let fs = snapshot_of(&fast);
+            let os = snapshot_of(&oracle);
+            assert_eq!(
+                fs, os,
+                "{ctx} step {step_idx} ({c} {pattern:?} vi={} wrap={})",
+                env.vi, env.wrap_search
+            );
+            fast_snaps.push(fs);
+        }
+        fast_snaps
+    }
+
+    /// B1: Patterns that can match the empty string (e.g. `x*`, `[0-9]*`) on
+    /// wrapped lines skip the empty match for one row and still find matches
+    /// on subsequent rows.
+    #[test]
+    fn b1_empty_matchable_regex_on_wrapped_line() {
+        let mut t = PaneTerm::new(10, 4, 100);
+        t.feed(b"abcdefghijxxxdef\r\n");
+        let env = test_env(false, true);
+
+        let snaps = assert_matches_per_row_reference(
+            &t,
+            &env,
+            &[],
+            "search-backward",
+            "x*",
+            "b1 x* backward",
+        );
+        assert_eq!(snaps[0].info, Some((1, false)));
+        assert_eq!(snaps[0].cursor, (0, 1));
+        assert_eq!(snaps[0].matched, "xxx");
+
+        let snaps_fwd = assert_matches_per_row_reference(
+            &t,
+            &env,
+            &["cursor-up", "start-of-line"],
+            "search-forward",
+            "x*",
+            "b1 x* forward",
+        );
+        assert_eq!(snaps_fwd[0].info, Some((1, false)));
+        assert_eq!(snaps_fwd[0].matched, "xxx");
+
+        let mut t2 = PaneTerm::new(10, 4, 100);
+        t2.feed(b"abcdefghij123def\r\n");
+        let snaps_digits = assert_matches_per_row_reference(
+            &t2,
+            &env,
+            &[],
+            "search-backward",
+            "[0-9]*",
+            "b1 [0-9]* backward",
+        );
+        assert_eq!(snaps_digits[0].info, Some((1, false)));
+        assert_eq!(snaps_digits[0].cursor, (0, 1));
+        assert_eq!(snaps_digits[0].matched, "123");
+    }
+
+    /// B2: Backward regex overlap suppression only steps back when the row
+    /// directly above (`start_row - 1`) has a match ending at the same cell.
+    #[test]
+    fn b2_backward_regex_overlap_requires_adjacent_row() {
+        let mut t = PaneTerm::new(6, 4, 100);
+        t.feed(b"   b1abxBBaabb  aaB bba1x\r\n\r\n");
+        let env = test_env(true, true);
+        let init = [
+            "cursor-up",
+            "cursor-up",
+            "cursor-up",
+            "cursor-right",
+            "cursor-right",
+            "cursor-right",
+        ];
+        let snaps = assert_matches_per_row_reference(
+            &t,
+            &env,
+            &init,
+            "search-backward",
+            "x.+",
+            "b2 x.+ repeat",
+        );
+        // First search lands on the first `x` (row 1, col 1) with scroll oy=3.
+        assert_eq!(snaps[0].info, Some((2, false)));
+        assert_eq!(snaps[0].cursor, (1, 1));
+        assert_eq!(snaps[0].oy, 3);
+        // `search-again` must move from (1, 1) scroll 3 to (1, 0) scroll 2
+        // (matching tmux 3.8a, not getting stuck!).
+        assert_eq!(snaps[1].cursor, (1, 0));
+        assert_eq!(snaps[1].oy, 2);
+
+        // Multi-row continuous overlap (every row has a match ending at the
+        // same cell) must still collapse back to the earliest row.
+        let mut t_cont = PaneTerm::new(6, 4, 100);
+        t_cont.feed(b"bbxaaaaaaaaaaaaaaaaaaa\r\n");
+        assert_matches_per_row_reference(
+            &t_cont,
+            &env,
+            &[],
+            "search-backward",
+            "x.+|a+",
+            "b2 continuous overlap",
+        );
+    }
+
+    /// B3: A match crossing the bottom of the visible viewport must advance
+    /// using the unclipped end cell so matches on subsequent off-screen rows
+    /// are still counted.
+    #[test]
+    fn b3_match_crossing_bottom_of_screen_counts_correctly() {
+        let env = test_env(true, true);
+
+        // Regex repro: 2x4 pane, vi keys, `a 1Bbaabbba`, cursor up 1 & right 1,
+        // `search-forward '[ab]+'` must count 6.
+        let mut t1 = PaneTerm::new(2, 4, 100);
+        t1.feed(b"a 1Bbaabbba\r\n");
+        let snaps = assert_matches_per_row_reference(
+            &t1,
+            &env,
+            &["cursor-up", "cursor-right"],
+            "search-forward",
+            "[ab]+",
+            "b3 [ab]+",
+        );
+        assert_eq!(snaps[0].info, Some((6, false)));
+
+        // Plain-text repro: literal `aa` crossing the bottom of a 2x4 viewport
+        // into off-screen rows below must count all 3 occurrences.
+        let mut t2 = PaneTerm::new(2, 4, 100);
+        t2.feed(b"x1Bbaaaaaa\r\n");
+        let snaps_lit = assert_matches_per_row_reference(
+            &t2,
+            &env,
+            &["cursor-up", "cursor-right"],
+            "search-forward-text",
+            "aa",
+            "b3 literal aa",
+        );
+        assert_eq!(snaps_lit[0].info, Some((3, false)));
+    }
+
+    /// B4: Both the 200 ms `SEARCH_ALL_TIMEOUT` and the 10 s `SEARCH_TIMEOUT`
+    /// are enforced WITHIN a single very long wrapped logical line (both
+    /// during loading and during regex/plain marking loops).
+    #[test]
+    fn b4_long_wrapped_line_respects_deadline() {
+        // Build a 3,000-row wrapped logical line (240,000 cells >> SEARCH_MAX_LINE)
+        // followed by a few short visible rows.
+        let mut t = PaneTerm::new(80, 6, 4000);
+        let chunk = "a".repeat(80 * 500);
+        for _ in 0..6 {
+            t.feed(chunk.as_bytes());
+        }
+        t.feed(b"\r\nvisible1\r\nvisible2\r\nvisible3\r\nvisible4\r\nvisible5\r\n");
+        let size = (usize::from(t.cols()), usize::from(t.rows()));
+
+        // 1. Off-screen long wrapped line with regex: tight `all_timeout` (10 ms)
+        //    must stop well before finishing all 3,000 rows, then mark visible lines.
+        let mut m = CopyMode::new(&t, size, false, (false, false), false, None);
+        m.search.string = Some("a+".to_owned());
+        let pat = Pattern::new("a+");
+        let t0 = Instant::now();
+        assert!(m.search_marks_with_timeouts(
+            Some(&pat),
+            true,
+            false,
+            Duration::from_millis(10),
+            Duration::from_secs(5),
+        ));
+        let elapsed = t0.elapsed();
+        assert!(
+            elapsed < Duration::from_millis(500),
+            "off-screen wrapped regex blew past all_timeout: {elapsed:?}"
+        );
+        assert!(m.search.more, "expected partial count (stopped=true)");
+        assert!(!m.search.timeout);
+
+        // 2. On-screen long wrapped line (viewport at tail of the wrapped line,
+        //    so `visible_lines()` starts at row 0): tight `hard_timeout` (20 ms)
+        //    must abort within the single logical line and set `search.timeout`.
+        let mut t_on = PaneTerm::new(80, 6, 4000);
+        for _ in 0..6 {
+            t_on.feed(chunk.as_bytes());
+        }
+        let mut m_on = CopyMode::new(&t_on, size, false, (false, false), false, None);
+        m_on.search.string = Some("a+".to_owned());
+        let t1 = Instant::now();
+        assert!(m_on.search_marks_with_timeouts(
+            Some(&pat),
+            true,
+            true,
+            Duration::from_millis(10),
+            Duration::from_millis(20),
+        ));
+        let elapsed_on = t1.elapsed();
+        assert!(
+            elapsed_on < Duration::from_millis(500),
+            "on-screen wrapped regex blew past hard_timeout: {elapsed_on:?}"
+        );
+        assert!(m_on.search.timeout, "expected hard timeout flag");
+        assert!(m_on.search.marks.is_none(), "marks cleared on timeout");
+
+        // 3. Plain-text search on a long wrapped line with 0 ms deadline must
+        //    also break cleanly inside loading/marking.
+        let mut m_plain = CopyMode::new(&t, size, false, (false, false), false, None);
+        m_plain.search.string = Some("a".to_owned());
+        let pat_plain = Pattern::new("a");
+        let t2 = Instant::now();
+        assert!(m_plain.search_marks_with_timeouts(
+            Some(&pat_plain),
+            false,
+            false,
+            Duration::from_micros(1),
+            Duration::from_secs(5),
+        ));
+        assert!(t2.elapsed() < Duration::from_millis(500));
+        assert!(m_plain.search.more);
+    }
+
+    /// B5: When a regex match ends mid-cluster on a combining mark
+    /// (`abe\u{301}cd`, `search-backward '.'`), `pos_byte` advances to the
+    /// start of `end_cell` so the rest of the row (`c`, `d`, spaces) is marked
+    /// and searchable.
+    #[test]
+    fn b5_combining_mark_mid_cluster_match_marks_entire_row() {
+        let mut t = PaneTerm::new(10, 4, 100);
+        t.feed("abe\u{301}cd\r\n".as_bytes());
+        let env = test_env(false, true);
+
+        let snaps = assert_matches_per_row_reference(
+            &t,
+            &env,
+            &[],
+            "search-backward",
+            ".",
+            "b5 abe\\u{301}cd backward .",
+        );
+        // Every cell across the 10x4 screen (40 cells) is marked and counted,
+        // including `c`, `d`, and the trailing spaces after `e\u{301}`.
+        assert_eq!(snaps[0].info, Some((40, false)));
+        let marks = snaps[0].marks.as_ref().expect("marks present");
+        assert!(
+            marks[..10].iter().all(|&m| m != 0),
+            "entire row 0 must be marked: {:?}",
+            &marks[..10]
+        );
+
+        // Also test multi-combining-mark cluster across a wrapped line.
+        let mut t2 = PaneTerm::new(6, 4, 100);
+        t2.feed("abe\u{301}\u{302}cdxyz\r\n".as_bytes());
+        let snaps2 = assert_matches_per_row_reference(
+            &t2,
+            &env,
+            &[],
+            "search-backward",
+            ".",
+            "b5 multi-mark wrapped .",
+        );
+        assert_eq!(snaps2[0].info, Some((24, false)));
+        let marks2 = snaps2[0].marks.as_ref().expect("marks present");
+        assert!(marks2[..12].iter().all(|&m| m != 0));
+    }
+
+    /// N1: Exact tmux 3.8a parity when a wide character occupies the last two
+    /// columns of a logical line (`bbbbaaxx中` at 10 cols).
+    #[test]
+    fn n1_trailing_wide_char_last_column_matches_tmux_3_8a() {
+        let mut t = PaneTerm::new(10, 4, 100);
+        t.feed("bbbbaaxx\u{4e2d}\r\n".as_bytes());
+        let env = test_env(false, true);
+
+        // search-backward 'a+': tmux 3.8a finds nothing (width 0 discarded by rl_regex).
+        let back_a = assert_matches_per_row_reference(
+            &t,
+            &env,
+            &[],
+            "search-backward",
+            "a+",
+            "n1 backward a+",
+        );
+        assert_eq!(back_a[0].info, Some((0, false)));
+        assert_eq!(back_a[0].cursor, (0, 1));
+
+        // search-forward 'a+': tmux 3.8a jumps to col 9, row 0, count=1, match="".
+        let fwd_a = assert_matches_per_row_reference(
+            &t,
+            &env,
+            &[],
+            "search-forward",
+            "a+",
+            "n1 forward a+",
+        );
+        assert_eq!(fwd_a[0].info, Some((1, false)));
+        assert_eq!(fwd_a[0].cursor, (9, 0));
+        assert_eq!(fwd_a[0].matched, "");
+
+        // search-backward '中+': tmux 3.8a jumps to col 9, row 0, count=1.
+        let back_wide = assert_matches_per_row_reference(
+            &t,
+            &env,
+            &[],
+            "search-backward",
+            "\u{4e2d}+",
+            "n1 backward 中+",
+        );
+        assert_eq!(back_wide[0].info, Some((1, false)));
+        assert_eq!(back_wide[0].cursor, (9, 0));
+
+        // Plain-text search-backward-text 'aa' still finds (4, 0).
+        let plain_aa = assert_matches_per_row_reference(
+            &t,
+            &env,
+            &[],
+            "search-backward-text",
+            "aa",
+            "n1 plain aa",
+        );
+        assert_eq!(plain_aa[0].info, Some((1, false)));
+        assert_eq!(plain_aa[0].cursor, (4, 0));
+        assert_eq!(plain_aa[0].matched, "aa");
+
+        // Wrapped line ending in trailing wide char: matches tmux 3.8a (no match).
+        let mut t_wrap = PaneTerm::new(10, 4, 100);
+        t_wrap.feed("aaaaaaaaaabbbbbbbb\u{4e2d}\r\n".as_bytes());
+        let wrap_a = assert_matches_per_row_reference(
+            &t_wrap,
+            &env,
+            &[],
+            "search-backward",
+            "a+",
+            "n1 wrapped trailing wide a+",
+        );
+        assert_eq!(wrap_a[0].info, Some((0, false)));
+
+        // Wide char NOT at the end of the logical line: normal match at (4, 0).
+        let mut t_mid = PaneTerm::new(10, 4, 100);
+        t_mid.feed("bbbbaaxx\u{4e2d}hello\r\n".as_bytes());
+        let mid_a = assert_matches_per_row_reference(
+            &t_mid,
+            &env,
+            &[],
+            "search-backward",
+            "a+",
+            "n1 non-trailing wide a+",
+        );
+        assert_eq!(mid_a[0].info, Some((1, false)));
+        assert_eq!(mid_a[0].cursor, (4, 0));
+        assert_eq!(mid_a[0].matched, "aa");
+    }
+
+    /// N2: Differential fuzz test comparing the production logical-line fast
+    /// path against the genuine per-row baseline reference across 1,600 random
+    /// screens (wrapped lines, wide chars, trailing wide chars, combining
+    /// marks, tabs, styled text, vi/emacs keys, scroll positions, empty-match
+    /// regexes, anchors, overlaps, bottom-of-screen clipping).
+    #[test]
+    fn differential_fuzz_against_per_row_reference() {
+        let dims: &[(u16, u16)] = &[(2, 4), (4, 3), (6, 4), (8, 4), (10, 4), (12, 5)];
+        let tokens: &[&str] = &[
+            "a",
+            "b",
+            "A",
+            "B",
+            "x",
+            "1",
+            " ",
+            "aa",
+            "bb",
+            "ab",
+            "xa",
+            "\u{e9}",
+            "caf\u{e9}",
+            "\u{4e2d}",
+            "\u{6587}",
+            "e\u{301}",
+            "\t",
+            "\x1b[31ma\x1b[m",
+        ];
+        let queries: &[(&str, &str)] = &[
+            ("search-forward", "[ab]+"),
+            ("search-backward", "[ab]+"),
+            ("search-forward", "x.+"),
+            ("search-backward", "x.+"),
+            ("search-forward", "x*"),
+            ("search-backward", "x*"),
+            ("search-backward", "[0-9]*"),
+            ("search-forward", "a?"),
+            ("search-backward", "a+"),
+            ("search-forward", "a+"),
+            ("search-backward", "."),
+            ("search-forward", "^[ab]+"),
+            ("search-backward", "^[ab]+"),
+            ("search-backward", "a+$"),
+            ("search-forward", "\\ba"),
+            ("search-backward", "\\<a"),
+            ("search-backward", "a\\>"),
+            ("search-forward", "\u{4e2d}."),
+            ("search-backward", "\u{e9}+"),
+            ("search-forward", "e\u{301}."),
+            ("search-forward-text", "aa"),
+            ("search-backward-text", "aa"),
+            ("search-forward-text", "Aa"),
+            ("search-backward-text", "ab"),
+            ("search-backward-text", "caf\u{e9}"),
+            ("search-forward-text", "\u{4e2d}"),
+            ("search-backward-text", "e\u{301}"),
+            ("search-forward-text", "\t"),
+            ("search-backward", "zzz+"),
+        ];
+
+        for seed in 1u64..=1600 {
+            let mut rng = seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ 0xbf58_476d_1ce4_e5b9;
+            let mut next = |n: usize| -> usize {
+                rng ^= rng >> 12;
+                rng ^= rng << 25;
+                rng ^= rng >> 27;
+                usize::try_from(rng.wrapping_mul(0x2545_f491_4f6c_dd1d) % u64::try_from(n).unwrap())
+                    .unwrap()
+            };
+
+            let (cols, rows) = dims[next(dims.len())];
+            let mut t = PaneTerm::new(cols, rows, 200);
+            let nlines = 1 + next(8);
+            let mut out = String::new();
+            for _ in 0..nlines {
+                let ntoks = next(22);
+                for _ in 0..ntoks {
+                    out.push_str(tokens[next(tokens.len())]);
+                }
+                out.push_str("\r\n");
+            }
+            t.feed(out.as_bytes());
+
+            let (cmd, pattern) = queries[next(queries.len())];
+            // Avoid pre-existing upstream tmux underflow in `set_grid_cursor`
+            // when an emacs-mode wrapped forward match reaches the very last
+            // cell of a grid with scrollback.
+            let vi = if pattern == "." || pattern == "x.+" {
+                true
+            } else {
+                next(2) == 0
+            };
+            let wrap = next(2) == 0;
+            let env = test_env(vi, wrap);
+
+            let mut init_cmds: Vec<&str> = Vec::new();
+            init_cmds.extend(std::iter::repeat_n("cursor-up", next(6)));
+            init_cmds.extend(std::iter::repeat_n("cursor-right", next(usize::from(cols))));
+
+            assert_matches_per_row_reference(
+                &t,
+                &env,
+                &init_cmds,
+                cmd,
+                pattern,
+                &format!("fuzz seed={seed} dims={cols}x{rows}"),
+            );
+        }
+    }
+
+    /// Exercise the `> SEARCH_MAX_LINE` (2000 cells) regex fallback and the
+    /// `> SEARCH_NON_PLAIN_BATCH_ROWS` (256 rows) non-plain literal fallback
+    /// against the genuine per-row reference oracle.
+    #[test]
+    fn long_wrapped_fallbacks_match_per_row_reference() {
+        let env = test_env(true, true);
+
+        // 1. Regex fallback: 20 cols x 120 wrapped rows = 2,400 cells > SEARCH_MAX_LINE.
+        let mut t_re = PaneTerm::new(20, 4, 300);
+        let mut long_re = "a".repeat(20 * 119);
+        long_re.replace_range(5..8, "xbb");
+        long_re.replace_range(1200..1204, "xccc");
+        long_re.replace_range(2350..2354, "xddd");
+        t_re.feed(long_re.as_bytes());
+        t_re.feed(b"\r\n");
+        for (cmd, pat) in [
+            ("search-forward", "x[b-d]+"),
+            ("search-backward", "x[b-d]+"),
+            ("search-backward", "x*"),
+            ("search-forward", "^a+"),
+        ] {
+            assert_matches_per_row_reference(&t_re, &env, &[], cmd, pat, "long regex fallback");
+        }
+
+        // 2. Non-plain literal fallback: 10 cols x 270 wrapped rows with wide
+        //    chars & tabs (> SEARCH_NON_PLAIN_BATCH_ROWS = 256).
+        let mut t_np = PaneTerm::new(10, 4, 400);
+        let mut long_np = String::new();
+        for i in 0..270 {
+            if i == 10 || i == 260 {
+                long_np.push_str("\u{4e2d}aa\tbb");
+            } else {
+                long_np.push_str("cccccccc\u{4e2d}");
+            }
+        }
+        t_np.feed(long_np.as_bytes());
+        t_np.feed(b"\r\n");
+        for (cmd, pat) in [
+            ("search-forward-text", "aa"),
+            ("search-backward-text", "aa"),
+            ("search-forward-text", "\u{4e2d}"),
+            ("search-backward-text", "\t"),
+        ] {
+            assert_matches_per_row_reference(
+                &t_np,
+                &env,
+                &[],
+                cmd,
+                pat,
+                "long non-plain literal fallback",
+            );
+        }
     }
 }
