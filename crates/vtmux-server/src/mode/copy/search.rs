@@ -74,11 +74,13 @@ enum RevLoad {
 }
 
 /// Whether a regex must be evaluated per physical row rather than across a
-/// whole logical line: patterns with start/word-boundary anchors, or patterns
-/// that can match the empty string (tmux skips an empty match for one row and
-/// tries the next row).
+/// whole logical line: patterns with start/word-boundary anchors, capture
+/// groups or backreferences (which can hit NFA capture-walk dead-ends or
+/// backreference step limits on one row while matching a later row), or
+/// patterns that can match the empty string (tmux skips an empty match for
+/// one row and tries the next row).
 fn regex_needs_per_row(re: &Regex) -> bool {
-    re.has_start_anchor() || !matches!(re.span_with("", false), Ok(None))
+    re.has_start_anchor() || re.has_captures() || !matches!(re.span_with("", false), Ok(None))
 }
 
 /// Which way the last search went (`searchtype`).
@@ -3848,6 +3850,12 @@ mod tests {
             ("search-backward-text", "e\u{301}"),
             ("search-forward-text", "\t"),
             ("search-backward", "zzz+"),
+            ("search-forward", "(a*|ab|)*x"),
+            ("search-backward", "(a*|ab|)*x"),
+            ("search-forward", "((a*|b)|)+x"),
+            ("search-backward", "((a*|b)|)+x"),
+            ("search-forward", "([ab]+)\\1"),
+            ("search-backward", "([ab]+)\\1"),
         ];
 
         for seed in 1u64..=1600 {
@@ -3950,6 +3958,56 @@ mod tests {
                 cmd,
                 pat,
                 "long non-plain literal fallback",
+            );
+        }
+    }
+
+    /// Grouped and backreference regexes that hit NFA capture-walk dead-ends
+    /// or backreference step limits on one physical row of a wrapped line must
+    /// still match later rows, matching the per-row tmux behaviour.
+    #[test]
+    fn grouped_and_backref_regexes_match_per_row_reference() {
+        let env = test_env(true, true);
+
+        let mut t1 = PaneTerm::new(10, 4, 50);
+        t1.feed(b"babxccccccax\r\n");
+        for cmd in ["search-forward", "search-backward"] {
+            assert_matches_per_row_reference(
+                &t1,
+                &env,
+                &[],
+                cmd,
+                "(a*|ab|)*x",
+                "grouped capture dead-end 1",
+            );
+        }
+
+        let mut t2 = PaneTerm::new(10, 4, 50);
+        t2.feed(b"bxccccccccax\r\n");
+        for cmd in ["search-forward", "search-backward"] {
+            assert_matches_per_row_reference(
+                &t2,
+                &env,
+                &[],
+                cmd,
+                "((a*|b)|)+x",
+                "grouped capture dead-end 2",
+            );
+        }
+
+        let mut t3 = PaneTerm::new(40, 20, 50);
+        let mut s = "a".repeat(80);
+        s.push_str(&"-".repeat(40));
+        s.push_str("foo foo\r\n");
+        t3.feed(s.as_bytes());
+        for cmd in ["search-forward", "search-backward"] {
+            assert_matches_per_row_reference(
+                &t3,
+                &env,
+                &[],
+                cmd,
+                "([a-z]+).*\\1",
+                "backref step-limit fallback",
             );
         }
     }

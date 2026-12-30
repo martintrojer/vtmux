@@ -163,6 +163,24 @@ impl Regex {
         walk(&self.expr)
     }
 
+    /// Whether the expression contains capture groups or backreferences.
+    /// Patterns with captures can hit NFA capture-walk dead-ends or
+    /// backreference step limits on one row while matching a later row.
+    #[must_use]
+    pub fn has_captures(&self) -> bool {
+        fn walk(expr: &Expr) -> bool {
+            match expr {
+                Expr::Group(..) | Expr::Backref(_) => true,
+                Expr::Seq(parts) | Expr::Alt(parts) => parts.iter().any(walk),
+                Expr::Repeat { expr, .. } => walk(expr),
+                Expr::Empty | Expr::Literal(_) | Expr::Any | Expr::Bracket(_) | Expr::Anchor(_) => {
+                    false
+                }
+            }
+        }
+        walk(&self.expr)
+    }
+
     pub fn find(&self, text: &str) -> Result<Option<Match>, Error> {
         self.find_with(text, false)
     }
