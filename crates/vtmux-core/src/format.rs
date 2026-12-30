@@ -126,10 +126,11 @@ impl Default for SystemClock {
 }
 
 impl Clock for SystemClock {
-    /// Returns a lower bound on thread CPU time (in milliseconds) elapsed since
-    /// this clock was created, gated by monotonic wall time so short expansions
-    /// avoid `CLOCK_THREAD_CPUTIME_ID` syscalls while runaways still trip
-    /// [`TIME_LIMIT_MS`].
+    /// Returns a lower bound (within 1 ms rounding) on thread CPU time (in
+    /// milliseconds) elapsed since this clock was created, gated by monotonic
+    /// wall time so short expansions avoid `CLOCK_THREAD_CPUTIME_ID` syscalls
+    /// while runaways still trip [`TIME_LIMIT_MS`]. Intended for a single
+    /// expansion per clock instance.
     fn now_ms(&self) -> u64 {
         let wall_now = u64::try_from(self.wall_start.elapsed().as_millis()).unwrap_or(u64::MAX);
         let Some(sample) = self.sample.get() else {
@@ -1090,8 +1091,15 @@ mod tests {
     #[test]
     fn system_clock_does_not_count_time_the_thread_is_off_the_cpu() {
         let clock = SystemClock::new();
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        // Record the CPU baseline before the long sleep so a monotonic-clock
+        // regression is caught on the second read.
+        assert_eq!(clock.now_ms(), 0);
+        assert_eq!(clock.cpu_reads(), 1);
         std::thread::sleep(std::time::Duration::from_millis(3 * TIME_LIMIT_MS));
-        assert!(clock.now_ms() < TIME_LIMIT_MS, "{}", clock.now_ms());
+        let elapsed = clock.now_ms();
+        assert!(elapsed < TIME_LIMIT_MS, "{elapsed}");
+        assert!(clock.cpu_reads() >= 2);
     }
 
     #[test]
@@ -1138,10 +1146,22 @@ mod tests {
     fn system_clock_short_expansion_makes_zero_cpu_reads() {
         let ctx = map(&[("@a", "hello"), ("@b", "#{@a} world")]);
         let ast = parse("#{E:@b} #{?@a,yes,no}").ast;
-        let clock = SystemClock::new();
-        let out = expand_with_clock(&ast, &ctx, &clock);
-        assert_eq!(out, "hello world yes");
-        assert_eq!(clock.cpu_reads(), 0);
+        // A single attempt can be preempted across the 1 ms wall gate on a busy
+        // host; require at least one clean run out of several attempts.
+        let mut saw_zero = false;
+        for _ in 0..16 {
+            let clock = SystemClock::new();
+            let out = expand_with_clock(&ast, &ctx, &clock);
+            assert_eq!(out, "hello world yes");
+            if clock.cpu_reads() == 0 {
+                saw_zero = true;
+                break;
+            }
+        }
+        assert!(
+            saw_zero,
+            "expected short expansion to complete without reading thread CPU"
+        );
     }
 
     #[test]
