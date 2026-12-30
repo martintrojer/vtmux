@@ -770,12 +770,10 @@ impl Grid {
             if source[yy].is_none() {
                 continue;
             }
-            if lazy {
-                if self.reflow_lazy(&mut target, &mut source[yy], yy) {
-                    continue;
-                }
-                self.read_one(source[yy].as_mut().expect("live line"));
+            if lazy && self.reflow_lazy(&mut target, &mut source[yy], yy) {
+                continue;
             }
+            self.read_one(source[yy].as_mut().expect("live line"));
             let line = source[yy].as_ref().expect("live line");
             // `at`: the first cell past the width; `width`: the whole width.
             let (mut at, mut width) = (0, 0);
@@ -1590,5 +1588,58 @@ pub(super) mod tests {
         assert!(g2.source.is_some());
         g2.read_all();
         assert!(g2.source.is_none());
+    }
+
+    /// A grid restored by live-upgrade (`Grid::import`, which has `source: None`)
+    /// must clear restored `used` and `links` on width resize just like a
+    /// directly cloned grid.
+    #[test]
+    fn imported_grid_clears_used_and_links_on_width_resize() {
+        // 10 -> 40 join: trailing spaces and `cellused` must match direct reflow.
+        let mut t1 = PaneTerm::new(10, 4, 100);
+        t1.feed(b"0123456789abcde   \r\nnext");
+        let (mut direct_join, cx1, cy1) = Grid::clone_of(&t1, 10, 4, false);
+        let (imported_join, _, _) = Grid::clone_of(&t1, 10, 4, false);
+        let (rows1, hsize1, scrolled1, sx1, sy1) = imported_join.export();
+        let mut imported_join = Grid::import(&rows1, (hsize1, scrolled1, sx1, sy1), &t1);
+        let _ = direct_join.resize_keeping(40, 4, cx1, cy1);
+        let _ = imported_join.resize_keeping(40, 4, cx1, cy1);
+        assert_eq!(
+            imported_join.cellused(&imported_join.lines[0]),
+            direct_join.cellused(&direct_join.lines[0]),
+        );
+        let opts = vtmux_vt::CaptureOpts {
+            start: vtmux_vt::LineRef::Start,
+            end: vtmux_vt::LineRef::End,
+            join: true,
+            ..vtmux_vt::CaptureOpts::default()
+        };
+        assert_eq!(
+            vtmux_vt::capture_lines(&imported_join, 40, opts),
+            vtmux_vt::capture_lines(&direct_join, 40, opts),
+        );
+        assert_eq!(
+            imported_join.export().0[0].cells_used,
+            direct_join.export().0[0].cells_used,
+        );
+
+        // 40 -> 10 split: `cellused` is recomputed and hyperlinks are cleared.
+        let mut t2 = PaneTerm::new(40, 4, 100);
+        t2.feed(b"0123456789abcdefghij\x1b]8;;https://example.com\x1b\\link\x1b]8;;\x1b\\tail");
+        let (mut direct_split, cx2, cy2) = Grid::clone_of(&t2, 40, 4, false);
+        let (imported_split, _, _) = Grid::clone_of(&t2, 40, 4, false);
+        let (rows2, hsize2, scrolled2, sx2, sy2) = imported_split.export();
+        let mut imported_split = Grid::import(&rows2, (hsize2, scrolled2, sx2, sy2), &t2);
+        let _ = direct_split.resize_keeping(10, 4, cx2, cy2);
+        let _ = imported_split.resize_keeping(10, 4, cx2, cy2);
+        for y in 0..direct_split.lines.len() {
+            assert_eq!(
+                imported_split.cellused(&imported_split.lines[y]),
+                direct_split.cellused(&direct_split.lines[y]),
+            );
+            for x in 0..10 {
+                assert_eq!(imported_split.hyperlink(x, y), direct_split.hyperlink(x, y));
+            }
+        }
     }
 }
