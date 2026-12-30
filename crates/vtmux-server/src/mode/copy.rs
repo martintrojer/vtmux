@@ -2387,10 +2387,11 @@ impl CopyMode {
             (firstsx, restsx) = (sx, 0);
         }
         let mut buf = Vec::new();
+        let mut text = String::new();
         for i in sy..=ey {
             let from = if i == sy { firstsx } else { restsx };
             let to = if i == ey { lastex } else { restex };
-            self.copy_line(&mut buf, i, from, to);
+            self.copy_line(&mut buf, i, from, to, &mut text);
         }
         if buf.is_empty() {
             return None;
@@ -2405,24 +2406,62 @@ impl CopyMode {
     /// `window_copy_copy_line`: columns `sx..ex` of line `y`, and a newline
     /// unless the line wraps onto the next and all of it was taken. A TAB
     /// cell is copied as `\t`.
-    fn copy_line(&self, buf: &mut Vec<u8>, y: usize, sx: usize, ex: usize) {
+    fn copy_line(&self, buf: &mut Vec<u8>, y: usize, sx: usize, ex: usize, text: &mut String) {
         if sx > ex {
             return;
         }
-        let row = self.row(y);
+        match self.backing.text(y, text) {
+            // A wrapped line ends at its cellused, which its text does not
+            // tell when it ends in a blank (for instance after ESC[2K).
+            Some(wrapped) if !(wrapped && text.ends_with(' ')) => {
+                Self::copy_line_text(buf, text, wrapped, sx, ex);
+            }
+            _ => self.copy_line_peek(buf, y, sx, ex),
+        }
+    }
+
+    /// Fast path for [`Self::copy_line`] over single-column text from
+    /// [`Grid::text`], without materialising a [`Row`].
+    fn copy_line_text(buf: &mut Vec<u8>, text: &str, wrapped: bool, sx: usize, ex: usize) {
+        let line = if wrapped {
+            text
+        } else {
+            text.trim_end_matches(' ')
+        };
+        let ascii = line.is_ascii();
+        let xx = if ascii {
+            line.len()
+        } else {
+            line.chars().count()
+        };
+        let (sx, ex) = (sx.min(xx), ex.min(xx));
+        if ascii {
+            buf.extend_from_slice(&line.as_bytes()[sx..ex]);
+        } else {
+            let byte_at = |x| line.char_indices().nth(x).map_or(line.len(), |(i, _)| i);
+            buf.extend_from_slice(&line.as_bytes()[byte_at(sx)..byte_at(ex)]);
+        }
+        if !wrapped || ex != xx {
+            buf.push(b'\n');
+        }
+    }
+
+    /// Fallback for [`Self::copy_line`] via [`Grid::peek`], borrowing cells by
+    /// reference without keeping the row in `backing`.
+    fn copy_line_peek(&self, buf: &mut Vec<u8>, y: usize, sx: usize, ex: usize) {
+        let row = self.backing.peek(y);
         let wrapped = row.wrapped && row.cells.len() <= self.backing.sx();
         let xx = if wrapped {
             row.cells.len()
         } else {
-            self.find_length(y)
+            row.length().min(self.backing.sx())
         };
         let (sx, ex) = (sx.min(xx), ex.min(xx));
-        for x in sx..ex {
-            let c = self.backing.cell(x, y);
+        for c in &row.cells[sx..ex] {
             if c.tab {
                 buf.push(b'\t');
             } else if c.width != 0 {
-                buf.extend_from_slice(cell_text(&c).as_bytes());
+                buf.extend_from_slice(cell_text(c).as_bytes());
             }
         }
         if !wrapped || ex != xx {
@@ -4122,5 +4161,113 @@ mod selection_tests {
         assert!(m.command(&e, "begin-selection", &[], false).is_ok());
         // A name tmux does not have is not refused, as it is not found.
         assert!(m.command(&e, "no-such", &[], true).is_ok());
+    }
+
+    #[test]
+    fn copy_selection_wrapped_erase_line_drops_blank_cells() {
+        let e = env(true);
+        let mut t = PaneTerm::new(10, 3, 100);
+        t.feed(b"0123456789\x1b[2Kabc\r\ndef");
+        let mut m = CopyMode::new(&t, (10, 3), false, (false, false), true, None);
+        let c = run(
+            &mut m,
+            &e,
+            &[
+                "history-top",
+                "begin-selection",
+                "history-bottom",
+                "end-of-line",
+                "copy-selection-and-cancel",
+            ],
+        )
+        .unwrap();
+        assert_eq!(std::str::from_utf8(&c.data).unwrap(), "abc\ndef");
+    }
+
+    #[test]
+    fn copy_selection_wrapped_line_ending_in_explicit_space() {
+        let e = env(true);
+        let mut t = PaneTerm::new(10, 2, 100);
+        t.feed(b"012345678 abc");
+        let mut m = CopyMode::new(&t, (10, 2), false, (false, false), true, None);
+        let c = run(
+            &mut m,
+            &e,
+            &[
+                "history-top",
+                "begin-selection",
+                "history-bottom",
+                "end-of-line",
+                "copy-selection-and-cancel",
+            ],
+        )
+        .unwrap();
+        assert_eq!(std::str::from_utf8(&c.data).unwrap(), "012345678 abc");
+    }
+
+    #[test]
+    fn copy_selection_unwrapped_line_preserves_trailing_nbsp() {
+        let e = env(true);
+        let mut t = PaneTerm::new(20, 2, 100);
+        t.feed("ab\u{00a0}\u{00a0}   \r\ncd".as_bytes());
+        let mut m = CopyMode::new(&t, (20, 2), false, (false, false), true, None);
+        let c = run(
+            &mut m,
+            &e,
+            &[
+                "history-top",
+                "begin-selection",
+                "history-bottom",
+                "end-of-line",
+                "copy-selection-and-cancel",
+            ],
+        )
+        .unwrap();
+        assert_eq!(
+            std::str::from_utf8(&c.data).unwrap(),
+            "ab\u{00a0}\u{00a0}\ncd"
+        );
+    }
+
+    #[test]
+    fn copy_selection_large_history_keeps_at_most_one_row() {
+        let e = env(true);
+        let mut t = PaneTerm::new(40, 10, 1000);
+        let mut expected = String::new();
+        for i in 0..300 {
+            let line = match i % 4 {
+                0 => format!("ascii-line-{i:04}"),
+                1 => format!("café-line-{i:04}\u{00a0}"),
+                2 => format!("wrapped-{i:04}-{}", "x".repeat(45)),
+                _ => format!("tab\twide漢-{i:04}"),
+            };
+            if !expected.is_empty() {
+                expected.push('\n');
+            }
+            expected.push_str(&line);
+            t.feed(line.as_bytes());
+            if i + 1 < 300 {
+                t.feed(b"\r\n");
+            }
+        }
+        let mut m = CopyMode::new(&t, (40, 10), false, (false, false), true, None);
+        let c = run(
+            &mut m,
+            &e,
+            &[
+                "history-top",
+                "begin-selection",
+                "history-bottom",
+                "end-of-line",
+                "copy-selection-no-clear",
+            ],
+        )
+        .unwrap();
+        assert_eq!(std::str::from_utf8(&c.data).unwrap(), expected);
+        assert!(
+            m.backing.kept_lines() <= 1,
+            "expected at most 1 kept row, got {}",
+            m.backing.kept_lines()
+        );
     }
 }
