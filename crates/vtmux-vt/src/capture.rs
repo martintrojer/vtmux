@@ -1267,6 +1267,7 @@ impl ScreenCopy {
                 any_style: true,
                 styled: false,
                 ascii: false,
+                wide: false,
             };
             plain_codepoints(raw, kind, cps)?;
             match raw.iter().rposition(|c| c.bits() & !SEMANTIC_BITS != 0) {
