@@ -23,36 +23,53 @@ pub struct PaneIo {
     buf: Vec<u8>,
 }
 
-/// Bytes queued for the PTY: written from the front, which moves on rather
-/// than shifting the rest down at every partial write (a big paste the
-/// program reads slowly went quadratic so). The taken front is dropped
-/// once it is at least as long as what is left, so each byte moves at most
-/// once on average.
+/// Oversized `OutQueue` buffers above this threshold are released back to
+/// the allocator once completely drained; smaller bursts keep their capacity.
+const OUT_QUEUE_RELEASE_CAP: usize = 1024 * 1024;
+
+/// Bytes queued for a non-blocking fd (PTY or `pipe-pane`): written from
+/// the front, which moves on rather than shifting the rest down at every
+/// partial write (a big paste or slow pipe reader went quadratic so). The
+/// taken front is dropped once it is at least as long as what is left, so
+/// each byte moves at most once on average.
 #[derive(Debug, Default)]
-struct OutQueue {
+pub(crate) struct OutQueue {
     buf: Vec<u8>,
     /// Where the bytes not yet written start in `buf`.
     head: usize,
 }
 
 impl OutQueue {
-    fn pending(&self) -> &[u8] {
+    pub(crate) fn from_vec(buf: Vec<u8>) -> Self {
+        Self { buf, head: 0 }
+    }
+
+    pub(crate) fn pending(&self) -> &[u8] {
         &self.buf[self.head..]
     }
 
-    fn is_empty(&self) -> bool {
+    #[cfg(test)]
+    pub(crate) fn head(&self) -> usize {
+        self.head
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
         self.head == self.buf.len()
     }
 
-    fn push(&mut self, data: &[u8]) {
+    pub(crate) fn push(&mut self, data: &[u8]) {
         self.buf.extend_from_slice(data);
     }
 
-    /// The PTY took the first `n` pending bytes.
-    fn consume(&mut self, n: usize) {
+    /// The peer took the first `n` pending bytes.
+    pub(crate) fn consume(&mut self, n: usize) {
         self.head = (self.head + n).min(self.buf.len());
         if self.is_empty() {
-            self.buf.clear();
+            if self.buf.capacity() > OUT_QUEUE_RELEASE_CAP {
+                self.buf = Vec::new();
+            } else {
+                self.buf.clear();
+            }
             self.head = 0;
         } else if self.head >= self.buf.len() - self.head {
             self.buf.drain(..self.head);
@@ -294,5 +311,32 @@ mod tests {
         }
         assert_eq!(io.queued(), b"");
         assert_eq!(got, data);
+    }
+
+    /// Draining a >1 MiB backlog releases its buffer capacity once empty,
+    /// while smaller bursts keep their capacity to avoid churn.
+    #[test]
+    fn oversized_capacity_is_released_only_when_empty() {
+        let mut q = OutQueue::default();
+
+        // Small burst (<= 1 MiB): capacity stays after draining.
+        let small = vec![b's'; 64 * 1024];
+        q.push(&small);
+        q.consume(small.len());
+        assert!(q.is_empty());
+        assert!(q.buf.capacity() >= small.len());
+
+        // Oversized burst (> 1 MiB): kept while non-empty, released once empty.
+        let big = vec![b'b'; 2 * 1024 * 1024];
+        q.push(&big);
+        assert!(q.buf.capacity() > super::OUT_QUEUE_RELEASE_CAP);
+        q.consume(big.len() - 1);
+        assert!(!q.is_empty());
+        assert!(q.buf.capacity() > super::OUT_QUEUE_RELEASE_CAP);
+        q.consume(1);
+        assert!(q.is_empty());
+        assert_eq!(q.buf.capacity(), 0);
+        assert_eq!(q.head, 0);
+        assert_eq!(q.pending(), b"");
     }
 }
