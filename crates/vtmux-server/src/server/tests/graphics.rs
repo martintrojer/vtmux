@@ -281,6 +281,7 @@ fn a_programs_placeholder_cells_carry_vtmuxs_ids() {
     text.push(PLACEHOLDER);
     text.push_str("\x1b[m");
     server.pane_input(p, text.as_bytes(), false);
+    std::thread::sleep(crate::render::FRAME_INTERVAL);
     server.render_clients();
     let sent = frames(&mut server, id, &mut peer);
     let place = format!("\x1b_Ga=p,U=1,i={FIRST},c=2,r=1,q=2\x1b\\");
