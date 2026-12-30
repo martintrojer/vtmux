@@ -1084,6 +1084,25 @@ impl PaneTerm {
         self.rows_in(y..y + 1).next().unwrap_or_default()
     }
 
+    /// The first visible row (1-based) whose text, as [`Row::text`] gives it
+    /// with trailing ASCII whitespace and `\x0b` stripped, `pred` accepts.
+    /// Reads raw cells into reused buffers without building [`Row`] or
+    /// [`Cell`].
+    pub fn find_visible(&self, mut pred: impl FnMut(&str) -> bool) -> Option<usize> {
+        let p = PaneRows::of(self);
+        let (mut last, mut raw, mut out) = (None, Vec::new(), String::new());
+        (0..p.rows)
+            .find(|&row| {
+                let y = p.hsize + row;
+                if visible_text(self, &p, y, &mut last, &mut raw, &mut out).is_none() {
+                    out = self.row(y).text();
+                }
+                let line = out.trim_end_matches(|c: char| c.is_ascii_whitespace() || c == '\x0b');
+                pred(line)
+            })
+            .map(|row| row + 1)
+    }
+
     /// Rows `range` of tmux's grid as [`PaneTerm::row`] gives them, each
     /// stepped to from the one before (see [`row_ref_near`]): reading all
     /// of a long history this way costs a page-list step per row, not a
@@ -1826,6 +1845,75 @@ fn plain_cells(
         cell_styles(row_ref, raw, row.is_styled().unwrap_or(true), styles);
     }
     Some(wrapped)
+}
+
+fn visible_text<'t>(
+    term: &'t PaneTerm,
+    pane: &PaneRows,
+    y: usize,
+    last: &mut LastRow<'t>,
+    raw: &mut Vec<libghostty_vt::screen::Cell>,
+    out: &mut String,
+) -> Option<()> {
+    out.clear();
+    let (at, walk) = pane.screen_row(y)?;
+    let row_ref = row_ref_stepped(&term.term, at, walk, last.as_ref())?;
+    let read = row_ref.row_cells(raw);
+    *last = Some((at, row_ref));
+    read.ok()?;
+    raw.truncate(pane.cols);
+    let used = raw
+        .iter()
+        .rposition(|cell| {
+            let bits = CellBits(cell.bits());
+            matches!(bits.content_tag(), CellContentTag::CodepointGrapheme)
+                || bits.codepoint() != 0
+                || bits.tab() != 0
+        })
+        .map_or(0, |x| x + 1);
+    let row_ref = &last.as_ref()?.1;
+    // [`whole_tabs`]: a tab the row's end cuts is blanks from there on.
+    let used = match raw[..used]
+        .iter()
+        .rposition(|cell| !matches!(CellBits(cell.bits()).tab(), 0 | TAB_CONTINUATION))
+    {
+        Some(x)
+            if x + usize::from(CellBits(raw[x].bits()).tab()) > raw.len()
+                && !(x == 0 && row_ref.row().ok()?.is_wrapped().ok()?) =>
+        {
+            x
+        }
+        _ => used,
+    };
+    for (x, raw_cell) in raw[..used].iter().enumerate() {
+        let cell = CellBits(raw_cell.bits());
+        match cell.tab() {
+            0 => {}
+            1..=32 => {
+                out.push('\t');
+                continue;
+            }
+            TAB_CONTINUATION => continue,
+            _ => return None,
+        }
+        if matches!(cell.wide(), CellWide::SpacerTail) {
+            continue;
+        }
+        if matches!(cell.content_tag(), CellContentTag::CodepointGrapheme) {
+            let grapheme = cell_text(&row_ref.with_x(u16::try_from(x).ok()?));
+            if grapheme.is_empty() {
+                out.push(' ');
+            } else {
+                out.push_str(&grapheme);
+            }
+            continue;
+        }
+        out.push(match cell.codepoint() {
+            0 => ' ',
+            cp => char::from_u32(cp).unwrap_or(' '),
+        });
+    }
+    Some(())
 }
 
 /// The codepoint of each of the cells `raw`, 0 for a blank, in `out`, when
@@ -3848,6 +3936,122 @@ mod tests {
             let mut t = PaneTerm::new(10, 4, 100);
             t.feed(feed.as_bytes());
             assert_eq!(flag_letters(&t).concat(), expected, "{name}");
+        }
+    }
+
+    #[test]
+    fn find_visible_returns_1_based_index_and_stops_early() {
+        let mut t = PaneTerm::new(20, 4, 100);
+        t.feed(b"hist1\r\nhist2\r\nvis1\r\nvis2\r\nvis3\r\nvis4");
+        assert!(t.history_size() >= 2);
+
+        let mut seen = Vec::new();
+        let hit = t.find_visible(|line| {
+            seen.push(line.to_owned());
+            line == "vis2"
+        });
+        assert_eq!(hit, Some(2));
+        assert_eq!(seen, vec!["vis1", "vis2"]);
+
+        // History rows are never searched.
+        assert_eq!(t.find_visible(|line| line.contains("hist")), None);
+    }
+
+    #[test]
+    fn find_visible_preserves_nbsp_and_strips_ascii_ws() {
+        let mut t = PaneTerm::new(20, 4, 100);
+        t.feed("a\u{a0}   \r\nb\t \r\nc\x1b[44m  \x1b[md\x1b[44m  \x1b[m".as_bytes());
+        let mut lines = Vec::new();
+        assert_eq!(
+            t.find_visible(|s| {
+                lines.push(s.to_owned());
+                false
+            }),
+            None
+        );
+        assert_eq!(lines[0], "a\u{a0}");
+        assert_eq!(lines[1], "b");
+        assert_eq!(lines[2], "c  d");
+        assert_eq!(lines[3], "");
+    }
+
+    #[test]
+    fn find_visible_matches_row_text_across_features_and_resizes() {
+        let ws = |c: char| c.is_ascii_whitespace() || c == '\x0b';
+        let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+        let mut next = |n: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            usize::try_from(seed % n as u64).unwrap()
+        };
+        let chunks = [
+            "a",
+            "b",
+            "hello world ",
+            "\t",
+            "\r\n",
+            "\n",
+            "\r",
+            "\u{e9}",
+            "\u{4f60}\u{597d}",
+            "e\u{301}",
+            "\u{1f469}\u{200d}\u{1f4bb}",
+            "\u{1f1f8}\u{1f1ea}",
+            "\x1b[31m",
+            "\x1b[44m",
+            "\x1b[m",
+            "\x1b[K",
+            "\x1b[1K",
+            "\x1b[2J",
+            "\x1b[H",
+            "\x1b[5;7H",
+            "\x1b[3P",
+            "\x1b[4@",
+            "\x1b[2L",
+            "\x1b[1M",
+            "\x1b(0qqxx",
+            "\x1b(B",
+            "\x1b[?1049h",
+            "\x1b[?1049l",
+            "\x1b[3X",
+            "\x1b[5C",
+            "\x1b[2D",
+            "\x1b[A",
+            "\x1b]8;;http://x\x1b\\L\x1b]8;;\x1b\\",
+            "\x1b]133;A\x07",
+            "   ",
+            "\u{a0}",
+            "\x0b",
+        ];
+        for _ in 0..500 {
+            let cols = u16::try_from(5 + next(40)).unwrap();
+            let rows = u16::try_from(2 + next(9)).unwrap();
+            let mut t = PaneTerm::new(cols, rows, 100);
+            for _ in 0..10 {
+                for _ in 0..next(40) {
+                    t.feed(chunks[next(chunks.len())].as_bytes());
+                }
+                if next(3) == 0 {
+                    let c = u16::try_from(3 + next(50)).unwrap();
+                    let r = u16::try_from(2 + next(9)).unwrap();
+                    t.resize(c, r);
+                }
+                let mut fast = Vec::new();
+                assert_eq!(
+                    t.find_visible(|s| {
+                        fast.push(s.to_owned());
+                        false
+                    }),
+                    None
+                );
+                let p = PaneRows::of(&t);
+                assert_eq!(fast.len(), p.rows);
+                for (y, got) in fast.iter().enumerate() {
+                    let want = t.row(p.hsize + y).text();
+                    assert_eq!(got.as_str(), want.trim_end_matches(ws));
+                }
+            }
         }
     }
 }

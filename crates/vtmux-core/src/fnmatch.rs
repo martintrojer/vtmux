@@ -133,6 +133,129 @@ fn item_matches(item: &Item, c: char, icase: bool, wide: bool) -> bool {
     }
 }
 
+/// A compiled pattern: [`matches`] over many texts.
+pub struct Glob {
+    /// `*literal*`, matched by a substring search.
+    literal: Option<String>,
+    wide: Option<Vec<Token>>,
+    bytes: Vec<Token>,
+    ascii: bool,
+    icase: bool,
+}
+
+impl Glob {
+    #[must_use]
+    pub fn new(pattern: &str, icase: bool) -> Self {
+        use crate::rawstr::{c_str, is_utf8, to_bytes};
+        let pattern = c_str(pattern);
+        let utf8 = is_utf8(pattern);
+        let literal = pattern
+            .strip_prefix('*')
+            .and_then(|p| p.strip_suffix('*'))
+            .filter(|p| !icase && utf8 && !p.contains(['*', '?', '[', '\\', '\0']))
+            .map(str::to_owned);
+        Self {
+            literal,
+            wide: utf8.then(|| tokenize(&pattern.chars().collect::<Vec<_>>())),
+            bytes: tokenize(
+                &to_bytes(pattern)
+                    .iter()
+                    .copied()
+                    .map(char::from)
+                    .collect::<Vec<_>>(),
+            ),
+            ascii: pattern.is_ascii() && utf8,
+            icase,
+        }
+    }
+
+    #[must_use]
+    pub fn matches(&self, text: &str) -> bool {
+        use crate::rawstr::{c_str, is_utf8, to_bytes};
+        let text = c_str(text);
+        if let Some(l) = &self.literal
+            && !text.contains('\0')
+        {
+            return text.contains(l.as_str());
+        }
+        let utf8 = is_utf8(text);
+        if let Some(wide) = &self.wide
+            && utf8
+        {
+            if greedy(wide, text.chars(), self.icase, true) {
+                return true;
+            }
+            // The byte pass reads ASCII as the wide one does.
+            if self.ascii && text.is_ascii() {
+                return false;
+            }
+        }
+        greedy(
+            &self.bytes,
+            to_bytes(text).iter().copied().map(char::from),
+            self.icase,
+            false,
+        )
+    }
+}
+
+/// Every token but a star takes exactly one character, so going back to the
+/// last star alone is exact.
+fn greedy(
+    tokens: &[Token],
+    mut text: impl Iterator<Item = char> + Clone,
+    icase: bool,
+    wide: bool,
+) -> bool {
+    let mut at = 0;
+    let mut back: Option<(usize, _)> = None;
+    loop {
+        if matches!(tokens.get(at), Some(Token::Star)) {
+            at += 1;
+            if at == tokens.len() {
+                return true;
+            }
+            back = Some((at, text.clone()));
+            continue;
+        }
+        let Some(c) = text.next() else {
+            return at == tokens.len();
+        };
+        if tokens
+            .get(at)
+            .is_some_and(|t| token_matches(t, c, icase, wide))
+        {
+            at += 1;
+            continue;
+        }
+        let Some((star, from)) = &mut back else {
+            return false;
+        };
+        from.next();
+        at = *star;
+        text = from.clone();
+    }
+}
+
+fn token_matches(token: &Token, c: char, icase: bool, wide: bool) -> bool {
+    match token {
+        Token::Literal(a) => *a == c || (icase && fold(*a, icase, wide) == fold(c, icase, wide)),
+        Token::Any => true,
+        Token::Bracket { negated, items } => {
+            let hit = items.iter().find_map(|item| match item {
+                Item::Fail => Some(false),
+                item => item_matches(item, c, icase, wide).then_some(true),
+            });
+            match hit {
+                Some(true) => !*negated,
+                Some(false) => false,
+                None => *negated,
+            }
+        }
+        Token::Fail | Token::Star => false,
+    }
+}
+
 fn tokenize(pattern: &[char]) -> Vec<Token> {
     let mut tokens = Vec::new();
     let mut at = 0;
@@ -244,6 +367,96 @@ mod tests {
                 expected,
                 "{pattern:?}, {text:?}, i={icase}"
             );
+            assert_eq!(
+                Glob::new(pattern, icase).matches(text),
+                expected,
+                "glob {pattern:?}, {text:?}, i={icase}"
+            );
+        }
+    }
+
+    #[test]
+    fn glob_utf8_and_case_edges() {
+        // `??` must still match two-byte UTF-8 `é` via the byte fallback pass.
+        for icase in [false, true] {
+            let g = Glob::new("??", icase);
+            assert!(g.matches("\u{e9}"));
+            assert_eq!(g.matches("\u{e9}"), matches("??", "\u{e9}", icase));
+
+            let g = Glob::new("*??*", icase);
+            assert!(g.matches("x\u{e9}y"));
+            assert_eq!(g.matches("x\u{e9}y"), matches("*??*", "x\u{e9}y", icase));
+        }
+
+        // Case-sensitive literal shortcut vs case-insensitive folding.
+        assert!(Glob::new("*foo*", false).matches("barfoobaz"));
+        assert!(!Glob::new("*foo*", false).matches("barFOObaz"));
+        assert!(Glob::new("*foo*", true).matches("barFOObaz"));
+        assert!(Glob::new("*\u{e9}*", true).matches("x\u{c9}y"));
+        assert!(!Glob::new("*\u{e9}*", false).matches("x\u{c9}y"));
+    }
+
+    #[test]
+    fn glob_matches_random_patterns() {
+        let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+        let mut next = |n: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            usize::try_from(seed % n as u64).unwrap()
+        };
+        let pat_parts = [
+            "*",
+            "?",
+            "a",
+            "b",
+            "A",
+            "\u{e9}",
+            "\u{c9}",
+            "[ab]",
+            "[!a]",
+            "[a-",
+            "]",
+            "[[:upper:]]",
+            "\\",
+            "\u{4f60}",
+            "[\u{e9}-\u{ff}]",
+            "\0\u{10ffc3}",
+            "\0\u{10ffa9}",
+        ];
+        let txt_parts = [
+            "a",
+            "b",
+            "A",
+            "B",
+            "\u{e9}",
+            "\u{c9}",
+            "\u{4f60}",
+            "]",
+            "-",
+            "[",
+            "\0\u{10ffc3}",
+            "\0\u{10ffa9}",
+            " ",
+        ];
+        for i in 0..50_000 {
+            let mut pat: String = (0..next(6))
+                .map(|_| pat_parts[next(pat_parts.len())])
+                .collect();
+            if i % 2 == 0 {
+                pat = format!("*{pat}*");
+            }
+            let text: String = (0..next(9))
+                .map(|_| txt_parts[next(txt_parts.len())])
+                .collect();
+            for icase in [false, true] {
+                let want = matches(&pat, &text, icase);
+                assert_eq!(
+                    Glob::new(&pat, icase).matches(&text),
+                    want,
+                    "{pat:?} {text:?} i={icase}"
+                );
+            }
         }
     }
 }
