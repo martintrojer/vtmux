@@ -1317,7 +1317,10 @@ impl PaneTerm {
             sync: self.sync.hold.as_ref().map(|(held, since)| {
                 let left = (*since + super::SYNC_TIMEOUT)
                     .saturating_duration_since(std::time::Instant::now());
-                ((*held.screen).clone(), left)
+                let screen = held
+                    .as_ref()
+                    .map_or_else(|| self.screen().shared(), |held| Rc::clone(&held.screen));
+                ((*screen).clone(), left)
             }),
             links: self.scan.links.state(),
             inband_resize: self.inband_resize_granted(),
@@ -1494,10 +1497,10 @@ impl PaneTerm {
             let rows = usize::from(screen.rows);
             let stamps: Rc<[u64]> = (0..rows).map(|_| crate::snapshot::fresh_stamp()).collect();
             self.sync.hold = Some((
-                HeldScreen {
+                Some(HeldScreen {
                     screen: Rc::new(screen.clone()),
                     stamps,
-                },
+                }),
                 since,
             ));
         }
