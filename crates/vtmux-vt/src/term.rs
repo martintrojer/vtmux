@@ -3431,6 +3431,13 @@ impl PaneTerm {
         }
     }
 
+    /// Whether synchronized output ended since the last
+    /// [`Self::take_sync_flush`].
+    #[must_use]
+    pub fn has_sync_flush(&self) -> bool {
+        self.sync.ended.is_some()
+    }
+
     /// `screen_write_flush_dirty` (screen-write.c:1267-1290): when
     /// synchronized output ends, the lines written under it are drawn
     /// whole, not as a diff. Per visible row, whether it changed since the

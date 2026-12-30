@@ -358,6 +358,11 @@ pub struct WindowCache {
     /// What the last frame was drawn from, when it was a plain one (see
     /// [`PlainFrame`]); `None` otherwise.
     pub plain: std::cell::Cell<Option<PlainFrame>>,
+    /// Whether the last window drawing expanded a format-valued style
+    /// option (`#{...}`), such as `window-style` or `window-active-style`.
+    /// When `true`, idle-bystander skipping is disabled so format
+    /// conditions (e.g. `#{pane_current_command}`) keep updating.
+    pub format_style: std::cell::Cell<bool>,
     /// Each pane's border status line ranges as last drawn
     /// (`wp->border_status_line.ranges`), for the mouse.
     pub border_ranges: std::cell::RefCell<
@@ -367,6 +372,10 @@ pub struct WindowCache {
     /// to tell the skip from the compositor's own empty diff.
     #[cfg(test)]
     pub skipped: std::cell::Cell<u32>,
+    /// Bystander clients skipped before drawing on a pane-output-only turn,
+    /// for tests to verify zero redundant rendering of idle clients.
+    #[cfg(test)]
+    pub bystander_skipped: std::cell::Cell<u32>,
     /// Drawings this client took from another ([`share`]), frames it drew
     /// and found another's, and plain frames it took without drawing them.
     #[cfg(test)]
