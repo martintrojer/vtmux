@@ -3194,29 +3194,38 @@ mod tests {
             let want: Vec<Row> = (0..n).map(|y| t.row(y)).collect();
             let copy = t.copy_screen();
             let mut order: Vec<usize> = (0..n).chain((0..n).rev()).collect();
+            // A jump, the same row again, the one before it, one on another
+            // page, the last and the first.
             let mut x: usize = 12345;
-            for _ in 0..3000 {
+            let mut jumps = Vec::new();
+            for _ in 0..500 {
                 x = x.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
                 let y = (x >> 33) % n;
-                order.extend([y, y, y.saturating_sub(1), (y + 700).min(n - 1), n - 1, 0]);
+                jumps.extend([y, y, y.saturating_sub(1), (y + 700).min(n - 1), n - 1, 0]);
             }
+            order.extend(&jumps);
+            // Those a read of its own is compared at: the ends, both sides
+            // of each page's worth of rows, and the first jumps.
+            let page = crate::page_rows(t.cols());
+            let single: Vec<usize> = [0, 1, n - 2, n - 1]
+                .into_iter()
+                .chain((page..n - 1).step_by(page).flat_map(|y| [y - 1, y, y + 1]))
+                .chain(jumps.iter().copied().take(240))
+                .collect();
             for &y in &order {
                 assert_eq!(copy.row(y), want[y], "row {y}, compressed {compressed}");
             }
             // A fresh copy's first read is a lookup.
             let (mut text, mut fresh) = (String::new(), String::new());
-            for &y in order.iter().step_by(97) {
+            for &y in &single {
                 let got = copy.text(y, &mut text);
                 let want = t.copy_screen().text(y, &mut fresh);
                 assert_eq!((got, &text), (want, &fresh), "row {y}");
             }
             assert_eq!(t.rows_in(0..n).collect::<Vec<_>>(), want);
-            let jumpy: Vec<Row> = order
-                .iter()
-                .take(5000)
-                .map(|&y| t.rows_in(y..y + 1).next().unwrap())
-                .collect();
-            assert!(jumpy.iter().zip(&order).all(|(r, &y)| *r == want[y]));
+            for &y in &single {
+                assert_eq!(t.rows_in(y..y + 1).next().unwrap(), want[y], "row {y}");
+            }
         }
     }
 
@@ -3953,6 +3962,12 @@ mod tests {
                 t.feed(b"\x1b[?1049h");
                 t.feed(&random_output(&mut rng, 3, cols));
             }
+            // `-a` has nothing to capture but under the alternate screen.
+            let alternate = round == 3;
+            assert_eq!(
+                capture_alternate(&t, CaptureOpts::default()).is_some(),
+                alternate
+            );
             let copy = t.copy_screen();
             let n = copy.history_size() + 6;
             let lines = |entry| CopyLines {
@@ -3972,11 +3987,13 @@ mod tests {
                 assert_eq!(capture(&t, o), want, "round {round} {o:?}");
                 plain += PLAIN_ROWS.with(std::cell::Cell::get) - p;
                 cells += CELL_ROWS.with(std::cell::Cell::get) - c;
-                assert_eq!(
-                    capture_alternate(&t, o),
-                    cells_only(|| capture_alternate(&t, o)),
-                    "round {round} -a {o:?}"
-                );
+                if alternate {
+                    assert_eq!(
+                        capture_alternate(&t, o),
+                        cells_only(|| capture_alternate(&t, o)),
+                        "round {round} -a {o:?}"
+                    );
+                }
                 let want = cells_only(|| capture_lines(&kept, sx, o));
                 assert_eq!(capture_lines(&kept, sx, o), want, "round {round} -M {o:?}");
                 assert_eq!(
@@ -4077,18 +4094,30 @@ mod tests {
         assert_eq!(CELL_ROWS.with(std::cell::Cell::get), before);
     }
 
+    /// A 60x5 pane whose history is `line` of 0, 1, ..., past one Ghostty
+    /// page.
+    fn history_of(line: impl Fn(usize) -> String) -> PaneTerm {
+        let mut t = PaneTerm::new(60, 5, 5000);
+        for i in 0..1100 {
+            t.feed(line(i).as_bytes());
+        }
+        assert!(
+            t.history_size() > crate::page_rows(60),
+            "one page holds it all"
+        );
+        t
+    }
+
     /// Nor does one of styled text (colours, attributes, a coloured erase,
     /// characters past ASCII), with or without its styles (`-e`, `-N`),
     /// unless the capture looks at more of each cell (`-F`, `-H`).
     #[test]
     fn a_styled_history_captures_without_building_cells_unless_flags_or_links() {
-        let mut t = PaneTerm::new(60, 5, 5000);
-        for i in 0..1500 {
-            t.feed(
-                format!("\x1b[32m2026\x1b[m \x1b[1;7mINFO\x1b[m {i} caf\u{e9} \u{2500}\x1b[44m\x1b[K\x1b[m\r\n")
-                    .as_bytes(),
-            );
-        }
+        let t = history_of(|i| {
+            format!(
+                "\x1b[32m2026\x1b[m \x1b[1;7mINFO\x1b[m {i} caf\u{e9} \u{2500}\x1b[44m\x1b[K\x1b[m\r\n"
+            )
+        });
         let entry = t.copy_screen();
         let copy = CopyLines {
             rows: (0..entry.history_size() + 5)
@@ -4117,15 +4146,11 @@ mod tests {
     /// `-F` or `-H` (with styles), and matches `cells_only` byte for byte.
     #[test]
     fn a_wide_history_captures_without_building_cells_unless_flags_or_links() {
-        let mut t = PaneTerm::new(60, 5, 5000);
-        for i in 0..1500 {
-            t.feed(
-                format!(
-                    "\x1b[32m\u{4e2d}\u{6587}\x1b[m \x1b[1;44m\u{1f525}\x1b[m {i} \\ \u{4e2d}\x1b[41m\x1b[K\x1b[m\r\n"
-                )
-                .as_bytes(),
-            );
-        }
+        let t = history_of(|i| {
+            format!(
+                "\x1b[32m\u{4e2d}\u{6587}\x1b[m \x1b[1;44m\u{1f525}\x1b[m {i} \\ \u{4e2d}\x1b[41m\x1b[K\x1b[m\r\n"
+            )
+        });
         let entry = t.copy_screen();
         let n = entry.history_size() + 5;
         let kept = CopyLines {

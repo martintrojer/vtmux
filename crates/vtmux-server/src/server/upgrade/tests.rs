@@ -323,7 +323,10 @@ fn history_goes_in_ghosttys_form_only_to_the_same_patch_stack() {
     // Session `h`'s pane, the newest.
     let pane = *server.model.panes.keys().max().unwrap();
     let term = &mut server.model.panes.get_mut(&pane).unwrap().term;
-    for i in 0..8000 {
+    // Five pages: four and more full ones above the one the screen is in.
+    let page_rows = vtmux_vt::page_rows(80);
+    let lines = 5 * page_rows;
+    for i in 0..lines {
         let line = format!(
             "\x1b[3{}m{i:05}\x1b[m line {}\r\n",
             i % 8,
@@ -338,7 +341,9 @@ fn history_goes_in_ghosttys_form_only_to_the_same_patch_stack() {
         ..CaptureOpts::default()
     };
     let shown = capture(term, all);
-    let page_rows = u32::try_from(vtmux_vt::page_rows(80)).unwrap();
+    let page_rows = u32::try_from(page_rows).unwrap();
+    // All but the screen's rows, whose last is the empty one after them.
+    let in_history = u32::try_from(lines).unwrap() - 23;
     let other = script(
         &dir,
         "other",
@@ -368,13 +373,13 @@ fn history_goes_in_ghosttys_form_only_to_the_same_patch_stack() {
             // All but the page the screen starts in, which Ghostty keeps
             // resident.
             assert!(
-                blobs > 10 && rows < page_rows,
+                blobs >= 4 && rows < page_rows,
                 "{binary:?}: {blobs} blobs, {rows} rows"
             );
             assert!(needs && s.meta.ghostty_patches == PATCH_STACK);
         } else {
             assert!(
-                blobs == 0 && rows > 7_900,
+                blobs == 0 && rows == in_history,
                 "{binary:?}: {blobs} blobs, {rows} rows"
             );
             assert!(!needs, "{:?}", s.meta.requires);
@@ -487,84 +492,113 @@ fn commands_after_the_upgrade_in_its_queue_refuse_it() {
 /// yet, so they go back to the client's input, which the snapshot carries
 /// for the image that serves next, and a refused or failed upgrade reads
 /// them again. (Before: refused with `keys pressed meanwhile after
-/// vtmux-upgrade would not run`.)
+/// vtmux-upgrade would not run`.) Each case has a client of its own:
+/// - a bound key, whose binding runs once the exec has failed;
+/// - a bracketed paste, back whole, its marks as the bytes they came in, the
+///   decoder's paste where the keys run so far left it;
+/// - an extended key too long for tmux's parser (tty-keys.c:1117-1126,
+///   `tmp[64]`), back as the keys it decodes as, M-[ and text, each a frame
+///   of its own;
+/// - a key whose bytes are longer than a frame of at most `GIVE_BACK_CHUNK`
+///   (no decoder makes one), here even than `MAX_FRAME`: dropped, and the
+///   upgrade encodes the rest without a panic.
 #[test]
 fn keys_typed_after_a_bound_upgrade_do_not_refuse_it() {
     let (mut server, dir) = setup("keys");
     let binary = passing(&dir);
-    let b = binary.to_str().unwrap();
-    let bind = format!("vtmux-upgrade -b {b}");
+    let bind = format!("vtmux-upgrade -b {}", binary.to_str().unwrap());
     for words in [
         ["bind", "-n", "F5", &bind].as_slice(),
         &["bind", "-n", "x", "set", "-g", "@x", "ran"],
     ] {
         st::ok(&mut server, &dir, words);
     }
-    let (term, _peer) = st::attach(&mut server, &dir, "a", &[]);
-    // F5 and `x` in one read: both are queued before the binding runs.
-    server.on_client_input(term, b"\x1b[15~x").unwrap();
-    until_exec(&mut server);
-    // The exec was reached (the recorder fails it) with the key in the
-    // client's input, which the snapshot carries.
-    let exec = execs().pop().expect("the upgrade was not refused");
-    let s = snap::decode(&exec.bytes).unwrap();
-    let client = s
-        .clients
-        .iter()
-        .find(|c| usize::try_from(c.id) == Ok(term.0))
-        .unwrap();
-    let frame =
-        vtmux_core::protocol::encode(&vtmux_core::protocol::ClientMsg::Input(b"x".to_vec()))
+    let frames = |keys: &[&[u8]]| -> Vec<u8> {
+        keys.iter()
+            .flat_map(|k| {
+                let input = vtmux_core::protocol::ClientMsg::Input(k.to_vec());
+                vtmux_core::protocol::encode(&input).unwrap()
+            })
+            .collect()
+    };
+    // `type_keys` on a client of its own, F5 first: that client as the one
+    // snapshot the exec got has it.
+    let given_back = |server: &mut Server, type_keys: &dyn Fn(&mut Server, ClientId)| {
+        let (term, _peer) = st::attach(server, &dir, "a", &[]);
+        type_keys(server, term);
+        until_exec(server);
+        let mut execs = execs();
+        assert_eq!(execs.len(), 1, "the upgrade was refused");
+        let s = snap::decode(&execs.remove(0).bytes).unwrap();
+        // The exec failed: the server serves on.
+        assert!(server.upgrade.pending.is_none());
+        let client = s
+            .clients
+            .into_iter()
+            .find(|c| usize::try_from(c.id) == Ok(term.0))
             .unwrap();
-    assert_eq!(client.inbuf, frame);
-    // The exec failed: the server serves on and reads the key, which runs
-    // its binding.
-    assert!(server.upgrade.pending.is_none());
+        (term, client)
+    };
+
+    let (term, client) = given_back(&mut server, &|server, term| {
+        server.on_client_input(term, b"\x1b[15~x").unwrap();
+    });
+    assert_eq!(client.inbuf, frames(&[b"x"]));
+    // The server reads the key, which runs its binding.
     let shown = st::run(&mut server, &dir, &["show", "-gv", "@x"]);
     assert!(shown.contains("\nran\n"), "{shown}");
-    drop(server);
-    std::fs::remove_dir_all(dir).unwrap();
-}
+    server.drop_client(term);
 
-/// A bracketed paste typed behind a key bound to `vtmux-upgrade` (the same
-/// read) goes back to the client's input whole, its marks as the bytes
-/// they came in, and does not refuse the upgrade; the decoder's paste is
-/// back to where the keys run so far left it. (Before: refused with `keys
-/// pressed meanwhile after vtmux-upgrade would not run`.)
-#[test]
-fn a_paste_typed_after_a_bound_upgrade_goes_back_whole() {
-    let (mut server, dir) = setup("paste");
-    let binary = passing(&dir);
-    let bind = format!("vtmux-upgrade -b {}", binary.to_str().unwrap());
-    st::ok(&mut server, &dir, &["bind", "-n", "F5", &bind]);
-    let (term, _peer) = st::attach(&mut server, &dir, "a", &[]);
-    server
-        .on_client_input(term, b"\x1b[15~\x1b[200~xa\x1b[201~y\x1b[200~p")
-        .unwrap();
-    until_exec(&mut server);
-    let exec = execs().pop().expect("the upgrade was not refused");
-    let s = snap::decode(&exec.bytes).unwrap();
-    let client = s
-        .clients
-        .iter()
-        .find(|c| usize::try_from(c.id) == Ok(term.0))
-        .unwrap();
-    let frames: Vec<u8> = [
-        &b"\x1b[200~"[..],
-        b"x",
-        b"a",
-        b"\x1b[201~",
-        b"y",
-        b"\x1b[200~",
-        b"p",
-    ]
-    .iter()
-    .flat_map(|k| {
-        vtmux_core::protocol::encode(&vtmux_core::protocol::ClientMsg::Input(k.to_vec())).unwrap()
-    })
-    .collect();
-    assert_eq!(client.inbuf, frames);
+    let (term, client) = given_back(&mut server, &|server, term| {
+        server
+            .on_client_input(term, b"\x1b[15~\x1b[200~xa\x1b[201~y\x1b[200~p")
+            .unwrap();
+    });
+    assert_eq!(
+        client.inbuf,
+        frames(&[
+            b"\x1b[200~",
+            b"x",
+            b"a",
+            b"\x1b[201~",
+            b"y",
+            b"\x1b[200~",
+            b"p"
+        ])
+    );
     assert!(!client.pasting, "the paste starts again from its mark");
+    server.drop_client(term);
+
+    let zeros = [b'0'; 100];
+    let (term, client) = given_back(&mut server, &|server, term| {
+        let typed = [&b"\x1b[15~\x1b["[..], &zeros, b"97;5u"].concat();
+        server.on_client_input(term, &typed).unwrap();
+    });
+    let mut keys: Vec<&[u8]> = vec![b"\x1b["];
+    keys.extend(zeros.chunks(1));
+    keys.extend(b"97;5u".chunks(1));
+    assert_eq!(client.inbuf, frames(&keys));
+    assert_eq!(client.given_back_keys, 1 + 100 + 5);
+    server.drop_client(term);
+
+    let (_, client) = given_back(&mut server, &|server, term| {
+        server.on_client_input(term, b"\x1b[15~").unwrap();
+        for (c, raw) in [
+            ('a', vec![b'a'; vtmux_core::protocol::MAX_FRAME + 1]),
+            ('b', b"b".to_vec()),
+        ] {
+            let key = crate::keys::Key {
+                base: crate::keys::Base::Char(c),
+                ctrl: false,
+                meta: false,
+                shift: false,
+                esc_prefix: false,
+            };
+            server.handle_key0(term, crate::key_dispatch::KeyKind::Key(key, raw), None);
+        }
+    });
+    assert_eq!(client.inbuf, frames(&[b"b"]));
+    assert_eq!(client.given_back_keys, 1);
     drop(server);
     std::fs::remove_dir_all(dir).unwrap();
 }
@@ -599,40 +633,6 @@ fn keys_given_back_stay_ahead_of_bytes_the_decoder_holds() {
         [input(b"a"), input(b"b"), input(b"\x1b")].concat()
     );
     assert_eq!((client.given_back_keys, client.given_back_held), (2, 1));
-    drop(server);
-    std::fs::remove_dir_all(dir).unwrap();
-}
-
-/// An extended key too long for tmux's parser (tty-keys.c:1117-1126,
-/// `tmp[64]`) typed behind a bound upgrade goes back as the keys it
-/// decodes as, M-[ and text, each a frame of its own.
-#[test]
-fn an_oversized_key_typed_after_a_bound_upgrade_goes_back_as_text() {
-    let (mut server, dir) = setup("long");
-    let binary = passing(&dir);
-    let bind = format!("vtmux-upgrade -b {}", binary.to_str().unwrap());
-    st::ok(&mut server, &dir, &["bind", "-n", "F5", &bind]);
-    let (term, _peer) = st::attach(&mut server, &dir, "a", &[]);
-    let zeros = [b'0'; 100];
-    let typed = [&b"\x1b[15~\x1b["[..], &zeros, b"97;5u"].concat();
-    server.on_client_input(term, &typed).unwrap();
-    until_exec(&mut server);
-    let exec = execs().pop().expect("the upgrade was not refused");
-    let s = snap::decode(&exec.bytes).unwrap();
-    let client = s
-        .clients
-        .iter()
-        .find(|c| usize::try_from(c.id) == Ok(term.0))
-        .unwrap();
-    let input = |b: &[u8]| {
-        vtmux_core::protocol::encode(&vtmux_core::protocol::ClientMsg::Input(b.to_vec())).unwrap()
-    };
-    let mut want = input(b"\x1b[");
-    for b in zeros.iter().chain(b"97;5u") {
-        want.extend(input(&[*b]));
-    }
-    assert_eq!(client.inbuf, want);
-    assert_eq!(client.given_back_keys, 1 + 100 + 5);
     drop(server);
     std::fs::remove_dir_all(dir).unwrap();
 }
@@ -784,19 +784,6 @@ fn an_upgrade_whose_requester_went_is_dropped() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
-/// An attached client is carried: its socket is kept across the exec.
-#[test]
-fn attached_clients_are_kept_across_the_exec() {
-    let (mut server, dir) = setup("attached");
-    let (term, _term_peer) = st::attach(&mut server, &dir, "a", &[]);
-    let (_id, _peer) = handshake(&mut server, &passing(&dir));
-    turns(&mut server, Instant::now());
-    let exec = execs().pop().expect("exec");
-    let fd = server.clients[&term].stream.as_raw_fd();
-    assert!(exec.keep.contains(&fd));
-    std::fs::remove_dir_all(dir).unwrap();
-}
-
 /// The command runs a binary as the server's owner: a read-only client
 /// may not run it, whether as a command (the read-only gate) or as a
 /// control client's line (which the gate skips).
@@ -895,15 +882,11 @@ fn the_binary_path_is_cleaned_lexically() {
     let bin = passing(&dir);
     let link = dir.join("link");
     std::os::unix::fs::symlink(&bin, &link).unwrap();
-    for (given, want) in [
-        (dir.join("./sub/../pass"), bin.clone()),
-        // Relative: from the requester's directory.
-        (PathBuf::from("./sub/../pass"), bin.clone()),
-        (dir.join("./link"), link.clone()),
-    ] {
-        upgrade(&mut server, &dir, &given);
-        assert_eq!(execs().pop().expect("exec").binary, want, "{given:?}");
-    }
+    // Cleaned before it is looked up (there is no `sub`), the link kept. A
+    // relative `-b` is the real server's test (`tests/upgrade.rs`,
+    // `the_binary_upgraded_onto_shows_as_a_clean_path_in_argv0`).
+    upgrade(&mut server, &dir, &dir.join("./sub/../link"));
+    assert_eq!(execs().pop().expect("exec").binary, link);
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -1122,12 +1105,16 @@ fn a_client_lost_during_the_notice_is_dropped_after_the_exec() {
     let (mut server, dir) = setup("lostnotice");
     let (f, mut f_peer) = attach_as(&mut server, &dir, "a", "/dev/f", true);
     let _ = st::messages(&mut server, f, &mut f_peer);
+    let (well, _well_peer) = attach_as(&mut server, &dir, "a", "/dev/g", true);
+    let well_fd = server.clients[&well].stream.as_raw_fd();
     let fd = server.clients[&f].stream.as_raw_fd();
     drop(f_peer);
     closed(&server, f);
     upgrade(&mut server, &dir, &passing(&dir));
     let exec = execs().pop().expect("exec");
     assert!(exec.keep.contains(&fd));
+    // An attached client is carried: its socket is kept across the exec.
+    assert!(exec.keep.contains(&well_fd));
     assert_eq!(exec.closed, [] as [RawFd; 0]);
     server.exit_timers(Instant::now());
     assert!(
@@ -1873,7 +1860,9 @@ fn the_server_serves_while_the_dry_run_runs_and_the_exec_gets_what_changed() {
 /// pane printing through the dry run, `control_clients_stream_on_...`
 /// found it), then an auto-hide scrollbar shown, then a program granted
 /// mode 2048 (D31): four dry runs, one exec of the last snapshot, one
-/// notice.
+/// notice. One checked counts for every later snapshot of the upgrade: the
+/// scrollbar hidden meanwhile and shown again costs no fifth dry run (the
+/// bound of [`super::resume::CHECK_ROUNDS`] holds).
 #[test]
 fn a_feature_needed_since_the_dry_run_gets_a_dry_run_of_its_own() {
     use crate::snapshot_term::ghostty_pages_requirement;
@@ -1892,11 +1881,13 @@ fn a_feature_needed_since_the_dry_run_gets_a_dry_run_of_its_own() {
     server.model.panes.get_mut(&p).unwrap().sb.visible = true;
     release(&dir, 2);
     started(&mut server, &dir, 3);
+    server.model.panes.get_mut(&p).unwrap().sb.visible = false;
     let term = &mut server.model.panes.get_mut(&p).unwrap().term;
     term.set_inband_resize(true);
     term.feed(b"\x1b[?2048h");
     release(&dir, 3);
     started(&mut server, &dir, 4);
+    server.model.panes.get_mut(&p).unwrap().sb.visible = true;
     assert!(execs().is_empty() && notices(&mut server, f, &mut f_peer).is_empty());
     release(&dir, 4);
     turns(&mut server, Instant::now());
@@ -1952,45 +1943,6 @@ fn an_exec_that_returns_puts_the_editors_file_back() {
     let mode = std::fs::metadata(&path).unwrap().permissions().mode();
     assert_eq!(mode & 0o777, 0o600);
     server.model.panes.get_mut(&p).unwrap().editor = None;
-    std::fs::remove_dir_all(dir).unwrap();
-}
-
-/// A feature one dry run checked counts for every later snapshot of the
-/// upgrade: an auto-hide scrollbar shown, hidden and shown again costs
-/// no third dry run (the bound of [`super::resume::CHECK_ROUNDS`] holds).
-#[test]
-fn a_feature_checked_once_needs_no_dry_run_when_it_comes_back() {
-    let (mut server, dir) = setup("again");
-    let p = *server.model.panes.keys().next().unwrap();
-    server.model.panes.get_mut(&p).unwrap().sb.visible = true;
-    let (id, mut peer) = checking(&mut server, &dir);
-    server.model.panes.get_mut(&p).unwrap().sb.visible = false;
-    let term = &mut server.model.panes.get_mut(&p).unwrap().term;
-    term.set_inband_resize(true);
-    term.feed(b"\x1b[?2048h");
-    release(&dir, 1);
-    started(&mut server, &dir, 2);
-    server.model.panes.get_mut(&p).unwrap().sb.visible = true;
-    release(&dir, 2);
-    turns(&mut server, Instant::now());
-    let binary = dir.join("gated");
-    assert_eq!(
-        results(&mut server, id, &mut peer),
-        [(false, format!("{}: test exec", binary.display()))]
-    );
-    let s = snap::decode_for(
-        &execs().pop().expect("exec").bytes,
-        &crate::snapshot_term::reader_features(),
-    )
-    .unwrap();
-    assert!(
-        s.meta
-            .requires
-            .contains(&snap::SCROLLBAR_FEATURE.to_string()),
-        "{:?}",
-        s.meta.requires
-    );
-    assert_eq!(std::fs::read_to_string(dir.join("runs")).unwrap(), "x\nx\n");
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -2096,46 +2048,4 @@ fn a_re_attach_drops_the_notifications_queued_for_its_old_connection() {
         drop(server);
         std::fs::remove_dir_all(dir).unwrap();
     }
-}
-
-/// A key given back goes in one frame of its own, of at most
-/// `GIVE_BACK_CHUNK` bytes: one whose bytes are longer (no decoder makes
-/// one), here even than `MAX_FRAME`, is dropped, and the upgrade encodes
-/// the rest without a panic.
-#[test]
-fn a_key_longer_than_a_give_back_frame_is_dropped() {
-    let (mut server, dir) = setup("huge");
-    let binary = passing(&dir);
-    let bind = format!("vtmux-upgrade -b {}", binary.to_str().unwrap());
-    st::ok(&mut server, &dir, &["bind", "-n", "F5", &bind]);
-    let (term, _peer) = st::attach(&mut server, &dir, "a", &[]);
-    server.on_client_input(term, b"\x1b[15~").unwrap();
-    let key = |c| crate::keys::Key {
-        base: crate::keys::Base::Char(c),
-        ctrl: false,
-        meta: false,
-        shift: false,
-        esc_prefix: false,
-    };
-    for (c, raw) in [
-        ('a', vec![b'a'; vtmux_core::protocol::MAX_FRAME + 1]),
-        ('b', b"b".to_vec()),
-    ] {
-        server.handle_key0(term, crate::key_dispatch::KeyKind::Key(key(c), raw), None);
-    }
-    until_exec(&mut server);
-    let exec = execs().pop().expect("the upgrade was not refused");
-    let s = snap::decode(&exec.bytes).unwrap();
-    let client = s
-        .clients
-        .iter()
-        .find(|c| usize::try_from(c.id) == Ok(term.0))
-        .unwrap();
-    let input =
-        vtmux_core::protocol::encode(&vtmux_core::protocol::ClientMsg::Input(b"b".to_vec()))
-            .unwrap();
-    assert_eq!(client.inbuf, input);
-    assert_eq!(client.given_back_keys, 1);
-    drop(server);
-    std::fs::remove_dir_all(dir).unwrap();
 }

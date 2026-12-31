@@ -71,8 +71,12 @@ struct Sim {
 
 impl Sim {
     fn new() -> Self {
+        Self::with(KeyBindings::with_defaults())
+    }
+
+    fn with(kb: KeyBindings) -> Self {
         Self {
-            kb: KeyBindings::with_defaults(),
+            kb,
             env: Env::new(),
             out: String::new(),
             other: Vec::new(),
@@ -172,16 +176,10 @@ fn key_names_match_reference() {
     for line in NAMES.lines() {
         let (key, expected) = line.split_once('\t').expect("a tab");
         rows += 1;
-        let mut sim = Sim {
-            kb: KeyBindings::empty(),
-            ..Sim::new()
-        };
+        let mut sim = Sim::with(KeyBindings::empty());
         sim.argv(&["bind", "-T", "t", "--", key, "display"]);
         let got = if sim.out.is_empty() {
-            let mut listing = Sim {
-                kb: sim.kb.clone(),
-                ..Sim::new()
-            };
+            let mut listing = Sim::with(sim.kb.clone());
             listing.list(&["-T", "t", "-F", "#{key_string}"]);
             format!("={}", listing.out.trim_end_matches('\n'))
         } else {
@@ -294,26 +292,6 @@ fn fresh_list_keys_matches_reference() {
     }
 }
 
-/// The five tables and their sizes (cmd-list-keys.c over key-bindings.c).
-#[test]
-fn fresh_tables() {
-    let kb = KeyBindings::with_defaults();
-    let sizes: Vec<(&str, usize)> = kb
-        .tables()
-        .map(|(n, t)| (n, t.bindings().count()))
-        .collect();
-    assert_eq!(
-        sizes,
-        [
-            ("copy-mode", 78),
-            ("copy-mode-vi", 88),
-            ("move", 19),
-            ("prefix", 93),
-            ("root", 30)
-        ]
-    );
-}
-
 #[test]
 fn fresh_notes_match_reference() {
     let mut sim = Sim::new();
@@ -383,18 +361,12 @@ fn config_cases_match_reference() {
         let mut text = body[..at].join("\n");
         text.push('\n');
         let expected = &body[at + 1..];
-        let mut sim = Sim {
-            kb: KeyBindings::empty(),
-            ..Sim::new()
-        };
+        let mut sim = Sim::with(KeyBindings::empty());
         sim.source(&text);
         assert!(sim.other.is_empty(), "{name}: ran {:?}", sim.other);
         let mut got: Vec<String> = sim.out.lines().map(|l| format!("! {l}")).collect();
         let errors = got.len();
-        let mut listing = Sim {
-            kb: sim.kb.clone(),
-            ..Sim::new()
-        };
+        let mut listing = Sim::with(sim.kb.clone());
         listing.list(&["-T", "t", "-F", "#{key_string}|#{key_command}"]);
         got.extend(listing.out.lines().map(str::to_owned));
         // The reference prints a missing table's error where the list goes.

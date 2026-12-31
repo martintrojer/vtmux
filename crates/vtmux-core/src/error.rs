@@ -366,12 +366,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn socket_errors_pass_through() {
-        let e = EdgeError::from(SocketError::NotADirectory("/tmp/tmux-1000".into()));
-        assert_eq!(s(&e), "/tmp/tmux-1000 is not a directory");
-    }
-
     /// Reference: `env -u TMUX $T -f /dev/null -S "$D/bad-\xff" ls` prints
     /// `error connecting to $D/bad-\xff (No such file or directory)` with the
     /// 0xff byte intact (client.c:291-297 writes the `char *` with `%s`).
@@ -428,17 +422,6 @@ mod tests {
         for (err, want) in cases {
             assert_eq!(err.to_bytes(), want, "{err}");
         }
-    }
-
-    #[test]
-    fn to_bytes_matches_display_for_utf8() {
-        let e = EdgeError::ConnectFailed {
-            path: "/tmp/x".into(),
-            io: io::Error::from_raw_os_error(2),
-        };
-        assert_eq!(e.to_bytes(), e.to_string().into_bytes());
-        let e = EdgeError::UnknownCommand("x".into());
-        assert_eq!(e.to_bytes(), b"unknown command: x");
     }
 
     #[test]

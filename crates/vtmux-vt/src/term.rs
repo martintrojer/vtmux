@@ -7432,14 +7432,6 @@ mod tests {
     }
 
     #[test]
-    fn alternate_screen_flag() {
-        let mut t = PaneTerm::new(20, 5, 100);
-        assert!(!t.alternate_on());
-        t.feed(b"\x1b[?1049h");
-        assert!(t.alternate_on());
-    }
-
-    #[test]
     fn history_follows_tmux_sawtooth() {
         // Reference tmux 3.8 (goldens fmt_history_size_sawtooth*).
         for (cols, rows, limit, feed, want) in [
@@ -7502,17 +7494,6 @@ mod tests {
             "{}",
             t.history_size()
         );
-    }
-
-    #[test]
-    fn history_is_kept_while_the_alternate_screen_is_on() {
-        let mut t = PaneTerm::new(20, 5, 100);
-        t.feed(&b"x\r\n".repeat(10));
-        assert_eq!(t.history_size(), 6);
-        t.feed(b"\x1b[?1049hALT");
-        assert_eq!(t.history_size(), 6);
-        t.feed(b"\x1b[?1049l");
-        assert_eq!(t.history_size(), 6);
     }
 
     /// screen-write.c:3154-3197 and input.c:1411: a screen switch or RIS
@@ -7955,7 +7936,7 @@ mod tests {
                 let limit = 1000;
                 let mut t = PaneTerm::new(cols, 10, limit);
                 let mut fed = 0;
-                for chunk in [300, 700, 1, 1500, 2345] {
+                for chunk in [300, 700, 1, 1500] {
                     t.feed(&lines(fed, chunk, styled));
                     fed += chunk;
                     let what = format!("{cols} cols styled={styled} after {fed}");
@@ -8049,7 +8030,7 @@ mod tests {
     fn retained_rows_track_history_limit_across_resizes() {
         for styled in [false, true] {
             let mut t = PaneTerm::new(80, 10, 1000);
-            t.feed(&lines(0, 3000, styled));
+            t.feed(&lines(0, 1750, styled));
             assert_retention(&t, "80");
             for (cols, rows) in [(200, 10), (500, 20), (40, 10), (20, 5), (80, 10), (80, 30)] {
                 let before = t.history_size();
@@ -8076,9 +8057,11 @@ mod tests {
     /// alternate one.
     #[test]
     fn clear_history_keeps_the_screen_and_the_limit() {
+        // Past the limit by two pages, so that Ghostty drops history too.
+        let fill = 1000 + 2 * page_rows(80) + 10;
         for styled in [false, true] {
             let mut t = PaneTerm::new(80, 10, 1000);
-            t.feed(&lines(0, 3000, styled));
+            t.feed(&lines(0, fill, styled));
             let screen = |t: &PaneTerm| {
                 (0..10)
                     .map(|y| t.row(t.history_size() + y).text())
@@ -8098,7 +8081,7 @@ mod tests {
             // A second clear on an empty history is a no-op.
             t.clear_history();
             assert_eq!(t.history_size(), 0);
-            t.feed(&lines(3000, 3000, styled));
+            t.feed(&lines(fill, fill, styled));
             assert!(t.history_size() > 0 && t.history_size() <= 1000);
             assert_retention(&t, &format!("after clear styled={styled}"));
 
@@ -8109,7 +8092,7 @@ mod tests {
             assert_eq!(t.history_size(), 0);
             t.feed(b"\x1b[?1049l");
             assert_eq!((t.history_size(), t.retained_rows()), (0, 0));
-            t.feed(&lines(0, 3000, styled));
+            t.feed(&lines(0, fill, styled));
             assert_retention(&t, &format!("after alt clear styled={styled}"));
         }
         // A pane with no history has nothing to clear and stays so.

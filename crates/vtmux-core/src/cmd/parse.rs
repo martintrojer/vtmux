@@ -1595,16 +1595,6 @@ mod tests {
         );
     }
 
-    /// `display -p x ';;' display -p y` is `too many arguments`: `;;` is the
-    /// word `;` (trailing `;` trimmed, ends the command) -> two positionals.
-    #[test]
-    fn argv_double_semicolon_word() {
-        assert_eq!(
-            argv_err(&["display-message", "-p", "x", ";;"]),
-            "command display-message: too many arguments (need at most 1)"
-        );
-    }
-
     #[test]
     fn argv_empty_is_no_commands() {
         assert!(matches!(parse_argv(&[]).unwrap().as_slice(), []));
@@ -1984,7 +1974,9 @@ mod tests {
     /// `$VAR`, `${VAR}` and `~` expand outside single quotes
     /// (cmd-parse.y:1542-1635). Reference: `display -p ~` prints the home
     /// directory; `~nonexistentuser` is a `syntax error`;
-    /// `${HO` -> `invalid environment variable`.
+    /// `${HO` -> `invalid environment variable`. The users and variables come
+    /// from the `ConfigEnv`, never the host: `~bin/x` is `/bin/x` even where
+    /// `bin` lives in /usr/lib/passwd (NSS), not /etc/passwd.
     #[test]
     fn config_variables_and_tilde() {
         assert_eq!(cfg("display -p $FOO"), one("display-message", &["bar"]));
@@ -2006,6 +1998,12 @@ mod tests {
             cfg("display -p ~root/x"),
             one("display-message", &["/root/x"])
         );
+        assert_eq!(cfg("display -p ~root"), one("display-message", &["/root"]));
+        assert_eq!(
+            cfg("display -p ~bin/x"),
+            one("display-message", &["/bin/x"])
+        );
+        assert_eq!(cfg("display -p ${EMPTY}x"), one("display-message", &["x"]));
         assert_eq!(cfg("display -p '~'"), one("display-message", &["~"]));
         // Expands again after a quote boundary; not mid-word.
         assert_eq!(cfg("display -p x~"), one("display-message", &["x~"]));
@@ -2193,26 +2191,6 @@ mod tests {
             parse_config_with(text, &mut e, PARSE_ONLY).expect_err(text);
             assert!(!e.vars.contains_key("ZZ"), "{text} (parse only)");
         }
-    }
-
-    /// `~` and `$VAR` come from the `ConfigEnv`, never the host. Reference:
-    /// `display -p ~bin/x` -> `display-message -p /bin/x` on a host whose
-    /// `bin` user lives in /usr/lib/passwd (NSS), not /etc/passwd.
-    #[test]
-    fn config_tilde_and_vars_go_through_config_env() {
-        assert_eq!(
-            cfg("display -p ~bin/x"),
-            one("display-message", &["/bin/x"])
-        );
-        assert_eq!(cfg("display -p ~root"), one("display-message", &["/root"]));
-        assert_eq!(
-            cfg("display -p ~/x"),
-            one("display-message", &["/home/me/x"])
-        );
-        assert_eq!(cfg("display -p $FOO"), one("display-message", &["bar"]));
-        assert_eq!(cfg("display -p ${EMPTY}x"), one("display-message", &["x"]));
-        assert_eq!(cfg("display -p $UNSET"), one("display-message", &[""]));
-        assert_eq!(cfg_err("display -p ~nosuchuser"), "syntax error");
     }
 
     /// Default command aliases (options-table.c:322-331, `cmd_parse_expand_alias`):

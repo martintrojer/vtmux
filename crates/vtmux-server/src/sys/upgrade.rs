@@ -1391,11 +1391,21 @@ mod tests {
             patch_stack(&says, PATCH_STACK_LIMIT).as_deref(),
             Some("82eda04cc524487c")
         );
-        let holds = script(&d, "holds", "sleep 5 &\necho 0123abcd");
+        let held = d.0.join("held");
+        let holds = script(
+            &d,
+            "holds",
+            &format!("sleep 60 &\necho $! >'{}'\necho 0123abcd", held.display()),
+        );
         assert_eq!(
             patch_stack(&holds, PATCH_STACK_LIMIT).as_deref(),
             Some("0123abcd")
         );
+        // Answered while the descendant still held the pipe.
+        let holder = std::fs::read_to_string(&held).unwrap();
+        let holder = rustix::process::Pid::from_raw(holder.trim().parse().unwrap()).unwrap();
+        rustix::process::kill_process(holder, rustix::process::Signal::KILL)
+            .expect("the descendant is alive");
         let old = script(&d, "old", "echo 'unknown option -- -' >&2; exit 1");
         assert_eq!(patch_stack(&old, PATCH_STACK_LIMIT), None);
         let words = script(&d, "words", "echo usage: vtmux");
@@ -1406,7 +1416,7 @@ mod tests {
         assert_eq!(patch_stack(&d.0.join("missing"), PATCH_STACK_LIMIT), None);
         let hangs = script(&d, "hangs", "exec sleep 30");
         let start = Instant::now();
-        assert_eq!(patch_stack(&hangs, Duration::from_millis(200)), None);
+        assert_eq!(patch_stack(&hangs, Duration::from_millis(50)), None);
         assert!(start.elapsed() < Duration::from_secs(10));
     }
 

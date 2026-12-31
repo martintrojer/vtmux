@@ -24,6 +24,11 @@ pub(crate) fn temp_dir(tag: &str) -> PathBuf {
     let dir = Path::new("/tmp").join(format!("vtmux-snap-{tag}-{}-{thread}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
+    // Whatever the umask was: it is the process's, and a test that binds a
+    // server's socket meanwhile (`sys::daemon::bind_socket`) masks the
+    // search bit a directory needs.
+    let mode = std::os::unix::fs::PermissionsExt::from_mode(0o700);
+    std::fs::set_permissions(&dir, mode).unwrap();
     dir
 }
 
@@ -1617,74 +1622,62 @@ fn a_frame_read_in_part_is_finished_after_a_rebuild() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
-/// Whether a client leaves its terminal raw across a live upgrade's
-/// re-exec (its hello's `keeps_raw`) comes back with its record, as
-/// whether it follows upgrades does: until it re-attaches and says so
-/// again, the record agrees with the client. (Before: a rebuilt record
-/// said it restores its terminal.)
+/// What a client's record holds comes back with it, whichever client of the
+/// two it is, through two rebuilds:
+/// - whether it leaves its terminal raw across a live upgrade's re-exec
+///   (its hello's `keeps_raw`), as whether it follows upgrades does: until
+///   it re-attaches and says so again, the record agrees with the client
+///   (before: a rebuilt record said it restores its terminal);
+/// - the title its terminal shows from its output;
+/// - its view panned by `refresh-client` (`c->pan_window`);
+/// - its view as it was, not worked out again: tmux works it out only on
+///   some events, so it may lag what it follows.
 #[test]
-fn a_client_that_keeps_its_terminal_raw_is_kept_so() {
-    let dir = temp_dir("keepsraw");
+fn what_a_client_was_shown_is_kept() {
+    let dir = temp_dir("kept");
     let mut a = server(&dir);
     ok(&mut a, &dir, &["new-session", "-d", "-s", "s", "cat", "-"]);
     let (raw, _raw_peer) = attach(&mut a, &dir, "s", &[]);
     let (cooked, _cooked_peer) = attach(&mut a, &dir, "s", &[]);
-    let ext = |s: &Server, id| s.clients[&id].hello.as_ref().unwrap().ext.clone();
-    a.clients
-        .get_mut(&raw)
-        .unwrap()
-        .hello
-        .as_mut()
-        .unwrap()
-        .ext
-        .keeps_raw = true;
-    assert!(!ext(&a, cooked).keeps_raw);
-    let b = rebuild(&a, &dir, "b");
-    let c = rebuild(&b, &dir, "c");
-    for s in [&b, &c] {
-        assert!(ext(s, raw).keeps_raw);
-        assert!(!ext(s, cooked).keeps_raw);
-    }
-    drop((a, b, c));
-    let _ = std::fs::remove_dir_all(dir);
-}
-
-/// The title an attached client's terminal shows from its output comes
-/// back with the client.
-#[test]
-fn a_clients_terminal_title_is_kept() {
-    let dir = temp_dir("ttitle");
-    let mut a = server(&dir);
-    ok(&mut a, &dir, &["new-session", "-d", "-s", "s", "cat", "-"]);
-    let (client, _peer) = attach(&mut a, &dir, "s", &[]);
+    let keeps_raw = |s: &Server, id| s.clients[&id].hello.as_ref().unwrap().ext.keeps_raw;
+    assert!(!keeps_raw(&a, raw) && !keeps_raw(&a, cooked));
     let plain = a.to_snapshot(snap::Meta::default()).unwrap();
-    assert!(plain.clients.iter().all(|c| c.terminal_title.is_none()));
-    a.clients.get_mut(&client).unwrap().terminal_title = Some("INNER".into());
-    let b = rebuild(&a, &dir, "b");
-    assert_eq!(b.clients[&client].terminal_title.as_deref(), Some("INNER"));
-    drop((a, b));
-    let _ = std::fs::remove_dir_all(dir);
-}
-
-/// A client's view panned by `refresh-client` (`c->pan_window`) comes
-/// back with the client.
-#[test]
-fn a_clients_pan_is_kept() {
-    let dir = temp_dir("pan");
-    let mut a = server(&dir);
-    ok(&mut a, &dir, &["new-session", "-d", "-s", "s", "cat", "-"]);
-    let (client, _peer) = attach(&mut a, &dir, "s", &[]);
-    let plain = a.to_snapshot(snap::Meta::default()).unwrap();
-    assert!(plain.clients.iter().all(|c| c.pan.is_none()));
+    assert_eq!(plain.clients.len(), 2);
+    assert!(
+        plain
+            .clients
+            .iter()
+            .all(|c| c.terminal_title.is_none() && c.pan.is_none())
+    );
     let pan = crate::view::Pan {
         window: vtmux_core::ids::WindowId(0),
         ox: 3,
         oy: 4,
     };
-    a.clients.get_mut(&client).unwrap().pan = Some(pan);
+    let c = a.clients.get_mut(&raw).unwrap();
+    c.hello.as_mut().unwrap().ext.keeps_raw = true;
+    c.terminal_title = Some("INNER".into());
+    c.pan = Some(pan);
+    // Stale: nothing the client follows gives this one.
+    let view = crate::view::View {
+        ox: 1,
+        oy: 2,
+        sx: 3,
+        sy: 4,
+        bigger: true,
+    };
+    a.clients.get_mut(&cooked).unwrap().view = view;
     let b = rebuild(&a, &dir, "b");
-    assert_eq!(b.clients[&client].pan, Some(pan));
-    drop((a, b));
+    let c = rebuild(&b, &dir, "c");
+    for s in [&b, &c] {
+        assert!(keeps_raw(s, raw) && !keeps_raw(s, cooked));
+        let (raw, cooked) = (&s.clients[&raw], &s.clients[&cooked]);
+        assert_eq!(raw.terminal_title.as_deref(), Some("INNER"));
+        assert_eq!(cooked.terminal_title, None);
+        assert_eq!((raw.pan, cooked.pan), (Some(pan), None));
+        assert_eq!(cooked.view, view);
+    }
+    drop((a, b, c));
     let _ = std::fs::remove_dir_all(dir);
 }
 
@@ -1711,28 +1704,6 @@ fn a_windows_cell_pixels_are_kept() {
     let c = rebuild_with(&a, &dir, |s| s.windows[0].cell_pixels = (0, 0));
     assert_eq!(c.model.windows[&w].cell_pixels, (16, 32));
     drop((a, b, c));
-    let _ = std::fs::remove_dir_all(dir);
-}
-
-/// A client's view comes back as it was, not worked out again: tmux works
-/// it out only on some events, so it may lag what it follows.
-#[test]
-fn a_clients_view_is_kept() {
-    let dir = temp_dir("view");
-    let mut a = server(&dir);
-    ok(&mut a, &dir, &["new-session", "-d", "-s", "s", "cat", "-"]);
-    let (client, _peer) = attach(&mut a, &dir, "s", &[]);
-    let view = crate::view::View {
-        ox: 1,
-        oy: 2,
-        sx: 3,
-        sy: 4,
-        bigger: true,
-    };
-    a.clients.get_mut(&client).unwrap().view = view;
-    let b = rebuild(&a, &dir, "b");
-    assert_eq!(b.clients[&client].view, view);
-    drop((a, b));
     let _ = std::fs::remove_dir_all(dir);
 }
 
@@ -3295,12 +3266,28 @@ fn copy_mode_over_a_long_history_goes_in_pages() {
     let dir = temp_dir("longcopy");
     let mut a = server(&dir);
     ok(&mut a, &dir, &["set", "-g", "history-limit", "100000"]);
-    ok(&mut a, &dir, &["new-session", "-d", "-s", "s", "cat", "-"]);
+    ok(
+        &mut a,
+        &dir,
+        &[
+            "new-session",
+            "-d",
+            "-s",
+            "s",
+            "-x",
+            "10",
+            "-y",
+            "5",
+            "cat",
+            "-",
+        ],
+    );
     let p = vtmux_core::ids::PaneId(0);
-    let lines = snap::row::MAX_PAGE_ROWS as usize + 1000;
+    // Just past the limit once the screen has its rows.
+    let lines = snap::row::MAX_PAGE_ROWS as usize + 10;
     let mut bytes = Vec::new();
     for i in 0..lines {
-        bytes.extend_from_slice(format!("line {i}\r\n").as_bytes());
+        bytes.extend_from_slice(format!("{i}\r\n").as_bytes());
     }
     a.model.panes.get_mut(&p).unwrap().term.feed(&bytes);
     ok(&mut a, &dir, &["copy-mode", "-t", "%0"]);
@@ -3321,7 +3308,9 @@ fn copy_mode_over_a_long_history_goes_in_pages() {
     );
     let b = rebuild(&a, &dir, "b");
     let rows = |pages: Vec<u32>| pages.iter().map(|&n| u64::from(n)).sum::<u64>();
-    assert_eq!(rows(history(&b)), rows(pages));
+    let whole = rows(pages);
+    assert!(whole > u64::from(snap::row::MAX_PAGE_ROWS), "{whole}");
+    assert_eq!(rows(history(&b)), whole);
     drop((a, b));
     let _ = std::fs::remove_dir_all(dir);
 }

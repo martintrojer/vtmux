@@ -17,13 +17,13 @@ concurrency:
 # xtask's ci test holds each matrix to every stage once): they run at once
 # on runners of their own, so a run takes as long as its longest job, not
 # their sum. The 30 s replay-upgrade-1 rides with regress rather than pay a
-# runner's setup and build: five jobs, as many macOS jobs as GitHub's free
-# plan runs at once. Each job runs `check.sh --only <stages>`, which reaps
+# runner's setup and build. ghostty-zig, the longest stage on macOS and the
+# second on Linux, shares a job with none. Each job runs `check.sh --only <stages>`, which reaps
 # and guards the socket dirs as the whole gate does. The harness jobs
 # (regress and the replays) build the same binaries, so they share one
 # rust-cache and Ghostty cache (`replay`); lint (clippy's metadata, the
-# other OS's target) and test (the test binaries, the wrapper's own
-# Ghostty) have their own.
+# other OS's target), ghostty-zig (Zig's test build) and test (the test
+# binaries, the wrapper's own Ghostty) have their own.
 jobs:
   # Linux: every stage on every push.
   linux:
@@ -36,16 +36,16 @@ jobs:
       # One red stage must not cancel the others: a run reports them all.
       fail-fast: false
       matrix:
-        stage: ["lint,ghostty-zig", test, "regress,replay-upgrade-1", replay, replay-upgrade-3]
+        stage: [lint, ghostty-zig, test, "regress,replay-upgrade-1", replay, replay-upgrade-3]
     steps:
       - uses: actions/checkout@v4
       - uses: ./.github/actions/setup
         with:
-          reference-tmux: ${{ !startsWith(matrix.stage, 'lint') }}
-          cache-key: ${{ startsWith(matrix.stage, 'lint') && 'lint' || (startsWith(matrix.stage, 'regress') || startsWith(matrix.stage, 'replay-')) && 'replay' || matrix.stage }}
+          reference-tmux: ${{ matrix.stage != 'lint' && matrix.stage != 'ghostty-zig' }}
+          cache-key: ${{ (startsWith(matrix.stage, 'regress') || startsWith(matrix.stage, 'replay')) && 'replay' || matrix.stage }}
           # The macOS type-check, for the pushes no macOS job runs on, and
           # the static release build's libc.
-          targets: ${{ startsWith(matrix.stage, 'lint') && 'aarch64-apple-darwin,x86_64-unknown-linux-musl' || '' }}
+          targets: ${{ matrix.stage == 'lint' && 'aarch64-apple-darwin,x86_64-unknown-linux-musl' || '' }}
       # The live-upgrade tests from and back to 3.8-beta3 need its release
       # binary; without VTMUX_BETA3_BINARY they skip (and say so).
       - name: vtmux 3.8-beta3 for the upgrade tests
@@ -118,15 +118,18 @@ jobs:
     timeout-minutes: 60
     strategy:
       fail-fast: false
+      # The free plan runs five macOS jobs at once, for all runs together:
+      # three a run leave room for another. They start in this order, so the
+      # longest come first: a long one started last would end alone.
       max-parallel: 3
       matrix:
-        stage: ["lint,ghostty-zig", test, "regress,replay-upgrade-1", "replay,replay-upgrade-3"]
+        stage: [ghostty-zig, replay-upgrade-3, test, "regress,replay-upgrade-1", replay, lint]
     steps:
       - uses: actions/checkout@v4
       - uses: ./.github/actions/setup
         with:
-          reference-tmux: ${{ !startsWith(matrix.stage, 'lint') }}
-          cache-key: ${{ startsWith(matrix.stage, 'lint') && 'lint' || (startsWith(matrix.stage, 'regress') || startsWith(matrix.stage, 'replay')) && 'replay' || matrix.stage }}
+          reference-tmux: ${{ matrix.stage != 'lint' && matrix.stage != 'ghostty-zig' }}
+          cache-key: ${{ (startsWith(matrix.stage, 'regress') || startsWith(matrix.stage, 'replay')) && 'replay' || matrix.stage }}
       # The live-upgrade tests from and back to 3.8-beta3 need its release
       # binary; without VTMUX_BETA3_BINARY they skip (and say so).
       - name: vtmux 3.8-beta3 for the upgrade tests

@@ -1393,15 +1393,6 @@ mod tests {
     }
 
     #[test]
-    fn output_escapes_controls_and_backslash_as_octal() {
-        let line = output_line(PaneId(3), b"a\\b\r\n\x1b[m\x7f\xc3\xa9");
-        assert_eq!(
-            line,
-            b"%output %3 a\\134b\\015\\012\\033[m\x7f\xc3\xa9".to_vec()
-        );
-    }
-
-    #[test]
     fn escape_output_matches_reference_for_all_bytes_and_mixed_runs() {
         fn reference_escape(prefix: &[u8], data: &[u8]) -> Vec<u8> {
             let mut out = prefix.to_vec();

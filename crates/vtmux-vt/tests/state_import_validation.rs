@@ -65,7 +65,10 @@ fn rich_page(state: &mut TermState) -> &mut PageRows {
 /// Import `state` after `change`: it must be refused. Should it import
 /// anyway, the pane is used, which is where the unchecked import crashed.
 fn refused(name: &str, change: impl FnOnce(&mut TermState)) -> StateError {
-    let mut state = source(false).export_state().unwrap();
+    // Made once: every case changes a copy of its own.
+    static BASE: std::sync::LazyLock<TermState> =
+        std::sync::LazyLock::new(|| source(false).export_state().unwrap());
+    let mut state = BASE.clone();
     change(&mut state);
     match PaneTerm::import_state(&state) {
         Ok(mut t) => {

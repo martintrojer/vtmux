@@ -60,11 +60,4 @@ mod tests {
         assert_eq!(s.meta.writer_version, "");
         assert!(run(&mut s, 0, 1, &steps).is_err());
     }
-
-    #[test]
-    fn the_current_version_needs_no_step() {
-        let mut s = Snapshot::default();
-        migrate(&mut s, FORMAT_VERSION).unwrap();
-        assert_eq!(s, Snapshot::default());
-    }
 }

@@ -7,6 +7,7 @@
 //! `cat -`, windows named, `status-right` pinned. Every wait is for state
 //! (a listing, a line, bytes on a terminal), never a fixed sleep.
 mod common;
+mod par;
 
 use common::{wait, wait_for};
 
@@ -578,35 +579,12 @@ fn failed(answer: Option<ServerMsg>) -> String {
 /// runs: after an upgrade onto a copy at another path it names the copy,
 /// not the binary the server was started from (and `/proc/<pid>/cmdline`
 /// says the same on Linux).
-#[test]
-fn an_upgrade_onto_a_copy_names_the_copy_in_argv0() {
-    let world = World::new();
-    world.populate(&[]);
-    let copy = world.home.path().join("vtmux-copy");
-    std::fs::copy(BIN, &copy).unwrap();
-    set_executable(&copy);
-    let copy = std::fs::canonicalize(&copy).unwrap();
-    let pid = world.pid();
-    assert_eq!(world.server_argv0(), BIN);
-
-    assert_eq!(world.upgrade(&copy), Some(upgraded()), "the server execed");
-
-    assert_eq!(world.pid(), pid);
-    assert!(world.server_args().contains("--vtmux-resume"));
-    assert_eq!(world.server_argv0(), copy.to_str().unwrap());
-    #[cfg(target_os = "linux")]
-    {
-        let cmdline = std::fs::read(format!("/proc/{pid}/cmdline")).unwrap();
-        let argv0 = cmdline.split(|&b| b == 0).next().unwrap();
-        assert_eq!(argv0, copy.as_os_str().as_encoded_bytes());
-    }
-}
-
+///
 /// A relative `-b` is from the requester's directory, and `argv[0]` shows
 /// it cleaned (no `./`, no `..`); a symlink given as `-b` keeps its own
 /// path there, as `comm` does, while the server runs its target.
 #[test]
-fn a_relative_binary_shows_as_a_clean_path_in_argv0() {
+fn the_binary_upgraded_onto_shows_as_a_clean_path_in_argv0() {
     let world = World::new();
     world.populate(&[]);
     let home = std::fs::canonicalize(world.home.path()).unwrap();
@@ -617,6 +595,21 @@ fn a_relative_binary_shows_as_a_clean_path_in_argv0() {
     let link = home.join("vtmux-link");
     std::os::unix::fs::symlink(&copy, &link).unwrap();
     let pid = world.pid();
+    let shows = |shown: &Path, given: &str| {
+        assert_eq!(world.pid(), pid);
+        assert_eq!(world.server_argv0(), shown.to_str().unwrap(), "{given}");
+        #[cfg(target_os = "linux")]
+        {
+            let cmdline = std::fs::read(format!("/proc/{pid}/cmdline")).unwrap();
+            let argv0 = cmdline.split(|&b| b == 0).next().unwrap();
+            assert_eq!(argv0, shown.as_os_str().as_encoded_bytes(), "{given}");
+        }
+    };
+    assert_eq!(world.server_argv0(), BIN);
+
+    assert_eq!(world.upgrade(&copy), Some(upgraded()), "the server execed");
+    assert!(world.server_args().contains("--vtmux-resume"));
+    shows(&copy, "the absolute path");
 
     for (given, shown) in [
         ("./sub/../sub/./vtmux-copy", &copy),
@@ -626,14 +619,7 @@ fn a_relative_binary_shows_as_a_clean_path_in_argv0() {
             .run_within(&["vtmux-upgrade", "-b", given], Duration::from_secs(60))
             .expect("vtmux-upgrade answered");
         assert_eq!(out.status.code(), Some(0), "{given}: {out:?}");
-        assert_eq!(world.pid(), pid);
-        assert_eq!(world.server_argv0(), shown.to_str().unwrap(), "{given}");
-        #[cfg(target_os = "linux")]
-        {
-            let cmdline = std::fs::read(format!("/proc/{pid}/cmdline")).unwrap();
-            let argv0 = cmdline.split(|&b| b == 0).next().unwrap();
-            assert_eq!(argv0, shown.as_os_str().as_encoded_bytes(), "{given}");
-        }
+        shows(shown, given);
     }
 }
 
@@ -708,7 +694,7 @@ fn input_a_pane_has_not_read_yet_survives_an_upgrade() {
     let home = world.home.path();
     let (go, got, paste) = (home.join("go"), home.join("got"), home.join("paste"));
     let script = format!(
-        "stty raw -echo; tmux wait-for -S ready; while [ ! -e '{}' ]; do sleep 1; done; \
+        "stty raw -echo; tmux wait-for -S ready; while [ ! -e '{}' ]; do sleep 0.05; done; \
          exec head -c 200000 > '{}'",
         go.display(),
         got.display()
@@ -1290,12 +1276,14 @@ fn key_log(world: &World) -> String {
 /// `escape-time` of each other are M-x, rightly (with no gap they are).
 #[test]
 fn escape_then_a_key_behind_a_bound_upgrade_keep_their_escape_time() {
-    for (first, upgrades, job, want) in [
+    let cases = [
         ("\x1b[17~", false, false, "F6,ESC,x,end"),
         ("\x1b[15~", true, false, "ESC,x,end"),
         ("\x1b[15~", true, true, "ESC,x,end"),
         ("\x1b[15~\x1b[17~", true, true, "F6,ESC,x,end"),
-    ] {
+    ];
+    // Two at a time: a busier host reads the keys closer together.
+    par::map(&cases, 2, |&(first, upgrades, job, want)| {
         let (world, mut attached) = key_log_world();
         let pid = world.pid();
         if job {
@@ -1312,7 +1300,7 @@ fn escape_then_a_key_behind_a_bound_upgrade_keep_their_escape_time() {
         attached.keys("\x1b[18~");
         assert_eq!(key_log(&world), want, "{first:?}, job {job}");
         assert_eq!(world.pid(), pid);
-    }
+    });
 }
 
 /// A bracketed paste that an upgrade comes in the middle of stays a
@@ -1322,7 +1310,7 @@ fn escape_then_a_key_behind_a_bound_upgrade_keep_their_escape_time() {
 /// re-attach forgot the paste, and `x` or Escape ran its binding.)
 #[test]
 fn a_paste_an_upgrade_comes_in_the_middle_of_stays_a_paste() {
-    for before in ["a", "a\x1b"] {
+    par::each(&["a", "a\x1b"], |&before| {
         let (world, mut attached) = key_log_world();
         attached.keys(&format!("\x1b[200~{before}"));
         wait("the paste's first key", || {
@@ -1341,7 +1329,7 @@ fn a_paste_an_upgrade_comes_in_the_middle_of_stays_a_paste() {
                     .contains("ax")
             });
         }
-    }
+    });
 }
 
 /// A bracketed paste typed right after a key bound to `vtmux-upgrade`, in
@@ -1581,7 +1569,9 @@ fn a_primary_screen_past_the_window_maximum_leaves_the_server_up() {
 }
 
 /// Decision 7: a resume that fails after the exec (the test hook) switches
-/// back to the binary that wrote the snapshot, which carries on.
+/// back to the binary that wrote the snapshot, which carries on. Asked for
+/// again by `vtmux-upgrade` on the command line: not upgraded, so exit 1,
+/// the message on stderr; a lossy upgrade exits 2 and a clean one 0.
 #[test]
 fn a_resume_that_fails_switches_back() {
     let world = World::new();
@@ -1591,13 +1581,9 @@ fn a_resume_that_fails_switches_back() {
     let before = world.observe();
 
     // The requester hears it from the image switched back to.
+    let why = format!("live upgrade failed: {BIN}: test hook; switched back to ");
     let message = failed(world.upgrade(&bin()));
-    assert!(
-        message.starts_with(&format!(
-            "live upgrade failed: {BIN}: test hook; switched back to "
-        )),
-        "{message}"
-    );
+    assert!(message.starts_with(&why), "{message}");
 
     assert_eq!(world.pid(), pid);
     let args = world.server_args();
@@ -1607,34 +1593,17 @@ fn a_resume_that_fails_switches_back() {
     world.echo("b:x", "back");
     // The switch back says so, with why.
     let log = world.run(&["show-messages"]);
-    assert!(
-        log.contains(&format!(
-            "live upgrade failed: {BIN}: test hook; switched back to "
-        )),
-        "{log}"
-    );
-}
+    assert!(log.contains(&why), "{log}");
 
-/// [`a_resume_that_fails_switches_back`] asked for by `vtmux-upgrade` on
-/// the command line: not upgraded, so exit 1 (decision 7), the message on
-/// stderr; a lossy upgrade exits 2 and a clean one 0.
-#[test]
-fn a_switched_back_upgrade_exits_1() {
-    let world = World::new();
-    world.populate(&[("VTMUX_TEST_RESUME_FAIL", "1")]);
     let out = world
         .run_within(&["vtmux-upgrade"], Duration::from_secs(60))
         .expect("vtmux-upgrade answered");
     let err = String::from_utf8_lossy(&out.stderr);
     assert_eq!(out.status.code(), Some(1), "{out:?}");
     assert!(out.stdout.is_empty(), "{out:?}");
-    assert!(
-        err.starts_with(&format!(
-            "live upgrade failed: {BIN}: test hook; switched back to "
-        )),
-        "{err}"
-    );
+    assert!(err.starts_with(&why), "{err}");
     assert!(world.server_args().contains("--vtmux-switched-back"));
+    assert_eq!(world.pid(), pid);
 }
 
 /// When the image switched back to fails too, the panes are still served:
@@ -1674,19 +1643,12 @@ fn a_switch_back_that_fails_too_still_serves_the_panes() {
 /// refuses. The new image then serves the server without that copy mode,
 /// every pane's screen and history kept, rather than switch back to the
 /// image that wrote it, which can do no better (one before a548110 serves
-/// no session at all).
+/// no session at all). Asked for again by `vtmux-upgrade` on the command
+/// line (decision 7): the upgrade took effect, short of the copy mode, so it
+/// exits 2, its message on stderr; where a failed upgrade (the old image
+/// still runs) exits 1 and a clean one 0.
 #[test]
 fn a_copy_mode_page_past_the_limit_costs_only_that_copy_mode() {
-    copy_mode_past_the_limit(&bin(), &[("VTMUX_TEST_COPY_ONE_PAGE", "1")], false, false);
-}
-
-/// [`a_copy_mode_page_past_the_limit_costs_only_that_copy_mode`] asked for
-/// by `vtmux-upgrade` on the command line (decision 7): the upgrade took
-/// effect, short of the copy mode, so it exits 2, its message on stderr;
-/// where a failed upgrade (the old image still runs) exits 1 and a clean
-/// one 0.
-#[test]
-fn a_lossy_upgrade_exits_2_where_a_failed_one_exits_1() {
     copy_mode_past_the_limit(&bin(), &[("VTMUX_TEST_COPY_ONE_PAGE", "1")], false, true);
 }
 
@@ -1737,9 +1699,10 @@ fn a_server_from_before_8c94c6e_keeps_its_sessions_when_nothing_else_rebuilds() 
 
 /// The copy mode tests above, on a server started from `server` with
 /// `server_env`, upgraded onto this build. With `bare`, the test hook
-/// fails every rebuild that keeps terminal state. With `cli`, the upgrade
-/// is asked for by the `vtmux-upgrade` command and its exit status and
-/// stderr are checked (2, the message), not the frozen handshake's answer.
+/// fails every rebuild that keeps terminal state. With `cli`, the same race
+/// is run once more, the upgrade asked for by the `vtmux-upgrade` command:
+/// its exit status and stderr are checked (2, the message), not the frozen
+/// handshake's answer.
 fn copy_mode_past_the_limit(server: &Path, server_env: &[(&str, &str)], bare: bool, cli: bool) {
     let world = World::new();
     world.populate_from(server, server_env);
@@ -1812,44 +1775,47 @@ fn copy_mode_past_the_limit(server: &Path, server_env: &[(&str, &str)], bare: bo
         format!("{pane}'s copy mode")
     };
     let took_effect = format!("live upgrade took effect without {without}: {BIN}: ");
-    let message = if cli {
-        let out = world
-            .run_within(
-                &["vtmux-upgrade", "-b", wrapper.to_str().unwrap()],
-                Duration::from_secs(60),
-            )
-            .expect("vtmux-upgrade answered");
-        assert_eq!(out.status.code(), Some(2), "{out:?}");
-        assert!(out.stdout.is_empty(), "{out:?}");
-        String::from_utf8_lossy(&out.stderr).trim_end().to_owned()
-    } else {
-        failed(world.upgrade(&wrapper))
-    };
-    assert!(
-        message.starts_with(&took_effect)
-            && message.contains(&format!("in {pane}'s copy mode"))
-            && !message.contains("switch"),
-        "{message}"
-    );
+    for by_command in [false, true].into_iter().take(1 + usize::from(cli)) {
+        let before = world.observe();
+        let message = if by_command {
+            let out = world
+                .run_within(
+                    &["vtmux-upgrade", "-b", wrapper.to_str().unwrap()],
+                    Duration::from_secs(60),
+                )
+                .expect("vtmux-upgrade answered");
+            assert_eq!(out.status.code(), Some(2), "{out:?}");
+            assert!(out.stdout.is_empty(), "{out:?}");
+            String::from_utf8_lossy(&out.stderr).trim_end().to_owned()
+        } else {
+            failed(world.upgrade(&wrapper))
+        };
+        assert!(
+            message.starts_with(&took_effect)
+                && message.contains(&format!("in {pane}'s copy mode"))
+                && !message.contains("switch"),
+            "{message}"
+        );
 
-    assert_eq!(world.pid(), pid);
-    let args = world.server_args();
-    assert!(
-        args.contains("--vtmux-resume") && !args.contains("--vtmux-switched-back"),
-        "{args}"
-    );
-    assert_eq!(world.pane_pids(), panes);
-    if bare {
-        // Every session, window and pane, their screens and history gone.
-        assert_eq!(world.layout(), layout);
-    } else {
-        // Every pane's history and screen, the long one's too.
-        assert_eq!(world.observe_like(&before), before);
+        assert_eq!(world.pid(), pid);
+        let args = world.server_args();
+        assert!(
+            args.contains("--vtmux-resume") && !args.contains("--vtmux-switched-back"),
+            "{args}"
+        );
+        assert_eq!(world.pane_pids(), panes);
+        if bare {
+            // Every session, window and pane, their screens and history gone.
+            assert_eq!(world.layout(), layout);
+        } else {
+            // Every pane's history and screen, the long one's too.
+            assert_eq!(world.observe_like(&before), before);
+        }
+        assert_eq!(big("#{pane_in_mode}").trim(), "0");
+        world.echo("a:big", if by_command { "kept twice" } else { "kept" });
+        let log = world.run(&["show-messages"]);
+        assert!(log.contains(&took_effect), "{log}");
     }
-    assert_eq!(big("#{pane_in_mode}").trim(), "0");
-    world.echo("a:big", "kept");
-    let log = world.run(&["show-messages"]);
-    assert!(log.contains(&took_effect), "{log}");
 }
 
 /// The dry run on its own: `--vtmux-check-snapshot` on a descriptor that
@@ -2226,7 +2192,8 @@ fn a_dry_run_past_its_limit_is_killed_with_its_children() {
     std::fs::write(
         &slow,
         format!(
-            "#!/bin/sh\nsleep 1000 &\necho $! >'{}'\nexec sleep 1000\n",
+            "#!/bin/sh\n[ \"$1\" = --vtmux-check-snapshot ] || exit 0\n\
+             sleep 1000 &\necho $! >'{}'\nexec sleep 1000\n",
             child.display()
         ),
     )
@@ -2519,8 +2486,9 @@ fn a_signal_as_the_client_re_executes_ends_it_as_attached() {
     let cases = raw
         .iter()
         .map(|&(hook, says)| (true, hook, says))
-        .chain(cooked.iter().map(|&(hook, says)| (false, hook, says)));
-    for (raw, hook, says) in cases {
+        .chain(cooked.iter().map(|&(hook, says)| (false, hook, says)))
+        .collect::<Vec<_>>();
+    par::map(&cases, 3, |&(raw, hook, says)| {
         let world = World::new();
         world.populate(&[]);
         world.run(&["set", "-g", "@log", ""]);
@@ -2561,7 +2529,7 @@ fn a_signal_as_the_client_re_executes_ends_it_as_attached() {
         assert_eq!(world.run(&["lsc"]), "", "{what}");
         assert_eq!(world.run(&["show", "-gv", "@log"]), "|detached\n", "{what}");
         assert_cooked(&attached, &what);
-    }
+    });
 }
 
 /// SIGINT, SIGUSR1 or SIGUSR2 in the new image before it has any handler
@@ -2573,7 +2541,7 @@ fn a_signal_as_the_client_re_executes_ends_it_as_attached() {
 #[test]
 #[cfg(debug_assertions)]
 fn a_signal_tmux_ignores_as_the_new_image_starts_changes_nothing() {
-    for sig in ["INT", "USR1", "USR2"] {
+    par::map(&["INT", "USR1", "USR2"], 3, |sig| {
         let world = World::new();
         world.populate(&[]);
         let hook = format!("{sig}-start");
@@ -2596,7 +2564,7 @@ fn a_signal_tmux_ignores_as_the_new_image_starts_changes_nothing() {
         world.run(&["detach-client", "-s", "a"]);
         wait("the detach", || attached.exited().is_some());
         assert_cooked(&attached, &hook);
-    }
+    });
 }
 
 /// The cursor style and colour the terminal was given are not in the
@@ -2609,14 +2577,15 @@ fn a_signal_tmux_ignores_as_the_new_image_starts_changes_nothing() {
 fn a_re_attached_terminal_is_given_its_cursor_style_and_colour_again() {
     use vtmux_vt::CursorShape::{Bar, Default};
     let red = Some((255, 0, 0));
-    for (window, command, shown) in [
+    let cases = [
         (
             "styled",
             r"printf '[5 q]12;red'; exec cat -",
             (Bar, true, red),
         ),
         ("plain", r"exec cat -", (Default, false, None)),
-    ] {
+    ];
+    par::each(&cases, |&(window, command, shown)| {
         let world = World::new();
         world.populate(&[]);
         world.run(&["neww", "-t", "a", "-n", window, "sh", "-c", command]);
@@ -2644,7 +2613,7 @@ fn a_re_attached_terminal_is_given_its_cursor_style_and_colour_again() {
         if shown.2.is_some() {
             wait("the same cursor", || attached.cursor_style() == shown);
         }
-    }
+    });
 }
 
 /// On Ghostty, whose `Se` (`ESC[0 q`) turns its blink on, the reset that

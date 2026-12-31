@@ -430,6 +430,7 @@ mod tests {
             ("detach-client", Some("detach")),
             ("display-message", Some("display")),
             ("has-session", Some("has")),
+            ("if-shell", Some("if")),
             ("kill-server", None),
             ("kill-session", None),
             ("list-sessions", Some("ls")),
@@ -486,20 +487,6 @@ mod tests {
             }
         }
         assert_eq!(TMUX_COMMANDS.len(), 92);
-    }
-
-    /// cmd.c:469-506: an exact alias beats prefix matching, so `lsw` is
-    /// list-windows, and `new`, which prefixes new-pane, new-session and
-    /// new-window, is new-session. Reference: `tmux lsw`, `tmux new -d` run
-    /// list-windows and new-session.
-    #[test]
-    fn alias_wins_over_prefix() {
-        assert_eq!(found("lsw"), "list-windows");
-        assert_eq!(found("new"), "new-session");
-        assert_eq!(found("last"), "last-window");
-        assert_eq!(found("if"), "if-shell");
-        assert_eq!(found("set"), "set-option");
-        assert_eq!(found("display"), "display-message");
     }
 
     /// cmd.c:469-506: a unique prefix resolves, an exact name stops the walk

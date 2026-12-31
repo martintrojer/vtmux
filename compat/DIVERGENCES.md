@@ -379,7 +379,7 @@ Closed (vtmux matches tmux):
 ### D-012: a new pane's first automatic-rename check waits one name interval
 
 - **Category:** Do not copy tmux bug: the name depends on a scheduler race.
-- **Test:** cli.rs `initial_window_name_is_the_command` and `split_and_respawned_pane_name_is_the_command` (vtmux only: the reference's outcome is not repeatable, so it cannot be compared).
+- **Test:** cli.rs `initial_window_name_is_the_command` (vtmux only; new windows, then a split and a respawned pane: the reference's outcome is not repeatable, so it cannot be compared).
 - **tmux:**
   - `spawn_window` sets the name from `default_window_name` (the command's first word), and `check_window_name` (names.c) runs at the end of the same loop turn, with no `name_time` yet.
   - `#{pane_current_command}` then reads the foreground process of the new PTY. That is usually still the forked server (`tmux`), sometimes the shell before it execs, or the command itself.
@@ -1335,7 +1335,7 @@ Closed (vtmux matches tmux):
 - **Category:** Extension (D28): D35, options `vtmux-program-resume` (server, default off) and `vtmux-pane-program-resume` (hook). The always-on stripping of an inherited `OSC7577_TOKEN` is a security exception to the option.
 - **Test:**
   - None fails. Off: oracle `osc_7577_off` pins tmux's behaviour (a query and a report are ignored, nothing answers, the pane has no `OSC7577_TOKEN`, the `pane_resume_*` formats are empty).
-  - On: `crates/vtmux/tests/attach.rs` `osc_7577_strips_the_outer_token_with_the_option_off`, `osc_7577_mints_unique_tokens_on_spawn_and_respawn`, `osc_7577_signed_reports_fill_formats_and_fire_the_hook`, `osc_7577_grant_outlives_the_option`, `osc_7577_token_and_records_survive_an_upgrade`; unit tests in vtmux-vt `term` and vtmux-server `program_resume`.
+  - On: `crates/vtmux/tests/attach.rs` `osc_7577_strips_the_outer_token_with_the_option_off`, `osc_7577_mints_unique_tokens_on_spawn`, `osc_7577_signed_reports_fill_formats_and_fire_the_hook`, `osc_7577_grant_outlives_the_option`, `osc_7577_token_and_records_survive_an_upgrade`; unit tests in vtmux-vt `term` and vtmux-server `program_resume`.
 - **tmux:** OSC 7577 is an unknown OSC, dropped. `OSC7577_TOKEN` is an ordinary variable: one in the server's, the global or a `-e` environment reaches the pane.
 - **vtmux:** always, `OSC7577_TOKEN` is removed from every pane and popup environment, whatever its source. With `set -s vtmux-program-resume on`:
   - A pane spawned or respawned gets its own 192-bit `OSC7577_TOKEN` (32 characters of `[A-Za-z0-9_-]`, from `/dev/urandom`); a pane already running gets none, a popup none; only a non-empty pane (one with a program; an empty pane has none) is minted a token on spawn or respawn. The token outlives the option and ends at a respawn.

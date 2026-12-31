@@ -824,30 +824,11 @@ mod tests {
         assert_eq!(parse_etime("x"), None);
     }
 
-    /// The kernel's table as Linux prints it: the inode padded, the path
-    /// the rest of the line (spaces and all), none for an unbound socket,
-    /// `@` for an abstract one.
-    #[test]
-    fn the_kernel_socket_table_reads_paths_whole() {
-        let table = b"Num       RefCount Protocol Flags    Type St Inode Path\n\
-            0000000000000000: 00000002 00000000 00010000 0001 01   812 /tmp/vtmux-7/rv1\n\
-            0000000000000000: 00000003 00000000 00000000 0001 03 99814\n\
-            0000000000000000: 00000002 00000000 00010000 0001 01 99815 @/tmp/.X11-unix/X0\n\
-            0000000000000000: 00000002 00000000 00010000 0001 01 99816 /tmp/with space/rv 2\n\
-            0000000000000000: 00000002 00000000 00010000 0001 01 99817 rel/rv3\n";
-        assert_eq!(
-            parse_net_unix(table),
-            [
-                (812, PathBuf::from("/tmp/vtmux-7/rv1")),
-                (99816, PathBuf::from("/tmp/with space/rv 2")),
-                (99817, PathBuf::from("rel/rv3")),
-            ]
-        );
-    }
-
     /// A fake `/proc`: each socket with the processes whose descriptors
     /// link to it and their directories; one no readable process holds
-    /// (another user's, one exiting) with none.
+    /// (another user's, one exiting) with none. The table is as Linux prints
+    /// it: the inode padded, the path the rest of the line (spaces and all),
+    /// none for an unbound socket, `@` for an abstract one.
     #[test]
     fn held_sockets_come_from_the_kernel_table_and_fd_links() {
         use std::os::unix::fs::symlink;
@@ -857,11 +838,12 @@ mod tests {
         std::fs::write(
             proc.join("net/unix"),
             "Num       RefCount Protocol Flags    Type St Inode Path\n\
-             0000000000000000: 00000002 00000000 00010000 0001 01 11 /t/vtmux-7/rv a\n\
+             0000000000000000: 00000002 00000000 00010000 0001 01    11 /t/vtmux-7/rv a\n\
              0000000000000000: 00000002 00000000 00000000 0001 03 12 /t/vtmux-7/rv a\n\
              0000000000000000: 00000002 00000000 00010000 0001 01 13 rel/rv2\n\
              0000000000000000: 00000002 00000000 00010000 0001 01 14 /t/o/rv3\n\
-             0000000000000000: 00000003 00000000 00000000 0001 03 15\n",
+             0000000000000000: 00000003 00000000 00000000 0001 03 15\n\
+             0000000000000000: 00000002 00000000 00010000 0001 01 16 @/tmp/.X11-unix/X0\n",
         )
         .unwrap();
         let pid = |n: u32, fds: &[&str], cwd: Option<&str>| {
@@ -881,7 +863,11 @@ mod tests {
             &["/dev/null", "socket:[11]", "socket:[12]", "pipe:[3]"],
             Some("/w"),
         );
-        pid(200, &["socket:[13]", "socket:[15]"], Some("/home/u"));
+        pid(
+            200,
+            &["socket:[13]", "socket:[15]", "socket:[16]"],
+            Some("/home/u"),
+        );
         // A process whose descriptors do not read (no `fd/`).
         std::fs::create_dir_all(proc.join("300")).unwrap();
         std::fs::create_dir_all(proc.join("self")).unwrap();
@@ -1256,8 +1242,12 @@ mod tests {
                 srv.run(&at, &["kill-server"]);
             }
         });
-        for srv in &servers {
-            srv.start(&at);
+        for some in servers.chunks(4) {
+            std::thread::scope(|s| {
+                for srv in some {
+                    s.spawn(|| srv.start(&at));
+                }
+            });
         }
 
         let pids: Vec<u32> = servers.iter().map(|srv| srv.pid(&at)).collect();

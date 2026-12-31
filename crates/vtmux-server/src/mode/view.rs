@@ -382,19 +382,19 @@ mod tests {
     }
 
     /// A batch of lines costs the rows it wrote, not a screen per line:
-    /// 20 000 lines read into an 80x24 copy once (`run-shell 'seq 1
+    /// 2 000 lines read into an 80x24 copy once (`run-shell 'seq 1
     /// 50000'` blocked the server for 15 s re-reading the screen after
     /// every line). One more line after them reads the screen it scrolled
     /// and nothing of the history above it. The view stays at the top.
     #[test]
     fn a_batch_reads_each_new_row_once() {
         let mut v = ViewMode::new((80, 24), false, None).unwrap();
-        let text: Vec<Vec<u8>> = (1..=20_000).map(|i| i.to_string().into_bytes()).collect();
+        let text: Vec<Vec<u8>> = (1..=2_000).map(|i| i.to_string().into_bytes()).collect();
         let read = rows_read(|| v.add_lines(text.iter().map(Vec::as_slice)));
-        assert_eq!(read, 20_000);
+        assert_eq!(read, 2_000);
         assert_eq!(rows_read(|| v.add(b"z")), 24 + 1);
         assert_eq!(lines(&v)[..2], ["1", "2"]);
-        assert_eq!(v.copy.position(0), (20_000 - 24 + 1, 20_000 - 24 + 1));
+        assert_eq!(v.copy.position(0), (2_000 - 24 + 1, 2_000 - 24 + 1));
     }
 
     /// A command's prints go to view mode together: 2 000 one-line

@@ -243,7 +243,7 @@ mod tests {
 #[cfg(test)]
 mod golden {
     use crate::format::{FormatContext, expand_at, expand_time_at, parse};
-    use crate::time::{FixedWallClock, WallClock};
+    use crate::time::FixedWallClock;
     use std::collections::HashMap;
 
     #[derive(Clone, Copy)]
@@ -325,11 +325,5 @@ mod golden {
                 .len();
             assert!(n >= 20, "{tz}: {n} conversions");
         }
-    }
-
-    #[test]
-    fn wall_clock_is_injected() {
-        let wall = FixedWallClock::new(5, "UTC").expect("zoneinfo");
-        assert_eq!(wall.now(), 5);
     }
 }

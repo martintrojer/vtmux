@@ -58,8 +58,8 @@ runs:
     # toolchain, the profile), hence Cargo.lock, Cargo.toml and
     # rust-toolchain.toml in the key: a key that restores a directory under
     # a stale name would never be saved again. This step's post (the save)
-    # runs before rust-cache's, which cleans target/. The lint job's
-    # ghostty-zig stage keeps Zig's caches in target/ghostty-zig-tests: a
+    # runs before rust-cache's, which cleans target/. The ghostty-zig
+    # job keeps Zig's caches in target/ghostty-zig-tests: a
     # restored one skips the Debug build of Ghostty's tests (about 20 min
     # cold on a macOS runner) and a run Zig remembers as passed.
     - name: Ghostty build cache

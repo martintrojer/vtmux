@@ -101,7 +101,7 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Opts> {
 }
 
 /// `*` and `?` glob match.
-fn glob(pat: &str, text: &str) -> bool {
+pub(crate) fn glob(pat: &str, text: &str) -> bool {
     let (p, t): (Vec<char>, Vec<char>) = (pat.chars().collect(), text.chars().collect());
     let (mut pi, mut ti) = (0, 0);
     let mut star: Option<(usize, usize)> = None;
@@ -1380,6 +1380,8 @@ mod tests {
         assert!(glob("conf-?yntax", "conf-syntax"));
         assert!(glob("*zoom*", "floating-pane-zoom.sh"));
         assert!(!glob("conf", "conf-syntax"));
+        // A character, not a byte.
+        assert!(glob("caf?", "caf\u{e9}") && !glob("caf??", "caf\u{e9}"));
         assert!(selected(Some("conf-syntax"), "conf-syntax.sh"));
         assert!(selected(None, "x.sh"));
     }

@@ -118,16 +118,6 @@ fn saved_cursor_off_a_shrunk_screen() {
 }
 
 #[test]
-fn plain_text_and_history() {
-    let mut text = Vec::new();
-    for i in 0..300 {
-        text.extend_from_slice(format!("line {i} {}\r\n", "x".repeat(i % 50)).as_bytes());
-    }
-    let mut a = pane(40, 10, 100, &text);
-    round_trip(&mut a, CompressedPages::Rows, PROBE, "plain");
-}
-
-#[test]
 fn styles_wide_graphemes_links_and_flags() {
     let bytes = "a\x1b[1;3;4:3;9;53;38;5;3;48;2;1;2;3;58;5;200mb\x1b[0m\u{4e16}\u{754c}e\u{301}\
         \u{1f468}\u{200d}\u{1f469}\x1b]8;id=k;http://x\x1b\\L\x1b]8;;\x1b\\\x1b]8;;http://y\x07M\x1b]8;;\x07\

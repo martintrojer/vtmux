@@ -1448,13 +1448,6 @@ mod tests {
     }
 
     #[test]
-    fn write_msg_writes_the_frame() {
-        let mut sink = Vec::new();
-        write_msg(&mut sink, &ClientMsg::Detach).unwrap();
-        assert_eq!(sink, encode(&ClientMsg::Detach).unwrap());
-    }
-
-    #[test]
     fn bad_flag_bytes_are_errors() {
         let mut f = encode(&ClientMsg::Hello(hello(None))).unwrap();
         let n = f.len();

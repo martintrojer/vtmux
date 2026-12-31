@@ -110,6 +110,17 @@ fn assert_alike(a: &PaneTerm, b: &PaneTerm, ctx: &str, times: bool) {
 /// Export `a` through the snapshot, import it, compare, then feed `rest`
 /// to both and compare again, replies included.
 fn round_trip(a: &mut PaneTerm, form: Form, rest: &[u8], ctx: &str) -> PaneTerm {
+    round_trip_checked(a, form, rest, ctx, |_, _| {})
+}
+
+/// [`round_trip`], with `check` run on both right after the import.
+fn round_trip_checked(
+    a: &mut PaneTerm,
+    form: Form,
+    rest: &[u8],
+    ctx: &str,
+    check: impl FnOnce(&PaneTerm, &PaneTerm),
+) -> PaneTerm {
     let _ = a.take_answers();
     let t = through_stream(term_to_snapshot(a, form).unwrap(), form);
     let mut b = term_from_snapshot(&t, PATCH_STACK).unwrap_or_else(|e| panic!("{ctx}: {e}"));
@@ -121,6 +132,7 @@ fn round_trip(a: &mut PaneTerm, form: Form, rest: &[u8], ctx: &str) -> PaneTerm 
             "{ctx}: pages in Ghostty's form stay compressed"
         );
     }
+    check(a, &b);
     a.feed(rest);
     b.feed(rest);
     assert_eq!(
@@ -249,14 +261,20 @@ fn rows_scrolled_in_under_an_rgb_background_round_trip() {
 /// The oracle pane programs, each cut at a quarter, half, three quarters
 /// and the end, as rows; at the end with its history compressed too,
 /// through an upgrade stream (pages in Ghostty's form) and as rows
-/// (compressed pages decoded).
+/// (compressed pages decoded). Each program and each cut once: some
+/// scenarios share theirs.
 #[test]
 fn oracle_pane_programs_round_trip() {
     let programs = oracle_programs();
     assert!(programs.len() > 200, "corpus has {}", programs.len());
+    let mut seen = std::collections::HashSet::new();
     for (name, cols, rows, bytes) in &programs {
-        for k in 1..=4 {
-            let cut = bytes.len() * k / 4;
+        if !seen.insert((*cols, *rows, bytes)) {
+            continue;
+        }
+        let mut cuts: Vec<usize> = (1..=4).map(|k| bytes.len() * k / 4).collect();
+        cuts.dedup();
+        for cut in cuts {
             let mut a = pane(*cols, *rows, 2000, &bytes[..cut]);
             let mut rest = bytes[cut..].to_vec();
             rest.extend_from_slice(PROBE);
@@ -301,15 +319,11 @@ fn long_history_in_both_forms() {
     assert_eq!(same.primary.rows, rows.primary.rows);
     // The import follows the layout: Ghostty's pages come back as they
     // were split, with their capacities.
-    for form in [Form::SamePin, Form::Rows] {
-        let b = term_from_snapshot(
-            &through_stream(term_to_snapshot(&a, form).unwrap(), form),
-            PATCH_STACK,
-        )
-        .expect("import");
-        assert_eq!(page_shapes(&b), page_shapes(&a), "{form:?}");
-    }
-    round_trip(&mut a, Form::SamePin, PROBE, "long, same pin");
+    let b = term_from_snapshot(&through_stream(rows, Form::Rows), PATCH_STACK).expect("import");
+    assert_eq!(page_shapes(&b), page_shapes(&a), "rows");
+    round_trip_checked(&mut a, Form::SamePin, PROBE, "long, same pin", |a, b| {
+        assert_eq!(page_shapes(b), page_shapes(a), "same pin");
+    });
     round_trip(&mut a, Form::Rows, PROBE, "long, rows");
     // Under an alternate screen of another size: the compressed history
     // goes into the copy at the terminal's size as it is.
