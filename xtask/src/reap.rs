@@ -695,22 +695,31 @@ pub fn run() -> ExitCode {
             }
         }
     }
-    let procs = parse_procs(&ps_full());
-    let servers = held_sockets().map_or_else(HashSet::new, |held| {
-        test_servers(&held, current_uid(), &real_tmp())
-    });
-    let pids = orphans(&procs, &servers, min_age, std::process::id());
-    for p in procs.iter().filter(|p| pids.contains(&p.pid)) {
-        let head: String = p.args.chars().take(100).collect();
-        eprintln!("reap {} ({}s old): {head}", p.pid, p.age.as_secs());
-    }
-    eprintln!(
-        "{} {} orphaned test process(es)",
-        if dry { "would reap" } else { "reaped" },
-        pids.len()
-    );
-    if !dry {
-        kill_pids(&pids);
+    // `None` is a failed lookup, not a clean host: nothing is killed, and the
+    // run says so and fails.
+    let held = held_sockets();
+    let looked = held.is_some();
+    if let Some(held) = held {
+        let procs = parse_procs(&ps_full());
+        let servers = test_servers(&held, current_uid(), &real_tmp());
+        let pids = orphans(&procs, &servers, min_age, std::process::id());
+        for p in procs.iter().filter(|p| pids.contains(&p.pid)) {
+            let args: String = p.args.chars().take(100).collect();
+            eprintln!("reap {} ({}s old): {args}", p.pid, p.age.as_secs());
+        }
+        eprintln!(
+            "{} {} orphaned test process(es)",
+            if dry { "would reap" } else { "reaped" },
+            pids.len()
+        );
+        if !dry {
+            kill_pids(&pids);
+        }
+    } else {
+        eprintln!(
+            "reap: error: cannot list which processes hold sockets (lsof or /proc failed or \
+             timed out): orphaned test processes were not looked for"
+        );
     }
     // After the kill: a killed server's socket file is dead too.
     let socks = sweep_sockets(&default_socket_dirs(), |_| true, dry);
@@ -722,7 +731,11 @@ pub fn run() -> ExitCode {
         if dry { "would remove" } else { "removed" },
         socks.len()
     );
-    ExitCode::SUCCESS
+    if looked {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    }
 }
 
 /// Helpers shared by this crate's unit tests.

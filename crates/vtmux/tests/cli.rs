@@ -220,7 +220,8 @@ impl World {
         let mut last = String::new();
         while start.elapsed() < common::HANG {
             let r = self.run(&["lsp", "-a", "-F", "#{pane_current_command}"]);
-            if r.stdout.lines().all(|l| l == want) {
+            // A failed or empty listing says nothing about any pane.
+            if r.code == 0 && !r.stdout.is_empty() && r.stdout.lines().all(|l| l == want) {
                 return;
             }
             last = format!("{r:?}");
@@ -2441,6 +2442,9 @@ fn concurrent_starts_share_one_server() {
 fn signals_follow_tmux() {
     let (_keep, as_tmux) = vtmux_as_tmux();
     let reference = reference();
+    if reference.is_none() {
+        common::skip("no reference tmux: only vtmux's signals are checked");
+    }
     let bins: Vec<PathBuf> = std::iter::once(as_tmux).chain(reference).collect();
     for bin in bins {
         let w = World::new(&bin);
@@ -4781,12 +4785,8 @@ fn keys_bind_unbind_list() {
 #[test]
 fn keys_owner_config_binds() {
     compare("keys_owner_config_binds", |w| {
-        let home = std::env::var_os("HOME").expect("HOME");
-        let original =
-            std::fs::read_to_string(PathBuf::from(home).join("dotfiles/tmux/.tmux.conf"))
-                .unwrap_or_else(|_| {
-                    include_str!("../../vtmux-core/src/keys/golden/owner_binds.conf").to_owned()
-                });
+        // The bundled copy of the owner's bindings, never the host's own.
+        let original = include_str!("../../vtmux-core/src/keys/golden/owner_binds.conf");
         let mut text = original
             .lines()
             .filter(|l| l.starts_with("bind") || l.starts_with("unbind"))
@@ -5867,13 +5867,22 @@ fn non_utf8_names_are_rejected() {
 #[test]
 fn start_directories_not_named_in_utf8_are_entered() {
     use std::os::unix::ffi::OsStrExt;
+    let name = std::ffi::OsStr::from_bytes(b"d\xffx");
+    // A file system that refuses the name (APFS: EILSEQ) has no such
+    // directory to test. Probed where the worlds live (`World::new`).
+    let probe = tempfile::tempdir_in("/tmp").expect("tempdir");
+    if let Err(e) = std::fs::create_dir(probe.path().join(name)) {
+        assert_eq!(
+            e.raw_os_error(),
+            Some(rustix::io::Errno::ILSEQ.raw_os_error()),
+            "create a directory not named in UTF-8: {e}"
+        );
+        common::skip("the file system refuses a name that is not UTF-8");
+        return;
+    }
     compare("start_directories_not_named_in_utf8_are_entered", |w| {
-        let bad = w.dir().join(std::ffi::OsStr::from_bytes(b"d\xffx"));
-        // A file system that refuses the name (APFS: EILSEQ) has no such
-        // directory to test.
-        if std::fs::create_dir(&bad).is_err() {
-            return Vec::new();
-        }
+        let bad = w.dir().join(name);
+        std::fs::create_dir(&bad).expect("create the start directory");
         let out = w.dir().join("pwds");
         std::fs::create_dir(&out).unwrap();
         let pwd = |name: &str| format!("pwd > {}/{name}; exec cat", out.display());
@@ -6423,12 +6432,12 @@ fn count_procs(mut pgrep: Command, pattern: &str) -> usize {
     String::from_utf8_lossy(&out.stdout).lines().count()
 }
 
-/// [`count_procs`] until it is `want` or 5 s have passed.
+/// [`count_procs`] until it is `want` or [`common::HANG`] has passed.
 fn procs_with(pattern: &str, want: usize) -> usize {
     let start = Instant::now();
     loop {
         let n = count_procs(Command::new(common::program("pgrep")), pattern);
-        if n == want || start.elapsed() > Duration::from_secs(5) {
+        if n == want || start.elapsed() > common::HANG {
             return n;
         }
         std::thread::sleep(Duration::from_millis(50));
@@ -7151,7 +7160,7 @@ fn split_window_wait_and_styles() {
             if let Some(l) = out.lines().find(|l| l.contains("exec cat")) {
                 break l.split(' ').next().unwrap_or_default().to_owned();
             }
-            assert!(start.elapsed() < Duration::from_secs(5), "no -W pane");
+            assert!(start.elapsed() < common::HANG, "no -W pane");
             std::thread::sleep(Duration::from_millis(20));
         };
         runs.push(w.run(&["killp", "-t", &id]));
@@ -7575,7 +7584,7 @@ fn pipe_pane_cli() {
         let piped = |w: &World| w.run(&["display", "-p", "-t", "a", "#{pane_pipe}"]);
         let wait_piped = |w: &World, want: &str| {
             let start = Instant::now();
-            while piped(w).stdout.trim() != want && start.elapsed() < Duration::from_secs(5) {
+            while piped(w).stdout.trim() != want && start.elapsed() < common::HANG {
                 std::thread::sleep(Duration::from_millis(20));
             }
             piped(w)
@@ -7648,7 +7657,7 @@ fn pipe_pane_cli() {
             .run(&["display", "-p", "-t", "dead", "#{pane_dead}"])
             .stdout
             != "1\n"
-            && start.elapsed() < Duration::from_secs(5)
+            && start.elapsed() < common::HANG
         {
             std::thread::sleep(Duration::from_millis(20));
         }
@@ -7760,7 +7769,7 @@ fn pipe_pane_closes_with_the_pane() {
             .run(&["display", "-p", "-t", "keep", "#{pane_pipe}"])
             .stdout
             != "0\n"
-            && start.elapsed() < Duration::from_secs(5)
+            && start.elapsed() < common::HANG
         {
             std::thread::sleep(Duration::from_millis(20));
         }
@@ -8232,7 +8241,7 @@ fn format_cursor_character() {
                     .run(&["capture-pane", "-p", "-t", &s])
                     .stdout
                     .starts_with("ab"))
-                && start.elapsed() < Duration::from_secs(5)
+                && start.elapsed() < common::HANG
             {
                 std::thread::sleep(Duration::from_millis(20));
             }

@@ -415,6 +415,7 @@ fn signals_of_a_client_that_is_not_attached() {
 /// a control client prints `%exit`. They once stayed blocked. vtmux only:
 /// the hook is its.
 #[test]
+#[cfg(debug_assertions)]
 fn a_signal_as_the_client_starts_watching_ends_it() {
     let w = World::new(&PathBuf::from(env!("CARGO_BIN_EXE_vtmux")));
     assert_eq!(w.run(&["new", "-d", "-s", "a", "cat"]).2, 0);
@@ -1167,10 +1168,11 @@ fn rss_kb(pid: rustix::process::Pid) -> u64 {
         .args(["-o", "rss=", "-p", &pid.as_raw_nonzero().to_string()])
         .output()
         .expect("ps");
+    // No reading is no pass: a 0 here would satisfy any memory bound.
     String::from_utf8_lossy(&out.stdout)
         .trim()
         .parse()
-        .unwrap_or(0)
+        .unwrap_or_else(|e| panic!("ps gave no resident set for {pid:?}: {e}: {out:?}"))
 }
 
 /// A control client reading slower than its pane writes costs the server
@@ -1221,6 +1223,11 @@ fn slow_reader_keeps_server_memory_bounded() {
             bin.display()
         );
         assert!(read > 1 << 20, "{}: read only {read} bytes", bin.display());
+        assert!(
+            peak > 0,
+            "{}: the server's RSS was never seen",
+            bin.display()
+        );
         assert!(
             peak < BOUND_KB,
             "{}: server RSS peaked at {peak} KB",

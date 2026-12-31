@@ -21,7 +21,8 @@ Usage: [GAP_MS=2] bench-compress-latency.py BINARY SCENARIO PANES [SECONDS] > ru
 Prints one JSON line: samples, RSS timeline and the latencies. `compare`
 takes runs of the binary that compresses and of one that doesn't: the
 window is where each WITH run's RSS fell by more than 1 MB from its
-level at the fill (10 ms polls) to where it stopped falling. Samples
+level at the fill (10 ms polls of /proc; 100 ms polls of ps where there
+is none, as on macOS) to where it stopped falling. Samples
 started inside it are compared with WITHOUT samples started in the same
 seconds after the fill, and with WITH samples from before it.
 `pooled` compares whole runs (samples from 0.5 s on, whether or not
@@ -59,6 +60,8 @@ def p(xs, q):
 
 def window(run):
     rss = run["rss"]
+    if not rss:
+        return None
     top = rss[0][1]
     falling = [t for t, kb in rss if kb < top - 1024]
     if not falling:
@@ -81,6 +84,11 @@ def compare(args):
         windows.append(w)
         inside += [lat for t, lat in run["samples"] if w[0] <= t <= w[1]]
         before += [lat for t, lat in run["samples"] if 0.5 <= t < w[0] - 0.5]
+    if not windows:
+        empty = sum(not run["rss"] for run in with_runs)
+        print(f"no compression window: none of {len(with_runs)} WITH runs shows an RSS fall"
+              f" ({empty} with no RSS samples)")
+        return
     for w, run in zip(windows * len(without), without):
         base += [lat for t, lat in run["samples"] if w[0] <= t <= w[1]]
     width = sum(e - s for s, e in windows) / max(1, len(windows))
@@ -170,14 +178,28 @@ def main():
     filled = time.monotonic()
 
     rss = []
+    rss_err = []
     stop = threading.Event()
 
-    def poll_rss():
-        while not stop.is_set():
+    proc = os.path.exists("/proc/self/status")
+
+    def server_rss():
+        """The server's RSS in KB."""
+        if proc:
             with open(f"/proc/{server}/status") as f:
-                kb = next(int(l.split()[1]) for l in f if l.startswith("VmRSS:"))
-            rss.append((time.monotonic() - filled, kb))
-            time.sleep(0.01)
+                return next(int(l.split()[1]) for l in f if l.startswith("VmRSS:"))
+        return int(subprocess.run(["ps", "-o", "rss=", "-p", str(server)],
+                                  check=True, capture_output=True, text=True).stdout)
+
+    def poll_rss():
+        try:
+            while not stop.is_set():
+                kb = server_rss()
+                rss.append((time.monotonic() - filled, kb))
+                # A ps each 10 ms would load the host the latency is measured on.
+                time.sleep(0.01 if proc else 0.1)
+        except Exception as exc:
+            rss_err.append(exc)
 
     th = threading.Thread(target=poll_rss)
     th.start()
@@ -204,6 +226,8 @@ def main():
     t("kill-server")
     os.waitpid(pid, 0)
     subprocess.run(["rm", "-rf", work])
+    if rss_err:
+        raise rss_err[0]
     print(json.dumps({"binary": binary, "scenario": scenario, "panes": panes,
                       "filled": filled, "rss": rss, "samples": samples}))
 
