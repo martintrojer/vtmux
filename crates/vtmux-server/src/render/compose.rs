@@ -310,7 +310,8 @@ pub fn compose(scene: &Scene, d: &Draw, theme: &Theme, screen: &mut Snapshot) {
     for (y, row) in (0..scene.rows.min(screen.rows)).zip(screen.cells.chunks_mut(cols.max(1))) {
         let mut used = row.len();
         let at = usize::from(y) * usize::from(scene.cols);
-        let spans = super::scene::spans_of(&scene.cells[at..][..usize::from(scene.cols)]);
+        let end = (at + usize::from(scene.cols).min(row.len())).min(scene.cells.len());
+        let spans = super::scene::spans_of(scene.cells.get(at..end).unwrap_or(&[]));
         let line = (row, &mut used);
         ended_written = compose_row(scene, &spans, d, theme, line, y, ended_written);
     }
