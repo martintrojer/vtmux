@@ -320,9 +320,53 @@ pub struct Scene {
     /// Per row, the pane content rows on it in order, each once per run
     /// ([`Self::row_panes`]).
     row_panes: Vec<Vec<(PaneId, u32)>>,
+    /// Per row, its spans ([`Self::spans`]).
+    spans: Vec<Vec<(u16, u16)>>,
     /// Some cell is [`SceneCell::Outside`], some [`SceneCell::Empty`]
     /// ([`Self::fills`]).
     fills: (bool, bool),
+}
+
+/// What makes cells one span ([`Scene::spans`]): the same pane's content or
+/// status line, and the scene column its first column would be at.
+fn span_key(cell: &SceneCell, x: u16) -> Option<(bool, PaneId, i64)> {
+    match cell {
+        SceneCell::Pane { pane, px, .. } => Some((false, *pane, i64::from(x) - i64::from(*px))),
+        SceneCell::Status { pane, offset, .. } => {
+            Some((true, *pane, i64::from(x) - i64::from(*offset)))
+        }
+        _ => None,
+    }
+}
+
+/// The spans of a scene row of these cells ([`Scene::spans`]).
+pub(super) fn spans_of(row: &[SceneCell]) -> Vec<(u16, u16)> {
+    let mut spans = SpanRuns::default();
+    for (x, cell) in (0..).zip(row) {
+        spans.push(x, cell);
+    }
+    spans.spans
+}
+
+/// A row's spans, from its cells left to right.
+#[derive(Default)]
+struct SpanRuns {
+    spans: Vec<(u16, u16)>,
+    /// The last cell's [`span_key`].
+    last: Option<(bool, PaneId, i64)>,
+}
+
+impl SpanRuns {
+    fn push(&mut self, x: u16, cell: &SceneCell) {
+        let key = span_key(cell, x);
+        if key.is_some() {
+            match self.spans.last_mut() {
+                Some((_, end)) if key == self.last => *end = x + 1,
+                _ => self.spans.push((x, x + 1)),
+            }
+        }
+        self.last = key;
+    }
 }
 
 fn int(n: u32) -> i32 {
@@ -351,16 +395,17 @@ impl Scene {
     #[must_use]
     pub fn build(win: &WindowView, cols: u16, rows: u16) -> Self {
         let mut cells = Vec::with_capacity(usize::from(cols) * usize::from(rows));
+        let across = usize::try_from(win.sx.saturating_sub(win.ox)).unwrap_or(usize::MAX);
         for y in 0..rows {
-            for x in 0..cols {
-                // redraw_reset_cell
-                let (wx, wy) = (win.ox + u32::from(x), win.oy + u32::from(y));
-                cells.push(if wx < win.sx && wy < win.sy {
-                    SceneCell::Empty
-                } else {
-                    SceneCell::Outside
-                });
+            // redraw_reset_cell
+            let end = cells.len() + usize::from(cols);
+            if win.oy + u32::from(y) < win.sy {
+                cells.resize(
+                    cells.len() + across.min(usize::from(cols)),
+                    SceneCell::Empty,
+                );
             }
+            cells.resize(end, SceneCell::Outside);
         }
         let mut scene = Self {
             cols,
@@ -371,7 +416,8 @@ impl Scene {
             ox: int(win.ox),
             oy: int(win.oy),
             has_status: false,
-            row_panes: Vec::new(),
+            row_panes: Vec::with_capacity(usize::from(rows)),
+            spans: Vec::with_capacity(usize::from(rows)),
             fills: (false, false),
         };
         for p in &win.panes {
@@ -382,27 +428,26 @@ impl Scene {
         {
             scene.mark_two_pane_colours(dir);
         }
-        scene.has_status = scene
-            .cells
-            .iter()
-            .any(|c| matches!(c, SceneCell::Status { .. }));
-        scene.fills = (
-            scene.cells.iter().any(|c| matches!(c, SceneCell::Outside)),
-            scene.cells.iter().any(|c| matches!(c, SceneCell::Empty)),
-        );
-        scene.row_panes = (0..rows)
-            .map(|y| {
-                let mut on: Vec<(PaneId, u32)> = Vec::new();
-                for x in 0..cols {
-                    if let SceneCell::Pane { pane, py, .. } = scene.get(x, y)
-                        && on.last() != Some(&(*pane, *py))
-                    {
-                        on.push((*pane, *py));
+        for row in scene.cells.chunks(usize::from(cols).max(1)) {
+            let mut on: Vec<(PaneId, u32)> = Vec::new();
+            let mut spans = SpanRuns::default();
+            for (x, cell) in (0..cols).zip(row) {
+                spans.push(x, cell);
+                match cell {
+                    SceneCell::Pane { pane, py, .. } => {
+                        if on.last() != Some(&(*pane, *py)) {
+                            on.push((*pane, *py));
+                        }
                     }
+                    SceneCell::Status { .. } => scene.has_status = true,
+                    SceneCell::Outside => scene.fills.0 = true,
+                    SceneCell::Empty => scene.fills.1 = true,
+                    SceneCell::Border(_) | SceneCell::Scrollbar { .. } => {}
                 }
-                on
-            })
-            .collect();
+            }
+            scene.row_panes.push(on);
+            scene.spans.push(spans.spans);
+        }
         scene
     }
 
@@ -421,6 +466,16 @@ impl Scene {
         self.row_panes
             .get(usize::from(y))
             .map_or(&[], Vec::as_slice)
+    }
+
+    /// Row `y`'s `tty_draw_line` spans, left to right, as columns
+    /// `start..end`: the runs of one pane's content or status line,
+    /// contiguous in the pane (screen-redraw.c `redraw_build_spans`). The
+    /// cells between them are drawn one by one. As [`Self::build`] made
+    /// them: [`spans_of`] has those of cells changed since.
+    #[must_use]
+    pub(super) fn spans(&self, y: u16) -> &[(u16, u16)] {
+        self.spans.get(usize::from(y)).map_or(&[], Vec::as_slice)
     }
 
     #[must_use]
@@ -464,10 +519,17 @@ impl Scene {
     /// `redraw_mark_pane`.
     fn mark_pane(&mut self, p: &ScenePane, indicators: Indicators) {
         for py in 0..p.rect.sy {
-            for px in 0..p.rect.sx {
-                if let Some(i) = self.pane_index(p, px, py) {
-                    self.cells[i] = SceneCell::Pane { pane: p.id, px, py };
-                }
+            // The columns of the row on the scene are one run of it.
+            let on = |&px: &u32| self.pane_index(p, px, py).is_some();
+            let Some(first) = (0..p.rect.sx).find(on) else {
+                continue;
+            };
+            let last = (first..p.rect.sx).rev().find(on).unwrap_or(first);
+            let Some(at) = self.pane_index(p, first, py) else {
+                continue;
+            };
+            for (cell, px) in self.cells[at..].iter_mut().zip(first..=last) {
+                *cell = SceneCell::Pane { pane: p.id, px, py };
             }
         }
         self.mark_borders(p, indicators);
@@ -730,6 +792,98 @@ mod tests {
                     .collect()
             })
             .collect()
+    }
+
+    /// The scene's rows are marked in runs and looked over once; cell by
+    /// cell gives the same, for panes on, over and past every edge of the
+    /// window and of the client's view of it.
+    #[test]
+    fn runs_build_what_cells_do() {
+        let base = WindowView {
+            sx: 20,
+            sy: 8,
+            ox: 0,
+            oy: 0,
+            panes: Vec::new(),
+            indicators: Indicators::Off,
+            two_pane: None,
+        };
+        for (ox, oy, cols, rows) in [(0, 0, 20, 8), (0, 0, 26, 10), (3, 2, 9, 4), (15, 6, 9, 5)] {
+            for (xoff, yoff) in [(0, 0), (5, 2), (-3, -2), (14, 5), (19, 7), (-9, 0), (30, 9)] {
+                for floating in [false, true] {
+                    let under = ScenePane {
+                        status: PaneStatus::Top,
+                        ..pane(0, 20, 7, 0, 1)
+                    };
+                    let over = ScenePane {
+                        floating,
+                        ..pane(1, 8, 4, xoff, yoff)
+                    };
+                    let win = WindowView {
+                        ox,
+                        oy,
+                        panes: vec![under, over],
+                        ..base.clone()
+                    };
+                    let scene = Scene::build(&win, cols, rows);
+                    let mut cells = Scene {
+                        cells: Vec::new(),
+                        ..scene.clone()
+                    };
+                    for y in 0..rows {
+                        for x in 0..cols {
+                            let (wx, wy) = (ox + u32::from(x), oy + u32::from(y));
+                            cells.cells.push(if wx < win.sx && wy < win.sy {
+                                SceneCell::Empty
+                            } else {
+                                SceneCell::Outside
+                            });
+                        }
+                    }
+                    for p in &win.panes {
+                        for py in 0..p.rect.sy {
+                            for px in 0..p.rect.sx {
+                                if let Some(i) = cells.pane_index(p, px, py) {
+                                    cells.cells[i] = SceneCell::Pane { pane: p.id, px, py };
+                                }
+                            }
+                        }
+                        cells.mark_borders(p, win.indicators);
+                    }
+                    let at = format!("{cols}x{rows}+{ox}+{oy}, {xoff},{yoff} {floating}");
+                    assert_eq!(text(&scene, None), text(&cells, None), "{at}");
+                    assert!(scene == cells, "{at}");
+                    let any = |f: fn(&SceneCell) -> bool| scene.cells.iter().any(f);
+                    assert_eq!(
+                        scene.has_status,
+                        any(|c| matches!(c, SceneCell::Status { .. }))
+                    );
+                    let outside = any(|c| matches!(c, SceneCell::Outside));
+                    assert_eq!(
+                        scene.fills,
+                        (outside, any(|c| matches!(c, SceneCell::Empty)))
+                    );
+                    for y in 0..rows {
+                        let key = |x: u16| span_key(scene.get(x, y), x);
+                        let mut on: Vec<(PaneId, u32)> = Vec::new();
+                        let mut spans = Vec::new();
+                        for x in 0..cols {
+                            if let SceneCell::Pane { pane, py, .. } = scene.get(x, y)
+                                && on.last() != Some(&(*pane, *py))
+                            {
+                                on.push((*pane, *py));
+                            }
+                            if key(x).is_some() && (x == 0 || key(x - 1) != key(x)) {
+                                let end = (x..cols).find(|&e| key(e) != key(x));
+                                spans.push((x, end.unwrap_or(cols)));
+                            }
+                        }
+                        assert_eq!(scene.row_panes(y), on, "row {y}, {at}");
+                        assert_eq!(scene.spans(y), spans, "row {y}, {at}");
+                    }
+                }
+            }
+        }
     }
 
     /// The shape of the reference 3.8 screen for `splitw -h; splitw -v`

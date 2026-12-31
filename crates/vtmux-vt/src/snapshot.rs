@@ -1,13 +1,15 @@
 //! Owned, renderable copy of a pane's visible grid.
 
-use libghostty_vt::render::{CellIteration, CellIterator, Dirty, RenderState, RowIterator};
-use libghostty_vt::screen::{CellContentTag, CellWide};
+use libghostty_vt::render::{Dirty, RenderState, RowIterator};
+use libghostty_vt::screen::{CellContentTag, CellWide, GridRef};
 use libghostty_vt::style::{self, StyleColor};
+use libghostty_vt::terminal::{Point, PointCoordinate};
 
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use crate::capture::{CellBits, RowStyles, cluster};
 use crate::link::Link;
 use crate::term::PaneTerm;
 use crate::text::CellText;
@@ -107,6 +109,43 @@ pub struct Cell {
 }
 
 impl Cell {
+    /// A cell of the grid nothing wrote: no text, one column, no style.
+    /// ([`Cell::default`] is no column wide.)
+    pub const BLANK: Self = Self {
+        text: CellText::new(),
+        width: 1,
+        style: Style {
+            fg: Color::Default,
+            bg: Color::Default,
+            underline_color: Color::Default,
+            bold: false,
+            faint: false,
+            italic: false,
+            blink: false,
+            inverse: false,
+            invisible: false,
+            strikethrough: false,
+            overline: false,
+            underline: Underline::None,
+        },
+        acs: false,
+        link: None,
+        tab: false,
+    };
+
+    /// Whether the cell is [`Self::BLANK`]. Asked of every cell of a
+    /// row's blank end, so it is not a comparison with one.
+    #[must_use]
+    #[inline]
+    pub fn is_blank(&self) -> bool {
+        self.text.is_empty()
+            && self.width == 1
+            && self.style == Style::default()
+            && !self.acs
+            && self.link.is_none()
+            && !self.tab
+    }
+
     /// The text as tmux's grid holds it: a character printed under DEC
     /// Special Graphics is the ASCII one the program sent (tmux maps it
     /// only when drawing, `tty_acs_get`), where Ghostty stores the glyph.
@@ -236,16 +275,16 @@ pub fn snapshot(term: &PaneTerm) -> Snapshot {
 /// Ghostty's dirty flags have one consumer, so a pane has one view
 /// ([`PaneTerm::screen`]); a fresh one reads every row.
 pub struct ScreenView {
-    state: Option<(
-        RenderState<'static>,
-        RowIterator<'static>,
-        CellIterator<'static>,
-    )>,
+    state: Option<(RenderState<'static>, RowIterator<'static>)>,
     /// Shared with the frames that show it: an update copies it only while
     /// a frame still holds the previous one.
     snap: Rc<Snapshot>,
     /// Per row: the stamp of the update that last changed it.
     rows: Vec<u64>,
+    /// Per row: how many columns to its last cell that is not blank; the
+    /// cells after it are [`Cell::BLANK`], and stay unread and unwritten
+    /// while the terminal's are.
+    used: Vec<usize>,
     /// How many times [`Self::update`] read the terminal.
     #[cfg(test)]
     reads: u32,
@@ -279,6 +318,7 @@ impl Default for ScreenView {
                 cursor_visible: true,
             }),
             rows: Vec::new(),
+            used: Vec::new(),
             #[cfg(test)]
             reads: 0,
         }
@@ -322,11 +362,10 @@ impl ScreenView {
             self.reads += 1;
         }
         let stamp = STAMP.fetch_add(1, Ordering::Relaxed);
-        let (state, rows, cells) = self.state.get_or_insert_with(|| {
+        let (state, rows) = self.state.get_or_insert_with(|| {
             (
                 RenderState::new().expect("render state"),
                 RowIterator::new().expect("row iterator"),
-                CellIterator::new().expect("cell iterator"),
             )
         });
         let snap = state.update(&term.term).expect("render update");
@@ -343,14 +382,16 @@ impl ScreenView {
         let view = Rc::make_mut(&mut self.snap);
         if resized {
             let n = usize::from(cols) * usize::from(nrows);
-            view.cells = vec![Cell::default(); n];
+            view.cells.clear();
+            view.cells.resize(n, Cell::BLANK);
             view.wrapped = vec![false; usize::from(nrows)];
+            self.used = vec![0; usize::from(nrows)];
             self.rows = vec![stamp; usize::from(nrows)];
             view.cols = cols;
             view.rows = nrows;
         }
         let width = usize::from(cols);
-        let mut scratch = String::new();
+        let mut raw = Vec::new();
         let mut row_iter = rows.update(&snap).expect("row iteration");
         let mut y = 0;
         while let Some(row) = row_iter.next() {
@@ -359,21 +400,31 @@ impl ScreenView {
             }
             if full || row.dirty().unwrap_or(true) {
                 let _ = row.set_dirty(false);
-                let wrapped = row
-                    .raw_row()
-                    .and_then(libghostty_vt::screen::Row::is_wrapped)
-                    .unwrap_or(false);
-                let line = &mut view.cells[y * width..(y + 1) * width];
+                let (wrapped, styled) = row.raw_row().map_or((false, true), |r| {
+                    (
+                        r.is_wrapped().unwrap_or(false),
+                        r.is_styled().unwrap_or(true),
+                    )
+                });
                 let mut row_changed = view.wrapped[y] != wrapped;
                 view.wrapped[y] = wrapped;
-                let mut cell_iter = cells.update(row).expect("cell iteration");
-                let mut x = 0;
-                while let Some(cell) = cell_iter.next() {
-                    let Some(slot) = line.get_mut(x) else { break };
-                    let at = (x, y);
-                    row_changed |= read_cell(cell, slot, &mut scratch, || term.drawn_link(at));
-                    x += 1;
-                }
+                // The render state only says which rows to read: their
+                // cells come in one call from the grid it was just taken
+                // from.
+                let at = Point::Viewport(PointCoordinate {
+                    x: 0,
+                    y: u32::try_from(y).unwrap_or(u32::MAX),
+                });
+                let row_ref = term.term.grid_ref(at).expect("a row of the viewport");
+                row_ref.row_cells(&mut raw).expect("the row's cells");
+                row_changed |= read_row(
+                    &row_ref,
+                    &raw,
+                    RowStyles::new(styled),
+                    &mut view.cells[y * width..(y + 1) * width],
+                    &mut self.used[y],
+                    |gr| term.drawn_link(gr),
+                );
                 if row_changed {
                     self.rows[y] = stamp;
                     changed = true;
@@ -399,67 +450,77 @@ fn update_cursor(view: &mut Rc<Snapshot>, snap: &libghostty_vt::render::Snapshot
     true
 }
 
-/// Read one cell into `slot`, reusing its text buffer; whether it changed.
-/// `link` reads the link of a cell that has one.
-fn read_cell(
-    cell: &CellIteration<'_, '_>,
-    slot: &mut Cell,
-    scratch: &mut String,
-    link: impl FnOnce() -> Option<Arc<Link>>,
+/// Read the row at `row_ref`, whose cells are `raw`, into `line`; whether
+/// it changed. `used` is the row's [`ScreenView::used`], brought up to
+/// date. `link_at` reads the link of a cell that has one.
+fn read_row(
+    row_ref: &GridRef<'_>,
+    raw: &[libghostty_vt::screen::Cell],
+    mut styles: RowStyles,
+    line: &mut [Cell],
+    used: &mut usize,
+    link_at: impl Fn(&GridRef<'_>) -> Option<Arc<Link>>,
 ) -> bool {
-    let raw = cell.raw_cell();
-    // Most cells are unstyled: Ghostty's style lookup is the dear part of
-    // a read.
-    let styled = raw
-        .as_ref()
-        .map_or(true, |r| r.has_styling().unwrap_or(true));
-    let mut style: Style = if styled {
-        cell.style().map(Style::from).unwrap_or_default()
-    } else {
-        Style::default()
-    };
-    let (mut width, mut acs, mut linked) = (1, false, false);
-    if let Ok(raw) = raw {
-        // A cell erased with a background has no text and carries the
-        // colour in its content tag instead of its style.
-        match raw.content_tag() {
-            Ok(CellContentTag::BgColorPalette) => {
-                if let Ok(i) = raw.bg_color_palette() {
-                    let long = raw.bg_color_palette_256().unwrap_or(false);
-                    style.bg = Color::Palette(i.0).in_form(long);
-                }
-            }
-            Ok(CellContentTag::BgColorRgb) => {
-                if let Ok(c) = raw.bg_color_rgb() {
-                    style.bg = Color::Rgb(c.r, c.g, c.b);
-                }
-            }
-            _ => {}
-        }
-        width = match raw.wide() {
-            Ok(CellWide::Wide) => 2,
-            Ok(CellWide::SpacerTail) => 0,
-            _ => 1,
+    let raw = &raw[..raw.len().min(line.len())];
+    let now = raw
+        .iter()
+        .rposition(|&c| !CellBits::from(c).is_blank())
+        .map_or(0, |x| x + 1);
+    let was = std::mem::replace(used, now);
+    let mut changed = false;
+    for (x, (slot, &cell)) in line.iter_mut().zip(&raw[..now]).enumerate() {
+        let cell = CellBits::from(cell);
+        changed |= if cell.is_blank() {
+            blank(slot)
+        } else {
+            let gr = || row_ref.with_x(u16::try_from(x).unwrap_or(u16::MAX));
+            read_cell(cell, gr, &mut styles, slot, &link_at)
         };
-        acs = raw.is_protected().unwrap_or(false);
-        linked = raw.has_hyperlink().unwrap_or(false);
     }
-    let link = if linked { link() } else { None };
-    scratch.clear();
-    let _ = cell.graphemes_utf8(scratch);
-    let changed = slot.width != width
-        || slot.style != style
-        || slot.acs != acs
-        || slot.link != link
-        || slot.tab
-        || slot.text != *scratch;
+    // What the row held past its end now.
+    for slot in line.iter_mut().take(was).skip(now) {
+        changed |= blank(slot);
+    }
+    changed
+}
+
+/// Make `slot` [`Cell::BLANK`]; whether it was not.
+fn blank(slot: &mut Cell) -> bool {
+    let changed = !slot.is_blank();
     if changed {
-        slot.text = CellText::from(scratch.as_str());
-        slot.width = width;
-        slot.style = style;
-        slot.acs = acs;
-        slot.link = link;
-        slot.tab = false;
+        *slot = Cell::BLANK;
+    }
+    changed
+}
+
+/// Read `cell`, which is at `gr`, into `slot`; whether it changed. Most
+/// cells are read from their bits alone, and never ask for `gr`.
+fn read_cell<'t>(
+    cell: CellBits,
+    gr: impl Fn() -> GridRef<'t>,
+    styles: &mut RowStyles,
+    slot: &mut Cell,
+    link_at: impl Fn(&GridRef<'_>) -> Option<Arc<Link>>,
+) -> bool {
+    let read = Cell {
+        text: match cell.content_tag() {
+            CellContentTag::Codepoint => cell.character(),
+            CellContentTag::CodepointGrapheme => cluster(&gr()).into_iter().collect(),
+            CellContentTag::BgColorPalette | CellContentTag::BgColorRgb => CellText::new(),
+        },
+        width: match cell.wide() {
+            CellWide::Wide => 2,
+            CellWide::SpacerTail => 0,
+            CellWide::Narrow | CellWide::SpacerHead => 1,
+        },
+        style: styles.of(cell, &gr),
+        acs: cell.is_protected(),
+        link: cell.has_hyperlink().then(|| link_at(&gr())).flatten(),
+        tab: false,
+    };
+    let changed = *slot != read;
+    if changed {
+        *slot = read;
     }
     changed
 }
@@ -468,7 +529,7 @@ fn read_cell(
 mod tests {
     use super::*;
 
-    /// An unstyled cell skips Ghostty's style lookup ([`read_cell`]): it
+    /// An unstyled cell skips Ghostty's style lookup ([`RowStyles`]): it
     /// reads as the default style, a styled one beside it does not.
     #[test]
     fn unstyled_cells_read_as_the_default_style() {
@@ -524,6 +585,153 @@ mod tests {
         );
         assert_eq!(s.cell(1, 0).unwrap().text, "│");
         assert_eq!(s.wrapped, [false, true, false]);
+    }
+
+    /// The grid of `term` read cell by cell through Ghostty's own getters
+    /// (its render state's cell iterator), as an independent reader for
+    /// [`ScreenView::update`]'s bulk one. Links are compared apart
+    /// ([`by_uri`]): each reader numbers its own.
+    fn read_by_getters(term: &PaneTerm) -> Snapshot {
+        use libghostty_vt::render::CellIterator;
+        let mut state = RenderState::new().unwrap();
+        let (mut rows, mut cells) = (RowIterator::new().unwrap(), CellIterator::new().unwrap());
+        let snap = state.update(&term.term).unwrap();
+        let mut out = Snapshot {
+            cols: snap.cols().unwrap(),
+            rows: snap.rows().unwrap(),
+            cells: Vec::new(),
+            wrapped: Vec::new(),
+            cursor: snap.cursor_viewport().unwrap().map(|c| (c.x, c.y)),
+            cursor_visible: snap.cursor_visible().unwrap(),
+        };
+        let mut row_iter = rows.update(&snap).unwrap();
+        while let Some(row) = row_iter.next() {
+            let y = out.wrapped.len();
+            out.wrapped
+                .push(row.raw_row().unwrap().is_wrapped().unwrap());
+            let mut cell_iter = cells.update(row).unwrap();
+            let mut x = 0;
+            while let Some(cell) = cell_iter.next() {
+                let raw = cell.raw_cell().unwrap();
+                let mut style = Style::from(cell.style().unwrap());
+                match raw.content_tag().unwrap() {
+                    CellContentTag::BgColorPalette => {
+                        style.bg = Color::Palette(raw.bg_color_palette().unwrap().0)
+                            .in_form(raw.bg_color_palette_256().unwrap());
+                    }
+                    CellContentTag::BgColorRgb => {
+                        let c = raw.bg_color_rgb().unwrap();
+                        style.bg = Color::Rgb(c.r, c.g, c.b);
+                    }
+                    _ => {}
+                }
+                let mut text = String::new();
+                cell.graphemes_utf8(&mut text).unwrap();
+                let linked = raw.has_hyperlink().unwrap();
+                out.cells.push(Cell {
+                    text: text.into(),
+                    width: match raw.wide().unwrap() {
+                        CellWide::Wide => 2,
+                        CellWide::SpacerTail => 0,
+                        _ => 1,
+                    },
+                    style,
+                    acs: raw.is_protected().unwrap(),
+                    link: linked
+                        .then(|| {
+                            let at = Point::Viewport(PointCoordinate {
+                                x,
+                                y: u32::try_from(y).unwrap(),
+                            });
+                            term.drawn_link(&term.term.grid_ref(at).unwrap())
+                        })
+                        .flatten(),
+                    tab: false,
+                });
+                x += 1;
+            }
+        }
+        out
+    }
+
+    /// Every kind of row reads as Ghostty's getters have it, both into a
+    /// fresh view and into one that held each other kind: blank, sparse,
+    /// full, styled, erased with a palette, 256-colour and RGB background,
+    /// wide (a spacer at the end too), clusters longer than a cell stores
+    /// in place, line drawing, tabs, links, wrapped, OSC 133 marks. The
+    /// cells past what a row is said to use are blank.
+    #[test]
+    fn bulk_read_matches_the_getters() {
+        const COLS: u16 = 24;
+        let family = "\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}\u{200d}\u{1f466}";
+        let rows: Vec<String> = [
+            "",
+            "abc",
+            "   spaced   ",
+            "0123456789abcdefghijklmn",
+            "\x1b[1;3;4;31;44ma\x1b[mb\x1b[7;9;53;58;5;9mc d\x1b[m   ",
+            "\x1b[31mred\x1b[32mgreen\x1b[31mred\x1b[38;5;1mlong\x1b[38;2;1;2;3mrgb\x1b[m",
+            "x\x1b[41m\x1b[K",
+            "x\x1b[48;5;1m\x1b[K",
+            "x\x1b[48;5;200m\x1b[K",
+            "x\x1b[48;2;9;8;7m\x1b[K",
+            "\x1b[42m\x1b[5X\x1b[m\x1b[10Cy",
+            "\x1b[44m \x1b[m \x1b[45m   \x1b[m",
+            "\u{4e16}\u{754c}a\u{1f600}",
+            "0123456789abcdefghijklm\u{4e16}",
+            "e\u{301}o\u{308}\u{323} n",
+            "\x1b(0lqqk\x1b(B lqqk \x1b(0x \x1b(B",
+            "a\tb\t",
+            "\t",
+            "\x1b]8;;http://a/\x07link \x1b]8;id=1;http://b/\x07b\x1b]8;;\x07 \x1b[4mu\x1b[m",
+            "\x1b]133;A\x07$ \x1b]133;B\x07ls\x1b]133;C\x07",
+            "0123456789abcdefghijklmnopqrstuvwxyz",
+            "blank inside\x1b[8D\x1b[4X",
+            "gone\x1b[2K",
+        ]
+        .into_iter()
+        .map(String::from)
+        .chain([format!("{family} {family}")])
+        .collect();
+        // Rows of their own, each scrolled in from below, so that every
+        // row of the kept view holds one kind after another.
+        let height = 7;
+        let mut t = PaneTerm::new(COLS, height, 100);
+        let check = |t: &PaneTerm, what: &str| {
+            // The kept view first: any other read takes the dirty flags.
+            let kept = by_uri(&snapshot(t));
+            let want = by_uri(&read_by_getters(t));
+            assert_eq!(kept, want, "kept, {what}");
+            let mut fresh = ScreenView::default();
+            // A render state of its own reads every row.
+            fresh.update(t);
+            assert_eq!(by_uri(fresh.snapshot()), want, "fresh, {what}");
+            for view in [&*t.screen(), &fresh] {
+                for (y, &used) in view.used.iter().enumerate() {
+                    let row = &view.snapshot().cells[y * usize::from(COLS)..][..usize::from(COLS)];
+                    assert!(row[used..].iter().all(Cell::is_blank), "row {y}, {what}");
+                }
+            }
+        };
+        for (i, a) in rows.iter().enumerate() {
+            t.feed(format!("{a}\r\n").as_bytes());
+            check(&t, &format!("scrolled in {i}"));
+        }
+        // Each kind written over each other on one row.
+        for (i, a) in rows.iter().enumerate() {
+            for (j, b) in rows.iter().enumerate() {
+                t.feed(format!("\x1b[2J\x1b[H{a}").as_bytes());
+                let _ = t.screen();
+                t.feed(format!("\x1b[H\x1b[m\x1b[2K{b}").as_bytes());
+                check(&t, &format!("{j} over {i}"));
+            }
+        }
+        t.feed(b"\x1b[?1049h\x1b[Halt");
+        check(&t, "the alternate screen");
+        t.resize(9, 4);
+        t.feed(b"\x1b[?1049l");
+        let kept = by_uri(&snapshot(&t));
+        assert_eq!(kept, by_uri(&read_by_getters(&t)), "resized");
     }
 
     /// `s` without its links, and their URIs: two panes number links apart.

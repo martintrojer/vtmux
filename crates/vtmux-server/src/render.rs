@@ -439,6 +439,16 @@ pub fn clear_cells(cells: &mut [vtmux_vt::Cell]) {
     }
 }
 
+/// How many of row `y`'s `cols` columns may hold something else than
+/// [`vtmux_vt::Cell::BLANK`], as `used` has it: all of them for a row it
+/// says nothing of. Whoever copies or compares rows can leave their blank
+/// ends alone: on a wide window they are most of it. Kept beside the row
+/// tags and never in them: a tag is its caller's, and says only which rows
+/// are the same.
+pub(crate) fn used_cols(used: &[u16], y: usize, cols: usize) -> usize {
+    used.get(y).map_or(cols, |&u| usize::from(u).min(cols))
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct Compositor {
     /// What the terminal shows; shared with the clients that took the
@@ -448,11 +458,15 @@ pub struct Compositor {
     /// ([`compose::ComposeCache::copy_rows`]); 0 for a row drawn otherwise.
     /// Two frames' rows with the same nonzero tag hold the same cells.
     last_tags: Vec<u64>,
+    /// Per row of `last`, how many columns it uses ([`used_cols`]).
+    last_used: Vec<u16>,
     /// The frame before `last`, its buffer kept for the next one (copied
     /// first if another client still shows it).
     spare: Option<std::rc::Rc<Snapshot>>,
     /// `spare`'s row tags, as `last_tags`.
     spare_tags: Vec<u64>,
+    /// `spare`'s rows' used columns, as `last_used`.
+    spare_used: Vec<u16>,
     /// The client is not keeping up: compose nothing until it drains.
     blocked: bool,
     /// When the last frame was sent.
@@ -551,6 +565,7 @@ impl Compositor {
         self.forced.clear();
         self.held = false;
         self.spare_tags = std::mem::take(&mut self.last_tags);
+        self.spare_used = std::mem::take(&mut self.last_used);
     }
     /// The last frame sent left the cursor shown.
     #[must_use]
@@ -575,6 +590,7 @@ impl Compositor {
     pub fn recycle(&mut self, screen: Snapshot, tags: Vec<u64>) {
         self.spare = Some(std::rc::Rc::new(screen));
         self.spare_tags = tags;
+        self.spare_used = Vec::new();
     }
     /// A `cols` x `rows` screen for the next frame and its row tags: empty
     /// ([`blank`], tags 0) but for rows `keep`, which hold what they held
@@ -587,7 +603,18 @@ impl Compositor {
         rows: u16,
         keep: std::ops::Range<u16>,
     ) -> (Snapshot, Vec<u64>) {
+        let (screen, tags, _) = self.buffer_used(cols, rows, keep);
+        (screen, tags)
+    }
+    /// [`Self::buffer`], and its rows' used columns ([`used_cols`]).
+    pub(crate) fn buffer_used(
+        &mut self,
+        cols: u16,
+        rows: u16,
+        keep: std::ops::Range<u16>,
+    ) -> (Snapshot, Vec<u64>, Vec<u16>) {
         let mut tags = std::mem::take(&mut self.spare_tags);
+        let mut used = std::mem::take(&mut self.spare_used);
         match self.spare.take().map(std::rc::Rc::unwrap_or_clone) {
             Some(mut b) if (b.cols, b.rows) == (cols, rows) && tags.len() == usize::from(rows) => {
                 let width = usize::from(cols).max(1);
@@ -596,14 +623,20 @@ impl Compositor {
                     if !keep.contains(&y) {
                         clear_cells(row);
                         *tag = 0;
+                        if let Some(used) = used.get_mut(usize::from(y)) {
+                            *used = u16::MAX;
+                        }
                     }
                 }
                 b.wrapped.clear();
                 b.cursor = None;
                 b.cursor_visible = true;
-                (b, tags)
+                (b, tags, used)
             }
-            spare => (blank(spare, cols, rows), vec![0; usize::from(rows)]),
+            spare => {
+                let tags = vec![0; usize::from(rows)];
+                (blank(spare, cols, rows), tags, Vec::new())
+            }
         }
     }
     /// Move the terminal's cursor back to where the last frame left it,
@@ -660,11 +693,13 @@ impl Compositor {
     /// [`cells_differ`]), `None` for a row that does not; every column of
     /// every row when the size changed, and of a row with forced cells.
     /// `None` when nothing differs, the cursor included. Rows tagged alike
-    /// in both are equal without a look (see `last_tags`).
+    /// in both are equal without a look (see `last_tags`), and so are the
+    /// ends of rows past what either uses ([`used_cols`]).
     fn changed_rows(
         &self,
         screen: &Snapshot,
         tags: &[u64],
+        used: &[u16],
         same_size: bool,
         links: bool,
     ) -> Option<Vec<Option<(u16, u16)>>> {
@@ -683,11 +718,13 @@ impl Compositor {
                 if tag != 0 && self.last_tags.get(y) == Some(&tag) {
                     return None;
                 }
+                let used = used_cols(used, y, width).max(used_cols(&self.last_used, y, width));
+                let (new, shown) = (&new[..used], &shown[..used]);
                 let differs = |(shown, new): (&vtmux_vt::Cell, &vtmux_vt::Cell)| {
                     cells_differ(shown, new, links)
                 };
                 let first = shown.iter().zip(new).position(differs)?;
-                let end = width - shown.iter().zip(new).rev().position(differs)?;
+                let end = used - shown.iter().zip(new).rev().position(differs)?;
                 let col = |i: usize| u16::try_from(i).unwrap_or(u16::MAX);
                 Some((col(first), col(end)))
             })
@@ -707,9 +744,22 @@ impl Compositor {
         let tags = vec![0; usize::from(screen.rows)];
         self.frame_tagged(screen, tags, caps)
     }
-    /// [`Self::frame`] of a screen with row tags ([`Self::buffer`]).
-    #[expect(clippy::too_many_lines, reason = "one pass over the screen's cells")]
+    /// [`Self::frame`] of a screen with row tags ([`Self::buffer`]). A tag
+    /// is any number: rows tagged alike in this frame and the last are taken
+    /// to be equal, all others are compared whole.
     pub fn frame_tagged(&mut self, screen: Snapshot, tags: Vec<u64>, caps: Caps) -> Vec<u8> {
+        self.frame_tagged_used(screen, tags, Vec::new(), caps)
+    }
+    /// [`Self::frame_tagged`] of rows whose used columns are known
+    /// ([`used_cols`]): their blank ends are not compared.
+    #[expect(clippy::too_many_lines, reason = "one pass over the screen's cells")]
+    pub(crate) fn frame_tagged_used(
+        &mut self,
+        screen: Snapshot,
+        tags: Vec<u64>,
+        used: Vec<u16>,
+        caps: Caps,
+    ) -> Vec<u8> {
         // A Snapshot holds `cols * rows` cells. One that does not is not
         // drawn, nor kept as what the terminal shows: the next frame is
         // drawn whole.
@@ -717,13 +767,23 @@ impl Compositor {
             self.invalidate();
             return Vec::new();
         }
+        debug_assert!(
+            (0..screen.rows).all(|y| {
+                let row = screen_row(&screen, y);
+                let used = used_cols(&used, usize::from(y), row.len());
+                row[used..].iter().all(vtmux_vt::Cell::is_blank)
+            }),
+            "a row is blank past its used columns"
+        );
         let same_size = self
             .last
             .as_ref()
             .is_some_and(|s| (s.cols, s.rows) == (screen.cols, screen.rows));
-        let Some(changed_rows) = self.changed_rows(&screen, &tags, same_size, caps.hyperlinks)
+        let Some(changed_rows) =
+            self.changed_rows(&screen, &tags, &used, same_size, caps.hyperlinks)
         else {
             self.recycle(screen, tags);
+            self.spare_used = used;
             return Vec::new();
         };
         let forced = std::mem::take(&mut self.forced);
@@ -756,26 +816,22 @@ impl Compositor {
             // The cell after a lone regional indicator, written whatever
             // the last frame showed there.
             let mut after_regional = None;
+            let row = screen_row(&screen, y);
+            let shown = self.last.as_ref().filter(|_| same_size);
+            let shown = shown.map(|s| screen_row(s, y));
             while x < screen.cols {
                 if x >= end && after_regional.is_none_or(|a| a < x) {
                     break;
                 }
-                let cell = screen
-                    .cell(x, y)
-                    .expect("a screen of cols * rows cells (checked above)");
+                let cell = &row[usize::from(x)];
                 let changed_at = |cx: u16| {
-                    !same_size
+                    let i = usize::from(cx);
+                    shown.is_none_or(|s| cells_differ(&s[i], &row[i], caps.hyperlinks))
                         || is_forced(cx, y)
                         || after_regional == Some(cx)
-                        || match (
-                            self.last.as_ref().and_then(|s| s.cell(cx, y)),
-                            screen.cell(cx, y),
-                        ) {
-                            (Some(shown), Some(new)) => cells_differ(shown, new, caps.hyperlinks),
-                            _ => true,
-                        }
                 };
-                let regional = lone_regional(cell);
+                let glyph = ascii_glyph(cell);
+                let regional = glyph.is_none() && lone_regional(cell);
                 let changed =
                     changed_at(x) || (regional && x + 1 < screen.cols && changed_at(x + 1));
                 if !changed || cell.width == 0 {
@@ -785,6 +841,20 @@ impl Compositor {
                 // tty_cell: a terminal without `am` would scroll.
                 if caps.no_am && y + 1 == screen.rows && x + 1 == screen.cols {
                     break;
+                }
+                // Most of a screen: a character that joins nothing, is one
+                // column wide everywhere and is never erased.
+                if let Some(c) = glyph {
+                    if at != Some((x, y)) {
+                        let _ = write!(out, "\x1b[{};{}H", y + 1, x + 1);
+                    }
+                    if style.style != cell.style || style.link != cell.link {
+                        set_style(&mut out, &mut style, cell.style, cell.link.as_ref(), caps);
+                    }
+                    out.push(c);
+                    x += 1;
+                    at = (x < screen.cols).then_some((x, y));
+                    continue;
                 }
                 if regional {
                     let (next, force) =
@@ -888,10 +958,25 @@ impl Compositor {
         }
         self.spare = self.last.replace(std::rc::Rc::new(screen));
         self.spare_tags = std::mem::replace(&mut self.last_tags, tags);
+        self.spare_used = std::mem::replace(&mut self.last_used, used);
         self.sent = Some(std::time::Instant::now());
         out.into_bytes()
     }
 }
+/// Row `y` of `screen`, which holds `cols * rows` cells.
+fn screen_row(screen: &Snapshot, y: u16) -> &[vtmux_vt::Cell] {
+    let cols = usize::from(screen.cols);
+    &screen.cells[usize::from(y) * cols..][..cols]
+}
+
+/// The character of a one-column cell of one printing ASCII character.
+fn ascii_glyph(cell: &vtmux_vt::Cell) -> Option<char> {
+    match cell.text.as_bytes() {
+        &[c @ b'!'..=b'~'] if cell.width == 1 => Some(char::from(c)),
+        _ => None,
+    }
+}
+
 /// Whether the terminal, which shows `shown`, must be written `new`. A
 /// terminal that is given no links (`links` false) shows none, so a cell
 /// that differs only in its link (a program printing the same linked text
@@ -1328,7 +1413,25 @@ mod tests {
         assert!(!frame.contains(&b'O'));
     }
 
-    fn test_caps() -> Caps {
+    /// A caller's row tags are opaque: two rows tagged apart are compared
+    /// whole, whatever the tags' bits.
+    #[test]
+    fn rows_tagged_apart_are_compared_whole() {
+        let screen = |text: &[u8]| {
+            let mut pane = vtmux_vt::PaneTerm::new(4, 1, 0);
+            pane.feed(text);
+            vtmux_vt::snapshot(&pane)
+        };
+        for (before, after) in [(1, 2), (2, 1), (1 << 16, 2 << 16), (u64::MAX, 1)] {
+            let mut compositor = Compositor::default();
+            compositor.frame_tagged(screen(b"abcX"), vec![before], test_caps());
+            let frame = compositor.frame_tagged(screen(b"abcY"), vec![after], test_caps());
+            let frame = String::from_utf8_lossy(&frame).into_owned();
+            assert!(frame.contains("\x1b[1;4HY"), "{before}, {after}: {frame:?}");
+        }
+    }
+
+    pub(super) fn test_caps() -> Caps {
         Caps {
             rgb: false,
             palette_colours: 256,

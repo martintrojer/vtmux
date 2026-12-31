@@ -13,7 +13,7 @@ use vtmux_core::colour::Colour;
 use vtmux_core::ids::PaneId;
 use vtmux_core::style::{Attrs, CellStyle};
 use vtmux_core::styled;
-use vtmux_vt::{Cell, CellText, Color, Snapshot, Style, Underline};
+use vtmux_vt::{Cell, Color, Snapshot, Style, Underline};
 
 use super::blend::PaneBlend;
 use super::palette::{Dim, Palette};
@@ -301,13 +301,19 @@ fn fill(base: &CellStyle, f: &styled::Cell) -> styled::Cell {
     }
 }
 
-/// Draw `scene` into the top `scene.rows` rows of `screen`.
+/// Draw `scene` into the top `scene.rows` rows of `screen`, as its cells
+/// are now: they may have changed since it was built.
 pub fn compose(scene: &Scene, d: &Draw, theme: &Theme, screen: &mut Snapshot) {
     let cols = usize::from(screen.cols);
     // The last row drawn left the terminal cursor past its last column.
     let mut ended_written = false;
     for (y, row) in (0..scene.rows.min(screen.rows)).zip(screen.cells.chunks_mut(cols.max(1))) {
-        ended_written = compose_row(scene, d, theme, row, y, ended_written);
+        let mut used = row.len();
+        let at = usize::from(y) * usize::from(scene.cols);
+        let end = (at + usize::from(scene.cols).min(row.len())).min(scene.cells.len());
+        let spans = super::scene::spans_of(scene.cells.get(at..end).unwrap_or(&[]));
+        let line = (row, &mut used);
+        ended_written = compose_row(scene, &spans, d, theme, line, y, ended_written);
     }
 }
 
@@ -315,7 +321,8 @@ pub fn compose(scene: &Scene, d: &Draw, theme: &Theme, screen: &mut Snapshot) {
 /// inputs are unchanged: the same scene, styles and theme, and the same
 /// content rows of the panes on them ([`PaneDraw::stamps`]). A key's echo
 /// then composes one row, not the window. Returns whether any row was
-/// composed again; [`ComposeCache::copy_to`] draws the result.
+/// composed again; [`ComposeCache::copy_to`] draws the result. `scene` is
+/// as [`Scene::build`] made it.
 pub fn compose_cached(
     cache: &mut ComposeCache,
     scene: &Rc<Scene>,
@@ -331,7 +338,15 @@ pub fn compose_cached(
             .as_ref()
             .is_some_and(|k| k.matches(d, theme, cols, rows));
     if !same {
-        cache.rows.clear();
+        // Every row is composed again, into the cells it has.
+        cache.rows.truncate(usize::from(rows));
+        for row in &mut cache.rows {
+            row.sig = None;
+            if row.cells.len() != usize::from(cols) {
+                row.cells.resize(usize::from(cols), Cell::default());
+                row.used = cols;
+            }
+        }
         cache.scene = Some(Rc::clone(scene));
         cache.key = Some(DrawKey::of(d, theme.clone(), cols, rows));
     }
@@ -354,17 +369,25 @@ pub fn compose_cached(
                 sig: None,
                 above: false,
                 ended: false,
-                version: 0,
+                tag: 0,
+                used: cols,
                 cells: vec![Cell::default(); usize::from(cols)],
             });
         }
         let row = &mut cache.rows[i];
         let above = ended_written;
-        ended_written = compose_row(scene, d, theme, &mut row.cells, y, above);
+        let mut used = usize::from(row.used);
+        if scene.cols < cols {
+            super::clear_cells(&mut row.cells[usize::from(scene.cols)..]);
+            used = row.cells.len();
+        }
+        let line = (&mut row.cells[..], &mut used);
+        ended_written = compose_row(scene, scene.spans(y), d, theme, line, y, above);
         row.sig = sig;
         row.above = above;
         row.ended = ended_written;
-        row.version = ROW_VERSION.fetch_add(1, Ordering::Relaxed);
+        row.tag = new_row_tag();
+        row.used = u16::try_from(used).unwrap_or(cols);
         changed = true;
     }
     if changed {
@@ -373,19 +396,21 @@ pub fn compose_cached(
     changed
 }
 
-/// [`CachedRow::version`]s are unique across every cache, so a screen row
-/// tagged with one ([`ComposeCache::copy_rows`]) holds exactly that row.
+/// How many rows have been tagged: a tag is unique across every cache, so
+/// a screen row with one ([`ComposeCache::copy_rows`]) holds exactly the
+/// row that was given it. Counting up from 1, it reaches neither tag 0 nor
+/// [`BLANK_ROW`].
 static ROW_VERSION: AtomicU64 = AtomicU64::new(1);
 
-/// A tag no row has had yet, for a row drawn some other way that is tagged
-/// too (a status line, [`super::status`]).
+/// A tag no row has had yet, for a composed row or one drawn some other way
+/// that is tagged too (a status line, [`super::status`]).
 #[must_use]
 pub fn new_row_tag() -> u64 {
     ROW_VERSION.fetch_add(1, Ordering::Relaxed)
 }
 
 /// The tag of a screen row [`ComposeCache::copy_rows`] left blank; no
-/// [`CachedRow::version`] reaches it. Tag 0 is a row anything else drew.
+/// row's own tag reaches it. Tag 0 is a row anything else drew.
 pub const BLANK_ROW: u64 = u64::MAX;
 
 /// What [`compose_cached`] composed last, for the clients that share it
@@ -428,17 +453,45 @@ impl ComposeCache {
     pub fn row_tags(&self, tags: &mut [u64], y: u16, rows: u16) {
         let lines = tags.iter_mut().skip(usize::from(y)).take(usize::from(rows));
         for (i, tag) in lines.enumerate() {
-            *tag = self.rows.get(i).map_or(BLANK_ROW, |r| r.version);
+            *tag = self.rows.get(i).map_or(BLANK_ROW, |r| r.tag);
         }
+    }
+
+    /// The used columns ([`super::used_cols`]) of a screen's rows tagged
+    /// `tags`, the composed rows from row `y` on: a row that does not hold
+    /// the composed one, by its tag, may use all of them.
+    pub(crate) fn row_used(&self, tags: &[u64], y: u16) -> Vec<u16> {
+        let mut used = vec![u16::MAX; tags.len()];
+        let lines = used.iter_mut().zip(tags).skip(usize::from(y));
+        for ((used, &tag), row) in lines.zip(&self.rows) {
+            if tag == row.tag {
+                *used = row.used;
+            }
+        }
+        used
     }
 
     /// [`Self::copy_to`] straight into rows `y..y + rows` of `screen`,
     /// which still holds an earlier frame: `tags` has, per screen row, the
-    /// [`CachedRow::version`] it holds (0 when unknown, [`BLANK_ROW`] when
-    /// blank), and only rows whose tag differs are copied (or blanked,
-    /// below the composed rows). A frame where one pane row changed copies
-    /// one row, not the window.
+    /// tag of the row it holds (0 when unknown, [`BLANK_ROW`] when blank),
+    /// and only rows whose tag differs are copied (or blanked, below the
+    /// composed rows). A frame where one pane row changed copies one row,
+    /// not the window.
     pub fn copy_rows(&self, screen: &mut Snapshot, y: u16, rows: u16, tags: &mut [u64]) {
+        self.copy_rows_used(screen, y, rows, tags, &[]);
+    }
+
+    /// [`Self::copy_rows`] into a screen whose rows' used columns are known
+    /// ([`super::used_cols`], `held` per screen row): a row is copied up to
+    /// where both are blank. [`Self::row_used`] has them afterwards.
+    pub(crate) fn copy_rows_used(
+        &self,
+        screen: &mut Snapshot,
+        y: u16,
+        rows: u16,
+        tags: &mut [u64],
+        held: &[u16],
+    ) {
         let cols = usize::from(screen.cols).max(1);
         let lines = screen.cells.chunks_mut(cols).zip(tags.iter_mut());
         for (i, (row, tag)) in lines
@@ -447,9 +500,11 @@ impl ComposeCache {
             .enumerate()
         {
             match self.rows.get(i) {
-                Some(cached) if *tag != cached.version => {
-                    row.clone_from_slice(&cached.cells);
-                    *tag = cached.version;
+                Some(cached) if *tag != cached.tag => {
+                    let held = super::used_cols(held, usize::from(y) + i, cols);
+                    let used = held.max(usize::from(cached.used).min(cols));
+                    row[..used].clone_from_slice(&cached.cells[..used]);
+                    *tag = cached.tag;
                 }
                 None if *tag != BLANK_ROW => {
                     super::clear_cells(row);
@@ -468,8 +523,11 @@ struct CachedRow {
     /// The row above ended written (see [`compose`]'s `ended_written`).
     above: bool,
     ended: bool,
-    /// Unique per composition of the row ([`ROW_VERSION`]).
-    version: u64,
+    /// Unique per composition of the row ([`new_row_tag`]); 0 before the
+    /// first.
+    tag: u64,
+    /// The cells from this column on are [`Cell::BLANK`].
+    used: u16,
     cells: Vec<Cell>,
 }
 
@@ -617,91 +675,64 @@ fn row_unchanged(scene: &Scene, d: &Draw, y: u16, sig: Option<&[RowInput]>) -> b
             .all(|(&(pane, py), was)| row_input(d, pane, py).as_ref() == Some(was))
 }
 
-/// Row `y` of [`compose`]; `above_ended_written` is what the row above
-/// returned. Returns whether this row ended written.
+/// Row `y` of [`compose`], whose spans are `spans` ([`Scene::spans`]);
+/// `above_ended_written` is what the row above returned. Returns whether
+/// this row ended written. The cells of `line` from `used` on are [`Cell::BLANK`], before and after: a blank end that
+/// stays one is not written.
 fn compose_row(
     scene: &Scene,
+    spans: &[(u16, u16)],
     d: &Draw,
     theme: &Theme,
-    line: &mut [Cell],
+    (line, used): (&mut [Cell], &mut usize),
     y: u16,
     above_ended_written: bool,
 ) -> bool {
     let line_cols = u16::try_from(line.len()).unwrap_or(u16::MAX);
+    let was = std::mem::replace(used, line.len());
+    // Where the blank end of the pane row that ends the line starts.
+    let mut tail = line.len();
     let mut ended_written = false;
     {
         let width = scene.cols.min(line_cols);
+        let spans = spans
+            .iter()
+            .filter(|&&(x, _)| x < width)
+            .map(|&(x, end)| (x, end.min(width)));
+        let mut ahead = spans.clone().peekable();
         let mut x = 0;
         while x < width {
-            let cell = match scene.get(x, y) {
-                SceneCell::Pane { pane, px, py } => {
-                    // A span of the pane's row is copied whole, reusing
-                    // the cells' text buffers.
-                    let key = span_key(scene.get(x, y), x);
-                    let end = (x + 1..width)
-                        .find(|&e| span_key(scene.get(e, y), e) != key)
-                        .unwrap_or(width);
-                    let to = &mut line[usize::from(x)..usize::from(end)];
-                    let from = d
-                        .panes
-                        .get(pane)
-                        .map_or(&[][..], |p| pane_row(&p.content, *px, *py, to.len()));
+            if let SceneCell::Pane { pane, px, py } = scene.get(x, y) {
+                // A span of the pane's row is copied whole, reusing
+                // the cells' text buffers.
+                while ahead.next_if(|&(_, end)| end <= x).is_some() {}
+                let end = ahead.peek().map_or(width, |&(_, end)| end);
+                let to = &mut line[usize::from(x)..usize::from(end)];
+                let from = d
+                    .panes
+                    .get(pane)
+                    .map_or(&[][..], |p| pane_row(&p.content, *px, *py, to.len()));
+                if from.len() == to.len() && end == line_cols {
+                    let text = from.iter().rposition(|c| !c.is_blank());
+                    let text = text.map_or(0, |last| last + 1);
+                    tail = usize::from(x) + text;
+                    to[..text].clone_from_slice(&from[..text]);
+                    if let Some(rest) = line.get_mut(tail..was) {
+                        rest.fill(Cell::BLANK);
+                    }
+                } else {
                     to[..from.len()].clone_from_slice(from);
                     to[from.len()..].fill(Cell::default());
-                    x = end;
-                    continue;
                 }
-                SceneCell::Outside => theme.cell(&fill(&d.border, &d.outside)),
-                SceneCell::Empty => theme.cell(&fill(&d.border, &d.inside)),
-                SceneCell::Border(b) => {
-                    let owner = b.style_pane(d.active).and_then(|p| d.panes.get(&p));
-                    let (style, lines, index) = owner.map_or((&d.border, d.lines, None), |p| {
-                        (&p.border, p.lines, p.index)
-                    });
-                    let text = b
-                        .arrow_glyph(d.active)
-                        .map_or_else(|| glyph(lines, b.junction(), index), Into::into);
-                    // screen-redraw.c:1250-1253: GRID_ATTR_REVERSE toggled
-                    // beside the marked pane.
-                    let marked = d
-                        .marked
-                        .is_some_and(|m| [b.up, b.down, b.left, b.right].contains(&Some(m)));
-                    let mut style = theme.style(style);
-                    if marked {
-                        style.inverse = !style.inverse;
-                    }
-                    Cell {
-                        text: text.into(),
-                        width: 1,
-                        style,
-                        ..Cell::default()
-                    }
-                }
-                SceneCell::Status { pane, offset, .. } => d
-                    .panes
-                    .get(pane)
-                    .and_then(|p| p.status.get(usize::try_from(*offset).ok()?))
-                    .map_or_else(Cell::default, |c| theme.cell(c)),
-                SceneCell::Scrollbar { pane, col, row } => d
-                    .panes
-                    .get(pane)
-                    .and_then(|p| Some((p.scrollbar.as_ref()?, &p.defaults)))
-                    .map_or_else(Cell::default, |(b, def)| b.cell(theme, def, *col, *row)),
-            };
-            line[usize::from(x)] = cell;
+                x = end;
+                continue;
+            }
+            line[usize::from(x)] = lone_cell(scene.get(x, y), d, theme);
             x += 1;
         }
         // Pane and pane status spans go through `tty_draw_line`; borders and
         // fill are drawn cell by cell (`tty_cell`) and keep their text.
-        let mut x = 0;
-        while x < width {
-            let Some(key) = span_key(scene.get(x, y), x) else {
-                x += 1;
-                continue;
-            };
-            let end = (x..width)
-                .find(|&e| span_key(scene.get(e, y), e) != Some(key))
-                .unwrap_or(width);
+        for (x, end) in spans {
             let full = x == 0 && end == line_cols;
             // tty_draw_line's `wrapped`: a full-width row of a line the row
             // above wrapped onto, with the terminal cursor left past the
@@ -723,27 +754,85 @@ fn compose_row(
                     _ => false,
                 };
             let cells = &mut line[usize::from(x)..usize::from(end)];
-            let written = draw_span(scene, d, theme, cells, (x, end, y), wrapped);
-            ended_written = full && written;
-            x = end;
+            let blank = tail.saturating_sub(usize::from(x));
+            let drawn = draw_span(scene, d, theme, cells, blank, (x, end, y), wrapped);
+            ended_written = full && drawn.written;
+            if end == line_cols {
+                *used = usize::from(x) + drawn.used;
+            }
         }
         put_isolates(scene, d, line, y, width);
     }
+    debug_assert!(line[*used..].iter().all(Cell::is_blank));
     ended_written
 }
 
-/// The span `x..end` of row `y` (`cells`) as [`draw_pane_span`] draws it,
-/// then for a pane's content the palette and dim (`tty_attributes`) and
-/// the pane blend (D26, after the window style). Returns whether it ended
-/// written.
+/// A cell that is no pane's content, before its span is drawn: a border,
+/// the window's fill, a pane status line or a scrollbar.
+fn lone_cell(cell: &SceneCell, d: &Draw, theme: &Theme) -> Cell {
+    match cell {
+        SceneCell::Pane { .. } => Cell::default(),
+        SceneCell::Outside => theme.cell(&fill(&d.border, &d.outside)),
+        SceneCell::Empty => theme.cell(&fill(&d.border, &d.inside)),
+        SceneCell::Border(b) => {
+            let owner = b.style_pane(d.active).and_then(|p| d.panes.get(&p));
+            let (style, lines, index) = owner.map_or((&d.border, d.lines, None), |p| {
+                (&p.border, p.lines, p.index)
+            });
+            let text = b
+                .arrow_glyph(d.active)
+                .map_or_else(|| glyph(lines, b.junction(), index), Into::into);
+            // screen-redraw.c:1250-1253: GRID_ATTR_REVERSE toggled
+            // beside the marked pane.
+            let marked = d
+                .marked
+                .is_some_and(|m| [b.up, b.down, b.left, b.right].contains(&Some(m)));
+            let mut style = theme.style(style);
+            if marked {
+                style.inverse = !style.inverse;
+            }
+            Cell {
+                text: text.into(),
+                width: 1,
+                style,
+                ..Cell::default()
+            }
+        }
+        SceneCell::Status { pane, offset, .. } => d
+            .panes
+            .get(pane)
+            .and_then(|p| p.status.get(usize::try_from(*offset).ok()?))
+            .map_or_else(Cell::default, |c| theme.cell(c)),
+        SceneCell::Scrollbar { pane, col, row } => d
+            .panes
+            .get(pane)
+            .and_then(|p| Some((p.scrollbar.as_ref()?, &p.defaults)))
+            .map_or_else(Cell::default, |(b, def)| b.cell(theme, def, *col, *row)),
+    }
+}
+
+/// A drawn `tty_draw_line` span.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Drawn {
+    /// Its last cell was written, not erased: the terminal cursor is then
+    /// past the end of the span.
+    written: bool,
+    /// Its cells from here on are [`Cell::BLANK`].
+    used: usize,
+}
+
+/// The span `x..end` of row `y` (`cells`, blank from `tail` on) as
+/// [`draw_pane_span`] draws it, then for a pane's content the palette and
+/// dim (`tty_attributes`) and the pane blend (D26, after the window style).
 fn draw_span(
     scene: &Scene,
     d: &Draw,
     theme: &Theme,
     cells: &mut [Cell],
+    tail: usize,
     (x, end, y): (u16, u16, u16),
     wrapped: bool,
-) -> bool {
+) -> Drawn {
     let keep = selected_span(d, scene, x, end, y);
     let pane = match scene.get(x, y) {
         SceneCell::Pane { pane, .. } => d.panes.get(pane),
@@ -761,13 +850,17 @@ fn draw_span(
     } else {
         Vec::new()
     };
-    let written = draw_pane_span(scene.get(x, y), d, theme, cells, wrapped, &keep, &mut marks);
+    let cell = scene.get(x, y);
+    let mut drawn = draw_pane_span(cell, d, theme, cells, tail, wrapped, &keep, &mut marks);
     if let Some(p) = pane {
+        // These may colour a blank cell too.
         if p.palette.is_some() || p.dim.is_some() {
             super::palette::apply(cells, p.palette.as_deref(), &marks, p.dim, d.nobr);
+            drawn.used = cells.len();
         }
         if let Some(blend) = p.blend.as_ref() {
             blend.apply(cells);
+            drawn.used = cells.len();
         }
     }
     for (i, style) in images {
@@ -776,7 +869,7 @@ fn draw_span(
             c.style.underline_color = style.underline_color;
         }
     }
-    written
+    drawn
 }
 
 /// `REDRAW_END_ISOLATE` and `REDRAW_START_ISOLATE` (screen-redraw.c:
@@ -840,17 +933,18 @@ fn put_isolates(scene: &Scene, d: &Draw, line: &mut [Cell], y: u16, width: u16) 
 /// stands for tmux's cells past the line's end, empty whatever the
 /// defaults (tty-draw.c:243-246). Cells marked in `no_palette`
 /// (`GRID_FLAG_NOPALETTE`) keep their own default colours
-/// (tty.c `tty_attributes`). Returns whether the span ended written.
+/// (tty.c `tty_attributes`). The cells from `tail` on are blank.
+#[expect(clippy::too_many_arguments, reason = "the span's inputs")]
 fn draw_pane_span(
     cell: &SceneCell,
     d: &Draw,
     theme: &Theme,
     cells: &mut [Cell],
+    tail: usize,
     wrapped: bool,
     keep: &[bool],
     no_palette: &mut [bool],
-) -> bool {
-    let bgs: Vec<Color> = cells.iter().map(|c| c.style.bg).collect();
+) -> Drawn {
     let defaults = match cell {
         SceneCell::Pane { pane, .. } => d
             .panes
@@ -865,16 +959,17 @@ fn draw_pane_span(
         Clear::FakeBce if defaults.is_some_and(|s| s.bg != Color::Default) => Clear::Spaces,
         c => c,
     };
-    let written = draw_line_keeping(
+    let mut drawn = draw_line_keeping(
         cells,
-        &bgs,
+        |c, _| c.style.bg,
         Color::Default,
         clear,
         wrapped,
-        keep,
-        no_palette,
+        (keep, no_palette),
+        tail,
     );
     if let Some(defaults) = defaults {
+        drawn.used = cells.len();
         for (i, c) in cells.iter_mut().enumerate() {
             if no_palette.get(i).copied().unwrap_or(false) {
                 continue;
@@ -888,7 +983,7 @@ fn draw_pane_span(
             }
         }
     }
-    written
+    drawn
 }
 
 /// Up to `n` cells of `content`'s row `py` from column `px`: what of them
@@ -935,18 +1030,6 @@ fn selected_span(d: &Draw, scene: &Scene, x: u16, end: u16, y: u16) -> Vec<bool>
             .map(|p| cell_mask(&p.selected, p, scene, x, end, y))
             .unwrap_or_default(),
         _ => Vec::new(),
-    }
-}
-
-/// What makes cells one `tty_draw_line` span: the same pane's content or
-/// status line, contiguous in the pane (screen-redraw.c `redraw_build_spans`).
-fn span_key(cell: &SceneCell, x: u16) -> Option<(bool, PaneId, i64)> {
-    match cell {
-        SceneCell::Pane { pane, px, .. } => Some((false, *pane, i64::from(x) - i64::from(*px))),
-        SceneCell::Status { pane, offset, .. } => {
-            Some((true, *pane, i64::from(x) - i64::from(*offset)))
-        }
-        _ => None,
     }
 }
 
@@ -1059,7 +1142,9 @@ pub(crate) fn draw_line_by<T: PartialEq + Clone>(
     clear: Clear,
     wrapped: bool,
 ) -> bool {
-    draw_line_keeping(cells, bgs, default, clear, wrapped, &[], &mut [])
+    let bg = |_: &Cell, i: usize| bgs[i].clone();
+    let (masks, tail) = ((&[][..], &mut [][..]), cells.len());
+    draw_line_keeping(cells, bg, default, clear, wrapped, masks, tail).written
 }
 
 /// [`draw_line_by`] where the cells `keep` marks are never empty: a
@@ -1067,18 +1152,26 @@ pub(crate) fn draw_line_by<T: PartialEq + Clone>(
 /// tty-draw.c:105-106). An empty run is drawn with its last cell's
 /// attributes and flags (`tty_attributes(tty, &last, ...)`, tty-draw.c
 /// 303-307), so its cells take that cell's `flags` (one per cell, or
-/// none).
-fn draw_line_keeping<T: PartialEq + Clone>(
+/// none). `bg` is the background cell `i` counts as having. The cells from
+/// `tail` on are [`Cell::BLANK`], and are not looked at one by one: where
+/// one of them is empty all after it are, and erased they are blank still.
+fn draw_line_keeping<T: PartialEq>(
     cells: &mut [Cell],
-    bgs: &[T],
+    bg: impl Fn(&Cell, usize) -> T,
     default: T,
     clear: Clear,
     mut wrapped: bool,
-    keep: &[bool],
-    flags: &mut [bool],
-) -> bool {
+    (keep, flags): (&[bool], &mut [bool]),
+    tail: usize,
+) -> Drawn {
+    // A mask tells the cells of the tail apart.
+    let tail = if keep.is_empty() && flags.is_empty() {
+        tail
+    } else {
+        cells.len()
+    };
     let empty = |cells: &[Cell], i: usize, last: &T| {
-        !keep.get(i).copied().unwrap_or(false) && is_empty(&cells[i], &bgs[i], last)
+        !keep.get(i).copied().unwrap_or(false) && is_empty(&cells[i], &bg(&cells[i], i), last)
     };
     // A padding cell first (its wide character left of the span) or a wide
     // character cut by the span's end is drawn as a space.
@@ -1086,7 +1179,10 @@ fn draw_line_keeping<T: PartialEq + Clone>(
         *first = blank_cell(first);
     }
     let mut last_bg = default;
-    let mut written = false;
+    let mut drawn = Drawn {
+        written: false,
+        used: cells.len(),
+    };
     let mut i = 0;
     while i < cells.len() {
         if i + usize::from(cells[i].width) > cells.len() {
@@ -1100,15 +1196,15 @@ fn draw_line_keeping<T: PartialEq + Clone>(
             if cells[i].text.is_empty() {
                 cells[i].text = " ".into();
             }
-            last_bg = bgs[i].clone();
+            last_bg = bg(&cells[i], i);
             i += usize::from(cells[i].width);
             wrapped = false;
-            written = true;
+            drawn.written = true;
             continue;
         }
         let start = i;
         while i < cells.len() && empty(cells, i, &last_bg) {
-            i += 1;
+            i = if i < tail { i + 1 } else { cells.len() };
         }
         let last = cells[i - 1].style;
         let erase = !wrapped
@@ -1119,16 +1215,19 @@ fn draw_line_keeping<T: PartialEq + Clone>(
                 Clear::Spaces => false,
             };
         wrapped = false;
-        written = !erase;
+        drawn.written = !erase;
+        let mut to = i;
         let cell = if erase {
+            if i == cells.len() && tail < i {
+                to = tail.max(start);
+                drawn.used = start;
+            }
             Cell {
-                text: CellText::new(),
-                width: 1,
                 style: Style {
                     bg: last.bg,
                     ..Style::default()
                 },
-                ..Cell::default()
+                ..Cell::BLANK
             }
         } else {
             Cell {
@@ -1138,12 +1237,12 @@ fn draw_line_keeping<T: PartialEq + Clone>(
                 ..Cell::default()
             }
         };
-        cells[start..i].fill(cell);
+        cells[start..to].fill(cell);
         if let Some(&f) = flags.get(i - 1) {
             flags[start..i].fill(f);
         }
     }
-    written
+    drawn
 }
 
 /// `window_make_pane_status`: the border line under the status line, then
@@ -1564,6 +1663,273 @@ mod tests {
             4
         ));
         assert_eq!(cache.composed(), 1, "only the echoed row");
+    }
+
+    /// A 40x6 window for [`switches_draw_as_from_scratch`]: its panes'
+    /// widths (a border between two), what they show, and what else its
+    /// drawing has.
+    type TestWindow = (&'static [u32], &'static [&'static str], fn(&mut PaneDraw));
+
+    const TEST_WINDOWS: [TestWindow; 12] = [
+        (&[40], &[""], |_| ()),
+        (&[40], &["ab\r\n\r\n  c d\r\n\x1b[31mred   \x1b[m"], |_| ()),
+        (
+            &[40],
+            &["\x1b[?7l\x1b#8\x1b[3;1H\x1b[2K0123456789012345678901234567890123456789"],
+            |_| (),
+        ),
+        // Backgrounds: to the end of the row, short of it, and rows whose
+        // end is reverse, underlined or nearly full.
+        (
+            &[40],
+            &[
+                "x\x1b[44m\x1b[K\r\n\x1b[45m  \x1b[m\r\n\x1b[41m\x1b[12X\x1b[m\r\n\
+               \x1b[7m    \x1b[m\r\n\x1b[4mu   \x1b[m\r\n\x1b[48;2;1;2;3m\x1b[30Cz",
+            ],
+            |_| (),
+        ),
+        (
+            &[40],
+            &[
+                "\u{4e16}\u{754c}\r\n\x1b[38C\u{4e16}\r\n\x1b[27Ce\u{301}\r\n\x1b[31C\u{1f600}\r\n\
+               \x1b(0lqqk\x1b(B\r\n\x1b]8;;http://l/\x07link   \x1b]8;;\x07",
+            ],
+            |_| (),
+        ),
+        // Wrapped rows: the row wrapped onto starts blank, or is all blank.
+        (
+            &[40],
+            &["0123456789012345678901234567890123456789            y\r\n\
+               0123456789012345678901234567890123456789 \x08\x1b[K"],
+            |_| (),
+        ),
+        (
+            &[19, 20],
+            &[
+                "left\r\n\x1b[44m\x1b[K",
+                "right\r\n\r\n01234567890123456789",
+            ],
+            |_| (),
+        ),
+        (
+            &[25, 14],
+            &["\r\n\x1b[21C\u{4e16}\u{4e16}", "\x1b[42mg"],
+            |_| (),
+        ),
+        (&[30, 9], &["a", "b\r\n123456789"], |_| ()),
+        // `window-style bg=`, then `dim=`: blank cells are coloured too.
+        (&[40], &["styled\r\n\x1b[41mr"], |p| {
+            p.defaults.bg = Colour::Ansi(4);
+        }),
+        (&[40], &["dimmed\r\n\x1b[41mr"], |p| {
+            p.dim = Dim::new(50);
+        }),
+        // Narrower than the client: fill after it.
+        (&[12], &["narrow\r\nx"], |_| ()),
+    ];
+
+    /// [`TEST_WINDOWS`] as the server would have them drawn.
+    fn test_windows() -> Vec<(super::super::scene::WindowView, Draw)> {
+        use super::super::scene::{Indicators, ScenePane, WindowView};
+        use vtmux_core::layout::{Geometry, PaneStatus};
+        TEST_WINDOWS
+            .iter()
+            .zip((0u32..).step_by(2))
+            .map(|(&(widths, shows, change), first)| {
+                let sy = 6;
+                let mut x = 0;
+                let mut panes = Vec::new();
+                let mut draw = two_pane_draw(&[
+                    vtmux_vt::PaneTerm::new(9, 4, 10),
+                    vtmux_vt::PaneTerm::new(10, 4, 10),
+                ]);
+                let template = draw.panes[&PaneId(0)].clone();
+                draw.panes.clear();
+                for ((&sx, shown), id) in widths.iter().zip(shows).zip(first..) {
+                    let mut term = vtmux_vt::PaneTerm::new(u16::try_from(sx).unwrap(), 6, 10);
+                    term.feed(shown.as_bytes());
+                    let view = term.screen();
+                    let mut pane = PaneDraw {
+                        content: view.shared(),
+                        stamps: view.row_stamps().to_vec(),
+                        ..template.clone()
+                    };
+                    change(&mut pane);
+                    draw.panes.insert(PaneId(id), pane);
+                    draw.active = Some(PaneId(id));
+                    panes.push(ScenePane {
+                        id: PaneId(id),
+                        rect: Geometry::new(sx, sy, x, 0),
+                        floating: false,
+                        lines: Lines::Single,
+                        status: PaneStatus::Off,
+                        scrollbar: None,
+                    });
+                    x += i32::try_from(sx).unwrap() + 1;
+                }
+                let view = WindowView {
+                    sx: widths.iter().sum::<u32>() + u32::try_from(widths.len()).unwrap() - 1,
+                    sy,
+                    ox: 0,
+                    oy: 0,
+                    panes,
+                    indicators: Indicators::Colour,
+                    two_pane: None,
+                };
+                (view, draw)
+            })
+            .collect()
+    }
+
+    /// Switching between windows of every kind, in each order, draws what
+    /// a client seeing the window for the first time gets: the rows
+    /// composed into the last window's, those copied into an earlier
+    /// frame's and the bytes sent all leave out blank ends of rows, and
+    /// none of it shows. The reference is composed, copied and compared
+    /// whole: an (empty) selection has every cell looked at, and its
+    /// frames have no row tags.
+    #[test]
+    fn switches_draw_as_from_scratch() {
+        use super::super::{Caps, Compositor, blank, tests::test_caps};
+        const COLS: u16 = 40;
+        const ROWS: u16 = 6;
+        let theme = Theme::default();
+        let windows = test_windows();
+        for clear in [Clear::Bce, Clear::FakeBce, Clear::Spaces] {
+            let caps = Caps {
+                bce: clear == Clear::Bce,
+                overlay: clear == Clear::Spaces,
+                ..test_caps()
+            };
+            let mut cache = ComposeCache::default();
+            let (mut tagged, mut whole) = (Compositor::default(), Compositor::default());
+            let mut skipped = 0;
+            let mut show = |w: usize, isolates: bool, what: &str| {
+                let (view, draw) = &windows[w];
+                let draw = Draw {
+                    clear,
+                    isolates,
+                    ..draw.clone()
+                };
+                let scene = Rc::new(Scene::build(view, COLS, ROWS));
+                let mut looked_at = draw.clone();
+                for p in looked_at.panes.values_mut() {
+                    p.selected = vec![false; p.content.cells.len()];
+                }
+                let mut want = blank(None, COLS, ROWS);
+                compose(&scene, &looked_at, &theme, &mut want);
+
+                assert!(compose_cached(
+                    &mut cache, &scene, &draw, &theme, COLS, ROWS
+                ));
+                let mut copied = blank(None, COLS, ROWS);
+                cache.copy_to(&mut copied);
+                assert_eq!(copied, want, "composed, {what}");
+
+                let (mut screen, mut tags, held) = tagged.buffer_used(COLS, ROWS, 0..ROWS);
+                cache.copy_rows_used(&mut screen, 0, ROWS, &mut tags, &held);
+                let used = cache.row_used(&tags, 0);
+                assert_eq!(screen, want, "copied, {what}");
+                let cols = usize::from(COLS);
+                skipped += (0..usize::from(ROWS))
+                    .map(|y| cols - super::super::used_cols(&used, y, cols))
+                    .sum::<usize>();
+                let frame = tagged.frame_tagged_used(screen, tags, used, caps);
+                let reference = whole.frame(want, caps);
+                assert_eq!(
+                    String::from_utf8_lossy(&frame),
+                    String::from_utf8_lossy(&reference),
+                    "the frame, {what}"
+                );
+            };
+            for from in 0..windows.len() {
+                for to in 0..windows.len() {
+                    show(from, false, &format!("{clear:?}: {from}, before {to}"));
+                    show(to, to % 2 == 0, &format!("{clear:?}: {to} after {from}"));
+                }
+            }
+            assert_eq!(
+                skipped > 0,
+                clear != Clear::Spaces,
+                "blank ends are left out"
+            );
+        }
+    }
+
+    /// A scene's cells are its callers' to change: [`compose`] draws them as
+    /// they are, not as they were built.
+    #[test]
+    fn compose_draws_the_cells_a_scene_has_now() {
+        let mut terms = [
+            vtmux_vt::PaneTerm::new(9, 4, 10),
+            vtmux_vt::PaneTerm::new(10, 4, 10),
+        ];
+        terms[0].feed(b"abc");
+        let mut draw = two_pane_draw(&terms);
+        draw.outside.text = "#".into();
+        let mut scene = Scene::build(&two_pane_view(), 20, 4);
+        scene.cells[1] = SceneCell::Outside;
+        let mut screen = super::super::blank(None, 20, 4);
+        compose(&scene, &draw, &Theme::default(), &mut screen);
+        let text: Vec<&str> = screen.cells[..3].iter().map(|c| c.text.as_str()).collect();
+        assert_eq!(text, ["a", "#", "c"]);
+    }
+
+    /// The tags [`ComposeCache::copy_rows`] is given are opaque: a row with
+    /// another one is copied whole, whatever the tag's bits.
+    #[test]
+    fn a_row_with_another_tag_is_copied_whole() {
+        let terms = [
+            vtmux_vt::PaneTerm::new(9, 4, 10),
+            vtmux_vt::PaneTerm::new(10, 4, 10),
+        ];
+        let theme = Theme::default();
+        let scene = Rc::new(Scene::build(&two_pane_view(), 20, 4));
+        let mut cache = ComposeCache::default();
+        compose_cached(&mut cache, &scene, &two_pane_draw(&terms), &theme, 20, 4);
+        let mut want = super::super::blank(None, 20, 4);
+        cache.copy_to(&mut want);
+        let mut screen = want.clone();
+        for cell in &mut screen.cells {
+            cell.text = "x".into();
+        }
+        let mut tags = [1 << 40, (1 << 40) + 1, 1 << 50, BLANK_ROW];
+        cache.copy_rows(&mut screen, 0, 4, &mut tags);
+        assert_eq!(screen, want);
+    }
+
+    /// The cache keeps the cells it composed into through a switch, and
+    /// takes another size.
+    #[test]
+    fn a_scene_change_keeps_the_rows() {
+        let terms = [
+            vtmux_vt::PaneTerm::new(9, 4, 10),
+            vtmux_vt::PaneTerm::new(10, 4, 10),
+        ];
+        let (draw, theme) = (two_pane_draw(&terms), Theme::default());
+        let mut cache = ComposeCache::default();
+        let mut compose_at = |cols: u16, rows: u16| {
+            let scene = Rc::new(Scene::build(&two_pane_view(), cols, rows));
+            assert!(compose_cached(
+                &mut cache, &scene, &draw, &theme, cols, rows
+            ));
+            assert_eq!(cache.composed(), rows, "every row is composed again");
+            let blank = |rows| super::super::blank(None, cols, rows);
+            let (mut got, mut want) = (blank(rows), blank(rows));
+            cache.copy_to(&mut got);
+            compose(&scene, &draw, &theme, &mut want);
+            assert_eq!(got, want, "{cols}x{rows}");
+            cache
+                .rows
+                .iter()
+                .map(|r| r.cells.as_ptr())
+                .collect::<Vec<_>>()
+        };
+        let first = compose_at(20, 4);
+        assert_eq!(compose_at(20, 4), first, "the same cells");
+        assert_eq!(compose_at(20, 3), first[..3]);
+        assert_eq!(compose_at(30, 4).len(), 4);
+        assert_eq!(compose_at(12, 2).len(), 2);
     }
 
     #[test]
