@@ -134,6 +134,27 @@ pub struct MouseEvent {
 }
 
 impl MouseEvent {
+    /// The event of mouse key `key` that `send-keys -K` gave a client: all
+    /// zeroes and not valid (cmd-send-keys.c:80), so no command finds a
+    /// mouse target in it, and `m->wp` 0 is pane `%0`.
+    #[must_use]
+    pub fn sent(key: Key) -> Self {
+        Self {
+            key,
+            input: MouseInput::default(),
+            status_at: Some(0),
+            status_lines: 0,
+            ox: 0,
+            oy: 0,
+            target: MouseTarget {
+                pane: Some(PaneId(0)),
+                ..MouseTarget::default()
+            },
+            status_range: None,
+            ignore: false,
+        }
+    }
+
     /// `cmd_mouse_at` (cmd.c:764-791): the position inside pane `p`, if it
     /// is in it.
     #[must_use]

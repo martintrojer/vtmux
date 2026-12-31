@@ -262,8 +262,12 @@ pub fn spawn(spec: &SpawnSpec) -> io::Result<Spawned> {
 /// Same as `forkpty`: the caller is single-threaded or runs only
 /// async-signal-safe code in the child.
 unsafe fn forkpty(master: &mut libc::c_int, ws: &libc::winsize) -> libc::pid_t {
+    #[cfg(test)]
+    let one_at_a_time = tests::FORKPTY
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     #[cfg(target_vendor = "apple")]
-    {
+    let pid = {
         let mut ws = *ws;
         // SAFETY: valid out-pointers; name and termios may be null.
         unsafe {
@@ -274,12 +278,20 @@ unsafe fn forkpty(master: &mut libc::c_int, ws: &libc::winsize) -> libc::pid_t {
                 &raw mut ws,
             )
         }
-    }
+    };
     #[cfg(not(target_vendor = "apple"))]
     // SAFETY: valid out-pointers; name and termios may be null.
-    unsafe {
-        libc::forkpty(master, std::ptr::null_mut(), std::ptr::null(), ws)
+    let pid = unsafe { libc::forkpty(master, std::ptr::null_mut(), std::ptr::null(), ws) };
+    // Only the parent unlocks: `pthread_mutex_unlock` is not
+    // async-signal-safe, so the child of a test binary's many threads
+    // must not call it. Its copy of the lock goes with the exec.
+    #[cfg(test)]
+    if pid == 0 {
+        std::mem::forget(one_at_a_time);
+    } else {
+        drop(one_at_a_time);
     }
+    pid
 }
 
 /// The search path `execvp` takes when there is no `PATH`: macOS's and
@@ -717,17 +729,24 @@ pub struct ProcessInfo {
     pub cwd: Option<String>,
 }
 
+/// The fields of a `/proc/<pid>/stat` line after `pid (comm)`: state is
+/// field 0, ppid 1, starttime 19. `comm` may hold spaces, parens and
+/// non-UTF-8 bytes, so they start after the last `)`.
+#[cfg(any(test, not(target_os = "macos")))]
+pub(super) fn linux_stat_fields(stat: &[u8]) -> Option<impl Iterator<Item = Option<&str>>> {
+    let rest = &stat[stat.iter().rposition(|&c| c == b')')? + 1..];
+    Some(
+        rest.split(u8::is_ascii_whitespace)
+            .filter(|w| !w.is_empty())
+            .map(|w| std::str::from_utf8(w).ok()),
+    )
+}
+
 /// `(ppid, starttime)` of a `/proc/<pid>/stat` line, `None` for a zombie
-/// or a malformed line. `comm` may hold spaces, parens and non-UTF-8
-/// bytes, so the fields start after the last `)`: state is field 0, ppid
-/// 1, starttime 19.
+/// or a malformed line.
 #[cfg(any(test, not(target_os = "macos")))]
 fn parse_linux_stat(stat: &[u8]) -> Option<(u32, u64)> {
-    let rest = &stat[stat.iter().rposition(|&c| c == b')')? + 1..];
-    let mut f = rest
-        .split(u8::is_ascii_whitespace)
-        .filter(|w| !w.is_empty())
-        .map(|w| std::str::from_utf8(w).ok());
+    let mut f = linux_stat_fields(stat)?;
     if f.next()?? == "Z" {
         return None;
     }
@@ -828,6 +847,11 @@ pub fn process_info(pid: u32) -> Option<ProcessInfo> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Held over each `forkpty`: the server has one thread, but the tests
+    /// have many, and threads that open `/dev/ptmx` at once on macOS can
+    /// get the kernel's own `EREDRIVEOPEN` (-6) as the error.
+    pub(super) static FORKPTY: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     #[test]
     fn process_info_of_self() {

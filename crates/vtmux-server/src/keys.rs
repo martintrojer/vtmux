@@ -44,6 +44,10 @@ pub enum Base {
     /// key of its value (tty-keys.c:930-937, the fallback after
     /// `tty_keys_next1` finds no key): a Unicode key with no character.
     Byte(u8),
+    /// `KEYC_LITERAL` and a byte (`send-keys -H`): a pane gets the byte as
+    /// it is, whatever its modes (input-keys.c:585-589); a key table looks
+    /// it up as the key of its value.
+    Literal(u8),
 }
 
 #[expect(
@@ -63,6 +67,18 @@ pub struct Key {
 }
 
 impl Key {
+    /// The key `KEYC_LITERAL|byte`.
+    #[must_use]
+    pub const fn literal(byte: u8) -> Self {
+        Self {
+            base: Base::Literal(byte),
+            ctrl: false,
+            meta: false,
+            shift: false,
+            esc_prefix: false,
+        }
+    }
+
     /// The key as tmux numbers it (tty-keys.c `tty_keys_next1`, the table
     /// entries' `KEYC_*` values): what key tables are looked up with.
     #[must_use]
@@ -73,7 +89,7 @@ impl Key {
         };
         let mut k = match self.base {
             Base::Char(c) => CoreKey::from_char(c),
-            Base::Byte(b) => CoreKey::from_code(u64::from(b)),
+            Base::Byte(b) | Base::Literal(b) => CoreKey::from_code(u64::from(b)),
             Base::Named(n) => match n {
                 F(n) => CoreKey::function_key(n),
                 Insert => CoreKey::IC,
@@ -103,11 +119,25 @@ impl Key {
         k
     }
 
+    /// The key as an event carries it (`event->key`): [`Self::to_core`],
+    /// with `KEYC_LITERAL` on a literal byte. So the byte 0x1b is not the
+    /// Escape a popup or a modal pane closes on.
+    #[must_use]
+    pub fn event_key(&self) -> CoreKey {
+        match self.base {
+            Base::Literal(_) => self.to_core().literal(),
+            _ => self.to_core(),
+        }
+    }
+
     /// A core key as a key the pane encoder knows; `None` for keys it has no
     /// bytes for (mouse, user keys, `None`).
     #[must_use]
     pub fn from_core(key: CoreKey) -> Option<Self> {
         let base = key.base();
+        if key.is_literal() {
+            return u8::try_from(base.code()).ok().map(Self::literal);
+        }
         let base = if let Some(c) = base.as_char() {
             Base::Char(c)
         } else if let Ok(b) = u8::try_from(base.code()) {
@@ -344,6 +374,10 @@ pub fn encode(key: &Key, modes: KeyModes) -> Vec<u8> {
 /// sequence in the pane's mode (`C-BSpace` in standard mode, a control
 /// character in an extended mode). What was written by then stays.
 pub fn encode_into(key: &Key, modes: KeyModes, out: &mut Vec<u8>) -> bool {
+    if let Base::Literal(b) = key.base {
+        out.push(b);
+        return true;
+    }
     // D29: a granted screen gets the key as Ghostty encodes it.
     if modes.kitty != 0
         && let Some(k) = kitty_key(key)
@@ -416,6 +450,9 @@ pub fn encode_into(key: &Key, modes: KeyModes, out: &mut Vec<u8>) -> bool {
     }
     match key.base {
         Base::Char(c) => encode_char(c, &key, modes, out),
+        // Written above: only a `backspace` option could make one here, and
+        // an option's key is never literal.
+        Base::Literal(_) => true,
         Base::Byte(_) => encode_byte(&key, modes, out),
         Base::Named(n) => {
             // input-keys.c:658-671: no entry for a non-implied meta key, so
@@ -446,7 +483,7 @@ fn kitty_key(key: &Key) -> Option<vtmux_vt::kitty_keys::KittyKey> {
         Base::Char('\x7f') => K::Backspace,
         Base::Char(c) if c < ' ' => return None,
         Base::Char(c) => K::Char(c),
-        Base::Byte(_) => return None,
+        Base::Byte(_) | Base::Literal(_) => return None,
         Base::Named(n) => match n {
             Named::F(n) => K::F(n),
             Named::Insert => K::Insert,

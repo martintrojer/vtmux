@@ -6,14 +6,18 @@
 //! mode-tree.c:1519-1566), before the mode's own handling; a key the
 //! prompt does not take goes on to the mode.
 //!
-//! The prompt belongs to the mode that opened it: it is kept on the pane
-//! with the number of modes then on the stack, shown and fed only while
-//! that many are, and dropped when the stack falls below that.
+//! The prompt belongs to the mode that opened it (`mtd->prompt`,
+//! `data->prompt` in window-switch.c): it is kept on the pane with which
+//! mode that is, shown and fed only while that mode is on top, wherever
+//! else on the stack it has been meanwhile (`window_pane_set_mode` moves a
+//! mode already there to the top), and dropped when it leaves the stack.
 
 use std::fmt::Debug;
+use std::mem::{Discriminant, discriminant};
 
 use vtmux_core::ids::PaneId;
 
+use crate::mode::Mode;
 use crate::model::Pane;
 use crate::open_prompt::{Line, Reply};
 use crate::prompt::OpenPrompt;
@@ -42,24 +46,30 @@ pub struct ModePrompt {
     pub open: OpenPrompt,
     /// `mtd->prompt_top`: `status-position top` when it was set.
     pub top: bool,
-    /// The modes on the pane's stack when it was set.
-    depth: usize,
+    /// The mode that set it. A pane has a mode at most once on its stack
+    /// (`window_pane_set_mode`, window.c:1761-1770), so which one it is
+    /// says which entry.
+    mode: Discriminant<Mode>,
 }
 
 impl ModePrompt {
-    pub(crate) fn new(open: OpenPrompt, top: bool, depth: usize) -> Self {
-        Self { open, top, depth }
+    pub(crate) fn new(open: OpenPrompt, top: bool, mode: &Mode) -> Self {
+        Self {
+            open,
+            top,
+            mode: discriminant(mode),
+        }
     }
 
     /// Whether the mode that set it is the pane's shown mode.
     #[must_use]
     pub fn shown(&self, pane: &Pane) -> bool {
-        pane.modes.len() == self.depth
+        pane.modes.first().map(discriminant) == Some(self.mode)
     }
 
     /// The mode that set it has left the stack.
     pub(crate) fn gone(&self, pane: &Pane) -> bool {
-        pane.modes.len() < self.depth
+        !pane.modes.iter().any(|m| discriminant(m) == self.mode)
     }
 }
 
@@ -336,6 +346,42 @@ pub(crate) mod tests {
         assert!(server.model.panes[&p].mode_prompt.is_none());
         assert_eq!(*seen.borrow(), ["free"]);
         assert!(!server.mode_prompt_key(p, Some(c), Key::from_char('x')));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// window.c:1761-1770: entering a mode already on the stack moves it to
+    /// the top, and its prompt, kept in the mode's own data, is shown and
+    /// takes keys again; when the mode then goes, the prompt does not turn
+    /// up over the one underneath, whatever the depths were.
+    #[test]
+    fn prompt_follows_its_mode_when_the_stack_is_reordered() {
+        let (mut server, p, s, c, dir) = setup();
+        let seen = open(&mut server, p, Kind::Line, false);
+        let shown = |server: &Server| {
+            let pane = &server.model.panes[&p];
+            pane.mode_prompt.as_ref().is_some_and(|m| m.shown(pane))
+        };
+        // [Copy]: the prompt is copy mode's.
+        assert!(shown(&server));
+        // [Clock, Copy]: under another mode it waits.
+        assert!(server.enter_clock_mode(p));
+        assert!(!shown(&server));
+        assert!(!server.mode_prompt_key(p, Some(c), Key::from_char('x')));
+        // [Copy, Clock]: back on top at another depth.
+        assert!(server.model.set_copy_mode(p, false, |_| unreachable!()));
+        assert_eq!(server.model.panes[&p].modes.len(), 2);
+        assert!(shown(&server));
+        assert!(server.mode_prompt_key(p, Some(c), Key::from_char('y')));
+        let (text, _) = rows(&server, p, s);
+        assert!(text[4].starts_with("Kill? y"), "{text:?}");
+        assert!(seen.borrow().is_empty());
+        // [Clock]: the prompt went with copy mode.
+        server.reset_mode(p);
+        assert_eq!(server.model.panes[&p].modes.len(), 1);
+        assert!(server.model.panes[&p].mode_prompt.is_none());
+        assert_eq!(*seen.borrow(), ["free"]);
+        let (text, _) = rows(&server, p, s);
+        assert!(!text[4].contains("Kill"), "{text:?}");
         let _ = std::fs::remove_dir_all(dir);
     }
 }

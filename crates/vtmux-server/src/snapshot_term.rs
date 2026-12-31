@@ -1473,9 +1473,13 @@ fn times_in(runs: &[snap::term::TimeRun], limit: usize) -> Result<Vec<i64>, Term
     let mut out = Vec::new();
     for r in runs {
         let n = narrow::<usize>(r.count, "history times")?;
-        if out.len() + n > limit {
+        // `out` is never longer than `limit`; the sum could overflow.
+        if n > limit - out.len() {
             return Err(bad("more history times than history"));
         }
+        // `limit` is the stream's too, and may be more than a `Vec` holds.
+        out.try_reserve(n)
+            .map_err(|_| bad("more history times than fit in memory"))?;
         out.extend(std::iter::repeat_n(r.time, n));
     }
     Ok(out)
@@ -2496,5 +2500,24 @@ mod pages_of_tests {
         };
         let err = collect_pages(vec![row], 4).expect_err("out-of-bounds link must fail");
         assert_eq!(err, bad("link outside its row"));
+    }
+
+    /// Run lengths and the limit are the stream's: a sum past `usize`, or
+    /// more than a `Vec` holds, is an error and not a panic.
+    #[test]
+    fn history_times_past_the_limit_are_an_error() {
+        let run = |time, count| snap::term::TimeRun { time, count };
+        assert_eq!(
+            times_in(&[run(5, 2), run(6, 1)], 3).unwrap(),
+            [5, 5, 6],
+            "exactly the limit"
+        );
+        let more = bad("more history times than history");
+        assert_eq!(times_in(&[run(5, 2), run(6, 2)], 3), Err(more.clone()));
+        assert_eq!(times_in(&[run(5, 1), run(6, u64::MAX)], 3), Err(more));
+        assert_eq!(
+            times_in(&[run(5, u64::MAX)], usize::MAX),
+            Err(bad("more history times than fit in memory"))
+        );
     }
 }

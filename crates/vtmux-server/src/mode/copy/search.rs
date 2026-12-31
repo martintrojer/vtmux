@@ -117,6 +117,10 @@ pub struct Search {
     pub more: bool,
     /// `data->timeout`.
     pub timeout: bool,
+    /// The cursor and offset a forward search left when it wrapped past the
+    /// end of the grid to a cell above the view, the grid's first: the next
+    /// search starts there ([`CopyMode::set_grid_cursor`]).
+    pub past_end: Option<(usize, usize, usize)>,
 }
 
 /// The search string written into a one-line screen (`screen_write_nputs`):
@@ -1556,15 +1560,39 @@ impl CopyMode {
         pos
     }
 
-    /// The cursor's grid position.
+    /// The cursor's grid position, as the search sees it: the grid's first
+    /// cell after a match that ended at its last.
     fn grid_cursor(&self) -> (usize, usize) {
+        if self.is_past_end() {
+            return (0, 0);
+        }
         (self.cx, self.abs(self.cy))
     }
 
+    /// The last search wrapped past the end of the grid, and the cursor and
+    /// the view are still where it left them.
+    pub(super) fn is_past_end(&self) -> bool {
+        self.search.past_end == Some((self.cx, self.cy, self.oy))
+    }
+
     /// Put the cursor at grid position `(x, y)` without scrolling.
+    ///
+    /// With emacs keys and `wrap-search`, the cell after a match that ends
+    /// at the grid's last is its first (`window_copy_move_right`), above
+    /// the view when there is history. tmux's `data->cy` (`u_int`) wraps
+    /// below 0 there (window-copy.c:4771-4777): it draws the cursor on the
+    /// last row (`screen_write_cursormove`), searches on from the first
+    /// cell, and crashes on a command that moves the cursor (`cursor-left`).
+    /// So the cursor is on the last row here, and only the search knows.
     fn set_grid_cursor(&mut self, (x, y): (usize, usize)) {
         self.cx = x;
-        self.cy = y + self.oy - self.hsize();
+        if let Some(cy) = (y + self.oy).checked_sub(self.hsize()) {
+            self.cy = cy;
+            self.search.past_end = None;
+        } else {
+            self.cy = self.sy - 1;
+            self.search.past_end = Some((self.cx, self.cy, self.oy));
+        }
     }
 
     /// `window_copy_clear_marks`.
@@ -1643,6 +1671,7 @@ impl CopyMode {
         else {
             return false;
         };
+        self.search.past_end = None;
         self.scroll_to_pos(env, px, py, true);
         self.search_marks(Some(&pat), regex, visible_only);
         let mut at_cursor = self.grid_cursor();
@@ -3845,14 +3874,7 @@ mod tests {
             t.feed(out.as_bytes());
 
             let (cmd, pattern) = queries[next(queries.len())];
-            // Avoid pre-existing upstream tmux underflow in `set_grid_cursor`
-            // when an emacs-mode wrapped forward match reaches the very last
-            // cell of a grid with scrollback.
-            let vi = if pattern == "." || pattern == "x.+" {
-                true
-            } else {
-                next(2) == 0
-            };
+            let vi = next(2) == 0;
             let wrap = next(2) == 0;
             let env = test_env(vi, wrap);
 
@@ -3869,6 +3891,65 @@ mod tests {
                 &format!("fuzz seed={seed} dims={cols}x{rows}"),
             );
         }
+    }
+
+    /// Emacs keys, `wrap-search`, history, and a match that ends at the
+    /// grid's last cell: the cell after it is the grid's first, above the
+    /// view. The view stays, the cursor is drawn on the last row, and the
+    /// next search goes on from the first cell (tmux 3.8: `search-again`
+    /// finds the first `Z`, `search-reverse` the last again).
+    #[test]
+    fn a_match_at_the_last_cell_wraps_the_next_search_to_the_top() {
+        let mut t = PaneTerm::new(20, 5, 100);
+        t.feed(b"Zfirst\r\n");
+        for i in 0..20 {
+            t.feed(format!("line{i}\r\n").as_bytes());
+        }
+        t.feed(format!("{:19}Z", "").as_bytes());
+        let env = test_env(false, true);
+        let at_last = || {
+            let mut m = CopyMode::new(&t, (20, 5), false, (false, false), false, None);
+            let hsize = m.hsize();
+            assert!(hsize > 0);
+            m.command(&env, "start-of-line", &[], false).unwrap();
+            m.command(&env, "search-forward-text", &["Z".to_owned()], false)
+                .unwrap();
+            assert_eq!((m.cursor(), m.scroll_position()), ((0, 4), 0));
+            m
+        };
+        let run = |m: &mut CopyMode, name: &str| {
+            m.command(&env, name, &[], false).unwrap();
+            (m.cursor(), m.scroll_position())
+        };
+
+        let mut m = at_last();
+        let hsize = m.hsize();
+        assert_eq!(run(&mut m, "search-again"), ((1, 0), hsize));
+        assert_eq!(run(&mut m, "search-again"), ((0, 4), 0));
+        assert_eq!(run(&mut at_last(), "search-reverse"), ((19, 4), 0));
+
+        // Any other command moves the cursor from where it is drawn, and a
+        // search after it starts there: at the last `Z` once more.
+        let mut m = at_last();
+        assert_eq!(run(&mut m, "cursor-up"), ((0, 3), 0));
+        assert_eq!(run(&mut m, "cursor-down"), ((0, 4), 0));
+        assert_eq!(run(&mut m, "search-again"), ((0, 4), 0));
+        for name in crate::mode::copy::TMUX_COMMANDS {
+            let _ = at_last().command(&env, name, &[], false);
+        }
+        at_last().resize(10, 3);
+
+        // A live upgrade between the two searches changes neither.
+        let upgraded = |m: &CopyMode| {
+            let now = std::time::Instant::now();
+            CopyMode::import(&m.export(now), now, &t).unwrap()
+        };
+        let mut m = upgraded(&at_last());
+        assert_eq!(run(&mut m, "search-again"), ((1, 0), hsize));
+        let mut m = at_last();
+        run(&mut m, "cursor-up");
+        run(&mut m, "cursor-down");
+        assert_eq!(run(&mut upgraded(&m), "search-again"), ((0, 4), 0));
     }
 
     /// Exercise the `> SEARCH_MAX_LINE` (2000 cells) regex fallback and the

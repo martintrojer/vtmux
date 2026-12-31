@@ -7,7 +7,7 @@ use vtmux_core::cmd::{Args, CmdError};
 use vtmux_core::error::EdgeError;
 use vtmux_core::options::TreeId;
 
-use super::{Item, command_client, expand_as, expand_for_client};
+use super::{Item, command_client, expand_as};
 use crate::format_ctx::Kind;
 use crate::names::{check_name, clean_name};
 use crate::resize::WINDOW_MAXIMUM;
@@ -124,28 +124,24 @@ pub fn exec(
             None => found.session,
         };
         if let Some(s) = existing {
-            // cmd-new-session.c:116-123: attach-session's checks and flags
-            // (-c, -D, -X, -E, -f) over the session found.
+            // cmd-new-session.c:122-135: cmd_attach_session on the session
+            // found, which without a client (a config file) does nothing
+            // at all, -c included (cmd-attach-session.c:71-72).
+            if item.client.is_none() {
+                return Ok(());
+            }
             if super::check_nested(server, item) {
                 return Err(super::nested_error().into());
             }
             let found = Found::from_session(&server.model, s);
-            if let Some(cwd) = args.value('c') {
-                let cwd = expand_for_client(server, item, found, cwd);
-                if let Some(x) = server.model.sessions.get_mut(&s) {
-                    x.cwd = vtmux_core::rawstr::to_os_string(&cwd).into();
-                }
-            }
-            if let (Some(c), Some(flags)) = (item.client, args.value('f')) {
-                server.set_client_flags(c, flags);
-            }
-            let detach = (args.flag('D') || args.flag('X')).then(|| args.flag('X'));
-            super::attach(server, item, s, !args.flag('E'), true, detach)?;
-            // cmd_attach_session ends with cfg_show_causes (cmd-attach-session.c:170-171).
-            if server.cfg_finished {
-                server.cfg_show_causes(Some(s));
-            }
-            return Ok(());
+            let with = super::AttachFlags {
+                cwd: args.value('c'),
+                client_flags: args.value('f'),
+                read_only: false,
+                update_env: !args.flag('E'),
+                detach: (args.flag('D') || args.flag('X')).then(|| args.flag('X')),
+            };
+            return super::attach_found(server, item, found, &with);
         }
     }
     if let Some(n) = &session_name
@@ -290,4 +286,45 @@ pub fn exec(
     // Later commands in the batch see the new session as current: it
     // is the most recently active one (cmd_find_best_session).
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use vtmux_core::cmd::parse_argv_bytes;
+
+    use super::*;
+    use crate::server::snapshot::tests as st;
+
+    /// cmd-attach-session.c:71-72: `new-session -A` of a session there is
+    /// does nothing without a client, `-c` included; with one, `-c` is the
+    /// session's directory and the next commands start from the session.
+    #[test]
+    fn attaching_to_a_session_needs_a_client_to_change_it() {
+        let dir = st::temp_dir("new-a");
+        let mut server = st::server(&dir);
+        st::ok(
+            &mut server,
+            &dir,
+            &["new-session", "-d", "-s", "a", "-c", "/tmp", "cat"],
+        );
+        st::ok(&mut server, &dir, &["new-session", "-d", "-s", "b", "cat"]);
+        let a = server.model.session_named("a").unwrap().id;
+        let (client, _peer) = st::attach(&mut server, &dir, "b", &[]);
+        let run = |server: &mut Server, client| {
+            let words = ["new-session", "-A", "-s", "a", "-c", "/usr"];
+            let argv: Vec<Vec<u8>> = words.iter().map(|w| w.as_bytes().to_vec()).collect();
+            let calls = parse_argv_bytes(&argv).unwrap();
+            let mut item = Item::new(client, dir.clone());
+            assert!(exec(server, &mut item, &calls[0].args, Found::default()).is_ok());
+            item.new_current.and_then(|f| f.session)
+        };
+        assert_eq!(run(&mut server, None), None);
+        assert_eq!(server.model.sessions[&a].cwd, Path::new("/tmp"));
+        assert_eq!(run(&mut server, Some(client)), Some(a));
+        assert_eq!(server.model.sessions[&a].cwd, Path::new("/usr"));
+        assert_eq!(server.client_session(client), Some(a));
+        let _ = std::fs::remove_dir_all(dir);
+    }
 }

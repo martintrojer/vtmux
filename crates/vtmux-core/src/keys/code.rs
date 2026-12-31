@@ -148,6 +148,17 @@ impl Key {
         Self(self.0 | SHIFT)
     }
 
+    /// `KEYC_LITERAL|key`: a byte a program gets as it is.
+    #[must_use]
+    pub const fn literal(self) -> Self {
+        Self(self.0 | LITERAL)
+    }
+
+    #[must_use]
+    pub const fn is_literal(self) -> bool {
+        self.0 & LITERAL != 0
+    }
+
     /// `key & ~KEYC_MASK_FLAGS`: how bindings store a key.
     #[must_use]
     pub const fn without_flags(self) -> Self {
