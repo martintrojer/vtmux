@@ -547,7 +547,7 @@ fn dispatch(
         // has-session: the target lookup is the whole command
         // (cmd-new-session.c:89-95).
         "has-session" | "start-server" => Ok(()),
-        "kill-session" => kill_session::exec(server, item, args, found),
+        "kill-session" => kill_session::exec(server, args, found),
         "kill-server" => {
             kill_server::exec(server);
             Ok(())
@@ -557,16 +557,16 @@ fn dispatch(
         "list-sessions" => list_sessions::exec(server, item, args),
         "split-window" => split_window::exec(server, item, args, found, false),
         "new-pane" => split_window::exec(server, item, args, found, true),
-        "kill-pane" => kill_pane::exec(server, item, args, found),
+        "kill-pane" => kill_pane::exec(server, args, found),
         "select-pane" => select_pane::exec(server, item, args, found, false),
         "last-pane" => select_pane::exec(server, item, args, found, true),
         "list-panes" => list_panes::exec(server, item, args, found),
         "new-window" => new_window::exec(server, item, args, found),
-        "kill-window" => kill_window::exec(server, item, args, found),
+        "kill-window" => kill_window::exec(server, args, found),
         "link-window" | "move-window" => {
             move_window::exec(server, item, args, source, call.entry.name == "move-window")
         }
-        "unlink-window" => unlink_window::exec(server, item, args, found),
+        "unlink-window" => unlink_window::exec(server, args, found),
         "swap-window" => swap_window::exec(server, args, source, found),
         "rename-session" => rename_session::exec(server, item, args, found),
         "rename-window" => rename_window::exec(server, item, args, found),
@@ -576,7 +576,7 @@ fn dispatch(
         "previous-window" => select_window::exec(server, item, args, found, Which::Previous),
         "last-window" => select_window::exec(server, item, args, found, Which::Last),
         "resize-pane" => resize_pane::exec(server, item, args, found),
-        "resize-window" => resize_window::exec(server, item, args, found),
+        "resize-window" => resize_window::exec(server, args, found),
         "select-layout" => select_layout::exec(server, item, args, found, None),
         "next-layout" => select_layout::exec(server, item, args, found, Some(true)),
         "previous-layout" => select_layout::exec(server, item, args, found, Some(false)),
@@ -599,7 +599,7 @@ fn dispatch(
         "send-keys" => send_keys::exec(server, item, args, found),
         "clock-mode" => clock_mode::exec(server, found),
         "copy-mode" => copy_mode::exec(server, item, args, source, found),
-        "choose-tree" => choose_tree::exec(server, item, args, found),
+        "choose-tree" => choose_tree::exec(server, args, found),
         "choose-buffer" => choose_tree::exec_buffer(server, args, found),
         "choose-client" => choose_tree::exec_client(server, args, found),
         "customize-mode" => choose_tree::exec_customize(server, args, found),
@@ -610,7 +610,7 @@ fn dispatch(
             server.enter_switch_mode(p, c, args, found);
             Ok(())
         }
-        "find-window" => find_window::exec(server, item, args, found),
+        "find-window" => find_window::exec(server, args, found),
         "set-buffer" => set_buffer::exec(server, item, args),
         "delete-buffer" => delete_buffer::exec(server, args),
         "show-buffer" => save_buffer::exec(server, item, args, found, true),
@@ -718,7 +718,7 @@ fn dispatch(
         }
         "detach-client" => detach_client::exec(server, item, args),
         "suspend-client" => detach_client::suspend(server, item, args),
-        "server-access" => server_access::exec(server, item, args, found),
+        "server-access" => server_access::exec(server, item, args),
         "lock-server" | "lock-session" | "lock-client" => {
             lock_server::exec(server, item, call.entry.name, args, found)
         }

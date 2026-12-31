@@ -221,24 +221,17 @@ impl Model {
     /// The rest of `window_pane_set_mode` for clock mode, after the check
     /// for it on top.
     fn push_clock_mode(&mut self, p: PaneId) -> bool {
-        let key_mode = super::screen_key_mode(self);
-        let Some(pane) = self.panes.get_mut(&p) else {
-            return false;
-        };
-        let entry = if let Some(i) = pane.modes.iter().position(|m| matches!(m, Mode::Clock(_))) {
-            pane.modes.remove(i)
-        } else {
-            let mut m =
-                ClockMode::new(usize::from(pane.term.cols()), usize::from(pane.term.rows()));
-            m.key_mode = key_mode;
-            Mode::Clock(m)
-        };
-        let previous = pane.modes.first().map(Mode::name);
-        let name = entry.name();
-        pane.modes.insert(0, entry);
-        self.mode_changed(p);
-        self.fire_mode_changed(p, previous, Some(name), true);
-        true
+        self.push_mode(
+            p,
+            |m| matches!(m, Mode::Clock(_)),
+            |model| {
+                let term = &model.panes[&p].term;
+                let mut m = ClockMode::new(usize::from(term.cols()), usize::from(term.rows()));
+                m.key_mode = super::screen_key_mode(model);
+                Mode::Clock(m)
+            },
+            false,
+        )
     }
 }
 

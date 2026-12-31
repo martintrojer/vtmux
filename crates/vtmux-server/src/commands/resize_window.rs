@@ -7,17 +7,11 @@ use vtmux_core::cmd::{Args, CmdError, strtonum};
 use vtmux_core::error::EdgeError;
 use vtmux_core::options::{TreeId, Value};
 
-use super::Item;
 use crate::resize::{SizePolicy, WINDOW_MAXIMUM, WINDOW_MINIMUM};
 use crate::server::Server;
 use crate::target::Found;
 
-pub fn exec(
-    server: &mut Server,
-    _item: &mut Item,
-    args: &Args,
-    found: Found,
-) -> Result<(), CmdError> {
+pub fn exec(server: &mut Server, args: &Args, found: Found) -> Result<(), CmdError> {
     let (Some(s), Some(w)) = (found.session, found.window) else {
         return Err(EdgeError::NoCurrentTarget.into());
     };

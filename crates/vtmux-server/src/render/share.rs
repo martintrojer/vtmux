@@ -380,27 +380,8 @@ impl Compositor {
 
 #[cfg(test)]
 mod tests {
-    use super::super::{Caps, Compositor};
-
-    fn caps() -> Caps {
-        Caps {
-            rgb: false,
-            palette_colours: 256,
-            theme_palette: false,
-            sync: true,
-            bce: true,
-            setaf: true,
-            setab: true,
-            colours: 256,
-            overlay: false,
-            no_am: false,
-            light_theme: false,
-            attrs: super::super::Attrs::XTERM,
-            isolates: false,
-            hyperlinks: false,
-            graphics: None,
-        }
-    }
+    use super::super::Compositor;
+    use super::super::tests::test_caps as caps;
 
     /// An empty frame means the leader's terminal shows the screen already.
     /// A leader invalidated after it (its terminal shows nothing known, as a

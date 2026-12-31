@@ -317,7 +317,7 @@ impl<'a> Ctx<'a> {
 
     /// The client variables (format.c `format_cb_client_*`, 1540-1830).
     /// `client_termfeatures` is the terminal-features work's; vtmux has
-    /// no discard count or theme yet.
+    /// no discard count yet.
     fn client_value(&self, name: &str) -> Option<String> {
         let c = self.client.as_ref()?;
         if name.starts_with("client_")
@@ -444,8 +444,8 @@ impl<'a> Ctx<'a> {
             "session_active" => flag(self.client()?.session == Some(s.id)),
             // format_cb_session_many_attached.
             "session_many_attached" => flag(self.attached_to(s.id).count() > 1),
-            // format_cb_session_attached_list: their names, in client order.
-            // format_cb_session_attached_list: none without a client.
+            // format_cb_session_attached_list: their names, in client order;
+            // none without a client.
             "session_attached_list" => {
                 let names = self
                     .attached_to(s.id)
@@ -902,9 +902,9 @@ impl<'a> Ctx<'a> {
                 .map(|w| vtmux_core::format::quote_shell_single(w))
                 .collect::<Vec<_>>()
                 .join(" "),
-            // format_cb_start_path (format.c:943-955).
             // format_cb_pane_path: what OSC 7 set, else empty.
             "pane_path" => p.term.pwd(),
+            // format_cb_start_path (format.c:943-955).
             "pane_start_path" => vtmux_core::rawstr::from_os_str(p.cwd.as_os_str()),
             "pane_tty" => p.tty.clone(),
             "pane_current_command" => {

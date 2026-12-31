@@ -19,6 +19,7 @@ use crate::cmdq::{End, NewBatch};
 use crate::input::{MOUSE_MASK_BUTTONS, MouseInput, mouse_wheel};
 use crate::model::Redraw;
 use crate::mouse::MouseEvent;
+use crate::popup::colours_over;
 use crate::render::popup::BoxLines;
 use crate::server::{ClientId, Server};
 use crate::target::{Found, Origin};
@@ -391,18 +392,6 @@ impl Menu {
             Some(_) if self.stay_open => Action::Stay,
             _ => Action::Close,
         }
-    }
-}
-
-/// `style_parse` of `-s`/`-S`/`-H` over `base`, keeping only the colours
-/// (menu.c:179-216).
-fn colours_over(base: &mut CellStyle, extra: Option<&str>) {
-    let Some(extra) = extra else { return };
-    let default = CellStyle::default();
-    let mut sy = vtmux_core::style::Style::new(&default);
-    if sy.parse(base, extra).is_ok() {
-        base.fg = sy.cell.fg;
-        base.bg = sy.cell.bg;
     }
 }
 

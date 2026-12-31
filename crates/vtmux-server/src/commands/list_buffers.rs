@@ -73,11 +73,10 @@ pub fn exec(server: &mut Server, item: &mut Item, args: &Args) -> Result<(), Cmd
     for name in names {
         let mut ctx = server.format_ctx(Found::default(), None);
         ctx.buffer = Some(name);
-        if let Some(f) = filter {
-            let v = format::expand_str(f, &ctx);
-            if v.is_empty() || v == "0" {
-                continue;
-            }
+        if let Some(f) = filter
+            && !format::is_true(&format::expand_str(f, &ctx))
+        {
+            continue;
         }
         lines.push(format::expand_str(template, &ctx));
     }

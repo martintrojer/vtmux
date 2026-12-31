@@ -763,11 +763,6 @@ impl Grid {
     /// `grid_reflow` to the current `sx` (lazy for plain unread lines,
     /// falling back to eager split/join only where needed).
     fn reflow(&mut self) {
-        let lazy = self.source.is_some();
-        self.reflow_lines(lazy);
-    }
-
-    fn reflow_lines(&mut self, lazy: bool) {
         let sx = self.sx;
         let mut source: Vec<Option<Line>> = std::mem::take(&mut self.lines)
             .into_iter()
@@ -778,7 +773,7 @@ impl Grid {
             if source[yy].is_none() {
                 continue;
             }
-            if lazy && self.reflow_lazy(&mut target, &mut source[yy], yy) {
+            if self.reflow_lazy(&mut target, &mut source[yy], yy) {
                 continue;
             }
             self.read_one(source[yy].as_mut().expect("live line"));
@@ -831,7 +826,7 @@ impl Grid {
         }
         if reflow {
             self.read_all();
-            self.reflow_lines(false);
+            self.reflow();
         }
         wrap.map_or((cx, cy), |w| self.unwrap_position_eager(w))
     }

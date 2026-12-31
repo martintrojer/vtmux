@@ -359,11 +359,7 @@ impl Source<'_> {
     }
 
     pub(super) fn string(&self, tree: TreeId, name: &str) -> String {
-        self.model
-            .options
-            .get(tree, name)
-            .map(|e| e.value.to_text(e.def, None, false))
-            .unwrap_or_default()
+        self.model.option_text(tree, name)
     }
 
     /// `options_string_to_style` + `style_apply`: the option expanded and
@@ -381,7 +377,7 @@ impl Source<'_> {
     }
 
     /// Style option `name` in `tree`: from [`Self::styles`] unless it is a
-    /// format, which is expanded with `expand` and parsed ([`parse_style`]).
+    /// format, which is expanded with `expand` and parsed ([`parse_plain_style`]).
     /// When `record_format` is `true`, format-valued expansions bump
     /// [`StyleCache::format_expansions`].
     fn style_with(

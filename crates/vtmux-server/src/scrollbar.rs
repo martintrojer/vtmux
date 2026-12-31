@@ -121,11 +121,7 @@ impl Model {
     /// `wp->scrollbar_style`.
     #[must_use]
     pub fn scrollbar_style(&self, p: PaneId) -> BarStyle {
-        let text = self
-            .options
-            .get(TreeId::Pane(p), "pane-scrollbars-style")
-            .map(|e| e.value.to_text(e.def, None, false))
-            .unwrap_or_default();
+        let text = self.option_text(TreeId::Pane(p), "pane-scrollbars-style");
         bar_style(&text)
     }
 
@@ -342,9 +338,6 @@ impl Model {
             .map(|p| p.id)
             .collect();
         for p in due {
-            if let Some(pane) = self.panes.get_mut(&p) {
-                pane.sb.hover = false;
-            }
             self.scrollbar_hide(p);
         }
     }

@@ -356,7 +356,7 @@ fn dump(vars: &[&str]) -> String {
 }
 
 /// The commands whose output must not change across the snapshot.
-fn observations(dir: &Path) -> Vec<Vec<String>> {
+fn observations() -> Vec<Vec<String>> {
     let all = dump(VARIABLES);
     let clients = dump(CLIENT_VARIABLES);
     let mut out: Vec<Vec<String>> = [
@@ -406,7 +406,6 @@ fn observations(dir: &Path) -> Vec<Vec<String>> {
             out.push(w);
         }
     }
-    let _ = dir;
     for f in [
         vec!["list-sessions", "-F", &all],
         vec!["list-windows", "-a", "-F", &all],
@@ -436,7 +435,7 @@ fn observations(dir: &Path) -> Vec<Vec<String>> {
 /// two servers run them at different moments (the times of the messages
 /// logged before the snapshot are compared with the snapshots).
 fn observe(server: &mut Server, dir: &Path) -> String {
-    observations(dir)
+    observations()
         .iter()
         .map(|w| {
             let words: Vec<&str> = w.iter().map(String::as_str).collect();
@@ -2493,7 +2492,7 @@ fn the_link_counter_crosses_a_snapshot() {
     );
     let far = s.server.link_number + 10_000;
     s.server.link_number = far;
-    let b = from_snapshot(&dir, &s).unwrap();
+    let b = restore(&dir, "bad", &s).unwrap();
     assert_eq!(b.link_numbers.next(), far);
     let pane = &b.model.panes[&vtmux_core::ids::PaneId(0)].term;
     assert!(pane.link_numbers().same(&b.link_numbers));
@@ -2666,11 +2665,6 @@ fn a_working_directory_not_utf8_survives_a_rebuild() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
-fn from_snapshot(dir: &Path, s: &snap::Snapshot) -> std::io::Result<Server> {
-    let (l, _) = listener(dir, "bad");
-    Server::from_snapshot(l, ServerConfig::default(), s, &mut |_| None)
-}
-
 /// A way to spoil a good snapshot.
 type Break = fn(&mut snap::Snapshot);
 
@@ -2683,7 +2677,7 @@ fn from_snapshot_refuses_inconsistent_input() {
     ok(&mut a, &dir, &["new-session", "-d", "-s", "s", "cat", "-"]);
     ok(&mut a, &dir, &["new-window", "-d", "-t", "s", "cat", "-"]);
     let good = a.to_snapshot(snap::Meta::default()).unwrap();
-    assert!(from_snapshot(&dir, &good).is_ok());
+    assert!(restore(&dir, "bad", &good).is_ok());
 
     let cases: &[(&str, Break)] = &[
         ("dangling link", |s| s.sessions[0].windows[0].window = 42),
@@ -2724,7 +2718,7 @@ fn from_snapshot_refuses_inconsistent_input() {
     for (what, f) in cases {
         let mut s = good.clone();
         f(&mut s);
-        let got = from_snapshot(&dir, &s);
+        let got = restore(&dir, "bad", &s);
         assert!(got.is_err(), "{what}: accepted");
     }
     drop(a);
@@ -2753,7 +2747,7 @@ fn from_snapshot_refuses_a_bad_popup_pid() {
         let mut s = good.clone();
         s.clients[c].popup.as_mut().unwrap().pid = pid;
         assert!(
-            from_snapshot(&dir, &s).is_err(),
+            restore(&dir, "bad", &s).is_err(),
             "popup pid {pid}: accepted"
         );
     }
@@ -2977,7 +2971,7 @@ fn timers_count_from_when_the_snapshot_was_taken() {
         .unwrap()
     };
     let hide_at = |s: &snap::Snapshot| {
-        let b = from_snapshot(&dir, s).unwrap();
+        let b = restore(&dir, "bad", s).unwrap();
         b.model.panes[&p].sb.hide_at.unwrap()
     };
     // Written 2 s ago: 28 s left.

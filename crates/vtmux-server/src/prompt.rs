@@ -1074,9 +1074,6 @@ fn emacs(key: Key) -> Option<Action> {
     table.iter().find(|(k, _)| *k == key).map(|(_, a)| *a)
 }
 
-/// A key as `-1` and `C-v` take it (prompt.c:1252-1262): Backspace is
-/// DEL, a Ctrl key its control character, Unicode as it is; other keys
-/// are dropped.
 /// `prompt_keypad_key` (prompt.c:735-775): an unmodified keypad key is
 /// its character, `KPEnter` is Enter.
 fn keypad_key(key: Key) -> Key {
@@ -1087,6 +1084,9 @@ fn keypad_key(key: Key) -> Key {
     }
 }
 
+/// A key as `-1` and `C-v` take it (prompt.c:1252-1262): Backspace is
+/// DEL, a Ctrl key its control character, Unicode as it is; other keys
+/// are dropped.
 fn literal(key: Key) -> Option<char> {
     let base = key.base();
     if base == Key::BSPACE {
@@ -1102,12 +1102,12 @@ fn literal(key: Key) -> Option<char> {
     Some(c)
 }
 
-/// A character as the prompt draws it, with its columns.
 /// `utf8_cstrwidth`.
 fn str_width(s: &str) -> usize {
     s.chars().map(|c| usize::from(char_width(c))).sum()
 }
 
+/// A character as the prompt draws it, with its columns.
 fn display(c: char) -> (String, u8) {
     if c <= '\x1f' || c == '\x7f' {
         let shown = if c == '\x7f' {

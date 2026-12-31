@@ -374,12 +374,11 @@ impl View<'_> {
 
     /// `window_tree_get_key`: the key format for the line.
     fn key(&self, item: &Item, line: usize) -> Option<Key> {
-        let ty = match item {
-            Item::Session(s) => Item::Session(*s),
-            Item::Window(s, i) => Item::Window(*s, *i),
-            Item::Pane(s, i, p) => Item::Pane(*s, *i, *p),
-        };
-        let text = self.expand(ty, &self.mode.key_format, Some(("line", line.to_string())));
+        let text = self.expand(
+            *item,
+            &self.mode.key_format,
+            Some(("line", line.to_string())),
+        );
         Key::from_name(&text)
     }
 

@@ -579,6 +579,7 @@ mod tests {
     use super::*;
     use crate::keys::{Base, Named};
     use crate::mode::Mode;
+    use crate::mode::clock::ClockMode;
     use crate::mode::prompt::tests::setup;
     use crate::server::snapshot::tests as st;
 
@@ -597,7 +598,7 @@ mod tests {
     /// cmd-send-keys.c:191-203 for a mode with no command callback:
     /// `-X`, and `-N` with `-X` or with no keys, are "not in a mode"; keys
     /// and `-N` with keys are not, and a mode with no key table gets them
-    /// from its own handler (a probe takes none).
+    /// from its own handler (the clock takes one and leaves).
     #[test]
     fn a_mode_without_a_command_callback_is_not_in_a_mode() {
         let (mut server, p, _, _, dir) = setup();
@@ -608,7 +609,7 @@ mod tests {
             .get_mut(&p)
             .unwrap()
             .modes
-            .push(Mode::Probe);
+            .push(Mode::Clock(ClockMode::new(80, 24)));
         let not = Err("not in a mode".to_owned());
         assert_eq!(run(&mut server, p, &["-X", "cancel"]), not);
         assert_eq!(run(&mut server, p, &["-N", "3", "-X", "cancel"]), not);

@@ -283,8 +283,6 @@ pub fn exec(
     if server.cfg_finished {
         server.cfg_show_causes(Some(s));
     }
-    // Later commands in the batch see the new session as current: it
-    // is the most recently active one (cmd_find_best_session).
     Ok(())
 }
 

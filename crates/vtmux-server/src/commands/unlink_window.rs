@@ -3,16 +3,10 @@
 use vtmux_core::cmd::{Args, CmdError};
 use vtmux_core::error::EdgeError;
 
-use super::Item;
 use crate::server::Server;
 use crate::target::Found;
 
-pub fn exec(
-    server: &mut Server,
-    _item: &mut Item,
-    args: &Args,
-    found: Found,
-) -> Result<(), CmdError> {
+pub fn exec(server: &mut Server, args: &Args, found: Found) -> Result<(), CmdError> {
     let (Some(s), Some(index), Some(w)) = (found.session, found.index, found.window) else {
         return Err(EdgeError::NoCurrentTarget.into());
     };

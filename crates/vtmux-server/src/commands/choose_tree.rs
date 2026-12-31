@@ -6,7 +6,6 @@
 use vtmux_core::cmd::{Args, CmdError};
 use vtmux_core::error::EdgeError;
 
-use super::Item;
 use crate::mode::window_tree::{self, Options, Start, WindowTree};
 use crate::mode::{
     BufferMode, ClientMode, CustomizeMode, window_buffer, window_client, window_customize,
@@ -159,12 +158,7 @@ pub fn exec_customize(server: &mut Server, args: &Args, found: Found) -> Result<
     Ok(())
 }
 
-pub fn exec(
-    server: &mut Server,
-    _item: &mut Item,
-    args: &Args,
-    found: Found,
-) -> Result<(), CmdError> {
+pub fn exec(server: &mut Server, args: &Args, found: Found) -> Result<(), CmdError> {
     let sort = window_tree::sort_option(args.value('O'))?;
     let options = Options {
         start: if args.flag('s') {

@@ -220,12 +220,7 @@ impl Server {
             .client_session(c)
             .map_or(TreeId::GlobalSession, TreeId::Session);
         let vi = self.model.number_option(tree, "status-keys") == 1;
-        let separators = self
-            .model
-            .options
-            .get(tree, "word-separators")
-            .map(|e| e.value.to_text(e.def, None, false))
-            .unwrap_or_default();
+        let separators = self.model.option_text(tree, "word-separators");
         Prompt::new(label, input, kind, ty).with_options(vi, separators)
     }
 

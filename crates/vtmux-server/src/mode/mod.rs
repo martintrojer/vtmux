@@ -126,10 +126,6 @@ pub enum Mode {
     Customize(Box<CustomizeMode>),
     /// `switch-mode` (window-switch.c).
     Switch(Box<switch::SwitchMode>),
-    /// A mode with no key table and no command callback, like tmux's tree
-    /// and clock modes: only tests need one before those exist.
-    #[cfg(test)]
-    Probe,
 }
 
 impl PaneMode for Mode {
@@ -144,8 +140,6 @@ impl PaneMode for Mode {
             Self::Client(_) => "client-mode",
             Self::Customize(_) => "options-mode",
             Self::Switch(_) => "switch-mode",
-            #[cfg(test)]
-            Self::Probe => "probe-mode",
         }
     }
 
@@ -154,11 +148,12 @@ impl PaneMode for Mode {
             Self::Copy(m) => m.key_table(vi),
             Self::View(m) => m.copy.key_table(vi),
             Self::Clock(m) => m.key_table(vi),
-            Self::Tree(_) => None,
             Self::Panes(m) => m.key_table(vi),
-            Self::Buffer(_) | Self::Client(_) | Self::Customize(_) | Self::Switch(_) => None,
-            #[cfg(test)]
-            Self::Probe => None,
+            Self::Tree(_)
+            | Self::Buffer(_)
+            | Self::Client(_)
+            | Self::Customize(_)
+            | Self::Switch(_) => None,
         }
     }
 
@@ -167,11 +162,12 @@ impl PaneMode for Mode {
             Self::Copy(m) => m.takes_commands(),
             Self::View(m) => m.copy.takes_commands(),
             Self::Clock(m) => m.takes_commands(),
-            Self::Tree(_) => false,
             Self::Panes(m) => m.takes_commands(),
-            Self::Buffer(_) | Self::Client(_) | Self::Customize(_) | Self::Switch(_) => false,
-            #[cfg(test)]
-            Self::Probe => false,
+            Self::Tree(_)
+            | Self::Buffer(_)
+            | Self::Client(_)
+            | Self::Customize(_)
+            | Self::Switch(_) => false,
         }
     }
 
@@ -180,11 +176,12 @@ impl PaneMode for Mode {
             Self::Copy(m) => m.set_prefix(n),
             Self::View(m) => m.copy.set_prefix(n),
             Self::Clock(m) => m.set_prefix(n),
-            Self::Tree(_) => {}
             Self::Panes(m) => m.set_prefix(n),
-            Self::Buffer(_) | Self::Client(_) | Self::Customize(_) | Self::Switch(_) => {}
-            #[cfg(test)]
-            Self::Probe => {}
+            Self::Tree(_)
+            | Self::Buffer(_)
+            | Self::Client(_)
+            | Self::Customize(_)
+            | Self::Switch(_) => {}
         }
     }
 
@@ -204,8 +201,6 @@ impl PaneMode for Mode {
             Self::Buffer(_) | Self::Client(_) | Self::Customize(_) | Self::Switch(_) => {
                 Err(copy::CommandError::NotImplemented(name.to_owned()))
             }
-            #[cfg(test)]
-            Self::Probe => Err(copy::CommandError::NotImplemented(name.to_owned())),
         }
     }
 }
@@ -224,8 +219,6 @@ impl Mode {
             Self::Client(m) => m.common.key_mode,
             Self::Customize(m) => m.common.key_mode,
             Self::Switch(m) => m.key_mode,
-            #[cfg(test)]
-            Self::Probe => vtmux_vt::KeyMode::Standard,
         }
     }
 
@@ -237,12 +230,13 @@ impl Mode {
         match self {
             Self::Copy(m) => Some(m),
             Self::View(m) => Some(&m.copy),
-            Self::Clock(_) => None,
-            Self::Tree(_) => None,
-            Self::Panes(_) => None,
-            Self::Buffer(_) | Self::Client(_) | Self::Customize(_) | Self::Switch(_) => None,
-            #[cfg(test)]
-            Self::Probe => None,
+            Self::Clock(_)
+            | Self::Tree(_)
+            | Self::Panes(_)
+            | Self::Buffer(_)
+            | Self::Client(_)
+            | Self::Customize(_)
+            | Self::Switch(_) => None,
         }
     }
 
@@ -268,12 +262,13 @@ impl Mode {
         match self {
             Self::Copy(m) => Some(m),
             Self::View(m) => Some(&mut m.copy),
-            Self::Clock(_) => None,
-            Self::Tree(_) => None,
-            Self::Panes(_) => None,
-            Self::Buffer(_) | Self::Client(_) | Self::Customize(_) | Self::Switch(_) => None,
-            #[cfg(test)]
-            Self::Probe => None,
+            Self::Clock(_)
+            | Self::Tree(_)
+            | Self::Panes(_)
+            | Self::Buffer(_)
+            | Self::Client(_)
+            | Self::Customize(_)
+            | Self::Switch(_) => None,
         }
     }
 
@@ -281,18 +276,15 @@ impl Mode {
     fn kill(&self) -> bool {
         match self {
             Self::Copy(m) => m.kill,
-            // window_pane_set_mode with no args: never -k.
-            Self::View(_) => false,
+            // window_pane_set_mode with no args: never -k; clock-mode
+            // has no -k.
+            Self::View(_) | Self::Clock(_) => false,
             Self::Tree(t) => t.common.kill,
             Self::Panes(m) => m.kill,
             Self::Buffer(t) => t.common.kill,
             Self::Client(t) => t.common.kill,
             Self::Customize(t) => t.common.kill,
             Self::Switch(m) => m.kill,
-            // clock-mode has no -k.
-            Self::Clock(_) => false,
-            #[cfg(test)]
-            Self::Probe => false,
         }
     }
 }
@@ -316,11 +308,7 @@ impl Model {
             .sessions_with(pane.window)
             .next()
             .map_or(TreeId::GlobalSession, |s| TreeId::Session(s.id));
-        let separators = self
-            .options
-            .get(session, "word-separators")
-            .map(|e| e.value.to_text(e.def, None, false))
-            .unwrap_or_default();
+        let separators = self.option_text(session, "word-separators");
         Some(copy::Env {
             vi: self.number_option(w, "mode-keys") == 1,
             line_numbers: self.number_option(w, "copy-mode-line-numbers"),
