@@ -62,6 +62,13 @@ fn zlib_zeros(row: usize, rows: u32) -> Vec<u8> {
     z.finish().unwrap()
 }
 
+/// `SIDE` x `SIDE` RGBA zeros as [`zlib_zeros`], in base64: made once.
+fn zlib_image() -> &'static str {
+    static IMAGE: std::sync::LazyLock<String> =
+        std::sync::LazyLock::new(|| base64(&zlib_zeros(SIDE as usize * 4, SIDE)));
+    &IMAGE
+}
+
 fn grey_png() -> Vec<u8> {
     let mut out = Vec::new();
     let mut e = png::Encoder::new(std::io::Cursor::new(&mut out), SIDE, SIDE);
@@ -135,7 +142,7 @@ fn peak_cost_at(command: &[u8], limit: u64) -> (usize, Vec<u8>) {
 
 #[test]
 fn an_image_past_the_limit_is_refused_before_it_is_decoded() {
-    let zlib = base64(&zlib_zeros(SIDE as usize * 4, SIDE));
+    let zlib = zlib_image();
     let (kib, reply) =
         peak_cost(format!("\x1b_Ga=t,f=32,o=z,s={SIDE},v={SIDE},i=1;{zlib}\x1b\\").as_bytes());
     assert_eq!(reply, b"\x1b_Gi=1;ENOMEM: out of memory\x1b\\");
@@ -169,7 +176,7 @@ fn a_query_is_held_to_the_limit() {
     assert_eq!(reply, b"\x1b_Gi=3;ENOMEM: out of memory\x1b\\");
     assert!(kib < 16 * 1024, "PNG query: the peak rose {kib} KiB");
 
-    let zlib = base64(&zlib_zeros(SIDE as usize * 4, SIDE));
+    let zlib = zlib_image();
     let (kib, reply) = peak_cost_at(
         format!("\x1b_Ga=q,f=32,o=z,s={SIDE},v={SIDE},i=4;{zlib}\x1b\\").as_bytes(),
         1_000_000,

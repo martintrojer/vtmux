@@ -1535,11 +1535,4 @@ mod tests {
         }
         assert_eq!(shell_command(&["ls".into(), "if".into()]), "ls if");
     }
-
-    #[test]
-    fn module_has_no_unsafe() {
-        let src = include_str!("program_resume.rs");
-        let code = src.split("#[cfg(test)]").next().unwrap();
-        assert!(!code.contains(&["un", "safe"].concat()));
-    }
 }

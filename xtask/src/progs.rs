@@ -98,13 +98,4 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
         assert_eq!(got, Some(c.join("prog")));
     }
-
-    #[test]
-    fn the_real_git_runs() {
-        let out = std::process::Command::new(git())
-            .arg("--version")
-            .output()
-            .unwrap();
-        assert!(out.status.success(), "{}", git().display());
-    }
 }

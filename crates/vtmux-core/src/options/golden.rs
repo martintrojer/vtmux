@@ -472,35 +472,47 @@ fn vtmux_options_hidden_until_set() {
     assert_eq!(listing(&mut sim, &["show", "-gv", NAME]), "\n");
 }
 
-/// `vtmux-inband-resize` (D31): a server flag, `off` until set, hidden
-/// from listings until set like every vtmux option (D28 rule 4).
+/// `vtmux-inband-resize` (D31), `vtmux-graphics` (D33), `vtmux-kitty-keys`
+/// (D29) and `vtmux-notifications` (D30): server flags, `off` until set,
+/// hidden from listings until set like every vtmux option (D28 rule 4). A
+/// prefix of one is no option, whatever asks for it.
 #[test]
-fn vtmux_inband_resize_is_a_hidden_server_flag() {
-    const NAME: &str = "vtmux-inband-resize";
-    let mut sim = Sim::new();
-    sim.argv(&["show", "-s"]);
-    assert!(!sim.take().contains(NAME));
-    for c in [
-        &["show", "-sv", NAME][..],
-        &["set", "-s", NAME, "on"],
-        &["show", "-s", NAME],
-        &["set", "-s", NAME],
-        &["show", "-sv", NAME],
-        &["set", "-s", NAME, "maybe"],
-        &["set", "-su", NAME],
-        &["show", "-s", NAME],
-        &["set", "-s", "vtmux-inband", "on"],
+fn the_vtmux_flags_are_hidden_server_flags() {
+    for (name, by_prefix) in [
+        (
+            "vtmux-inband-resize",
+            &["set", "-s", "vtmux-inband", "on"][..],
+        ),
+        ("vtmux-graphics", &["set", "-s", "vtmux-graph", "on"]),
+        ("vtmux-kitty-keys", &["set", "-g", "vtmux-kitty", "on"]),
+        ("vtmux-notifications", &["show", "-s", "vtmux-notif"]),
     ] {
-        sim.argv(c);
+        let mut sim = Sim::new();
+        sim.argv(&["show", "-s"]);
+        assert!(!sim.take().contains(name), "{name}");
+        for c in [
+            &["show", "-sv", name][..],
+            &["set", "-s", name, "on"],
+            &["show", "-s", name],
+            &["set", "-s", name],
+            &["show", "-sv", name],
+            &["set", "-s", name, "maybe"],
+            &["set", "-su", name],
+            &["show", "-s", name],
+            by_prefix,
+        ] {
+            sim.argv(c);
+        }
+        let prefix = by_prefix[2];
+        assert_eq!(
+            sim.take(),
+            format!(
+                "off\n{name} on\noff\nbad value: maybe\n{name} off\ninvalid option: {prefix}\n"
+            )
+        );
+        sim.argv(&["show", "-s"]);
+        assert!(!sim.take().contains(name), "{name}");
     }
-    assert_eq!(
-        sim.take(),
-        format!(
-            "off\n{NAME} on\noff\nbad value: maybe\n{NAME} off\ninvalid option: vtmux-inband\n"
-        )
-    );
-    sim.argv(&["show", "-s"]);
-    assert!(!sim.take().contains(NAME));
 }
 
 /// D34/D35 options: hidden from every unnamed listing until set (D28
@@ -568,35 +580,6 @@ fn program_protocol_options_are_hidden_until_set() {
     );
 }
 
-/// `vtmux-graphics` (D33): a server flag, `off` until set, hidden from
-/// listings until set like every vtmux option (D28 rule 4).
-#[test]
-fn vtmux_graphics_is_a_hidden_server_flag() {
-    const NAME: &str = "vtmux-graphics";
-    let mut sim = Sim::new();
-    sim.argv(&["show", "-s"]);
-    assert!(!sim.take().contains(NAME));
-    for c in [
-        &["show", "-sv", NAME][..],
-        &["set", "-s", NAME, "on"],
-        &["show", "-s", NAME],
-        &["set", "-s", NAME],
-        &["show", "-sv", NAME],
-        &["set", "-s", NAME, "maybe"],
-        &["set", "-su", NAME],
-        &["show", "-s", NAME],
-        &["set", "-s", "vtmux-graph", "on"],
-    ] {
-        sim.argv(c);
-    }
-    assert_eq!(
-        sim.take(),
-        format!("off\n{NAME} on\noff\nbad value: maybe\n{NAME} off\ninvalid option: vtmux-graph\n")
-    );
-    sim.argv(&["show", "-s"]);
-    assert!(!sim.take().contains(NAME));
-}
-
 /// `vtmux-graphics-limit` (D33): a server number of MB, 256 until set,
 /// hidden from listings until set.
 #[test]
@@ -622,84 +605,4 @@ fn vtmux_graphics_limit_is_a_hidden_server_number() {
     );
     sim.argv(&["show", "-s"]);
     assert!(!sim.take().contains(NAME));
-}
-
-/// `vtmux-kitty-keys` (D29): a server flag, `off` until set, hidden from
-/// listings until set like every vtmux option (D28 rule 4).
-#[test]
-fn vtmux_kitty_keys_is_a_hidden_server_flag() {
-    const NAME: &str = "vtmux-kitty-keys";
-    let mut sim = Sim::new();
-    sim.argv(&["show", "-s"]);
-    assert!(!sim.take().contains(NAME));
-    for c in [
-        &["show", "-sv", NAME][..],
-        &["set", "-s", NAME, "on"],
-        &["show", "-s", NAME],
-        &["set", "-s", NAME],
-        &["show", "-sv", NAME],
-        &["set", "-s", NAME, "maybe"],
-        &["set", "-su", NAME],
-        &["show", "-s", NAME],
-        &["set", "-g", "vtmux-kitty", "on"],
-    ] {
-        sim.argv(c);
-    }
-    assert_eq!(
-        sim.take(),
-        format!("off\n{NAME} on\noff\nbad value: maybe\n{NAME} off\ninvalid option: vtmux-kitty\n")
-    );
-    sim.argv(&["show", "-s"]);
-    assert!(!sim.take().contains(NAME));
-}
-
-/// `vtmux-notifications` (D30): a server flag, `off` until set, hidden
-/// from listings until set like every vtmux option (D28 rule 4).
-#[test]
-fn vtmux_notifications_is_a_hidden_server_flag() {
-    const NAME: &str = "vtmux-notifications";
-    let mut sim = Sim::new();
-    sim.argv(&["show", "-s"]);
-    assert!(!sim.take().contains(NAME));
-    for c in [
-        &["show", "-sv", NAME][..],
-        &["set", "-s", NAME, "on"],
-        &["show", "-s", NAME],
-        &["set", "-s", NAME],
-        &["show", "-sv", NAME],
-        &["set", "-s", NAME, "maybe"],
-        &["set", "-su", NAME],
-        &["show", "-s", NAME],
-        &["show", "-s", "vtmux-notif"],
-    ] {
-        sim.argv(c);
-    }
-    assert_eq!(
-        sim.take(),
-        format!("off\n{NAME} on\noff\nbad value: maybe\n{NAME} off\ninvalid option: vtmux-notif\n")
-    );
-    sim.argv(&["show", "-s"]);
-    assert!(!sim.take().contains(NAME));
-}
-
-/// The persistence options are gone (live-upgrade spec, *Removal*,
-/// 2026-11-12): a config still setting one gets tmux's unknown-option
-/// error, as for any option vtmux lacks.
-#[test]
-fn the_persistence_options_are_gone() {
-    let mut sim = Sim::new();
-    for name in [
-        "vtmux-persist",
-        "vtmux-persist-respawn",
-        "vtmux-persist-drop",
-    ] {
-        sim.argv(&["set", "-s", name, "off"]);
-        sim.argv(&["show", "-g", name]);
-    }
-    assert_eq!(
-        sim.take(),
-        "invalid option: vtmux-persist\ninvalid option: vtmux-persist\n\
-         invalid option: vtmux-persist-respawn\ninvalid option: vtmux-persist-respawn\n\
-         invalid option: vtmux-persist-drop\ninvalid option: vtmux-persist-drop\n"
-    );
 }

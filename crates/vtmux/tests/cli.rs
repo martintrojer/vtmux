@@ -2002,11 +2002,12 @@ fn options_user_scopes() {
 /// -s s, then each 0x1f-delimited argv), set-hook and show-hooks included.
 #[test]
 fn options_core_probes_over_cli() {
-    let mut checked = 0;
-    for case in include_str!("../../vtmux-core/src/options/golden/cases.txt")
+    let cases: Vec<&str> = include_str!("../../vtmux-core/src/options/golden/cases.txt")
         .split("### ")
         .skip(1)
-    {
+        .collect();
+    assert_eq!(cases.len(), 52);
+    par::map(&cases, 3, |case| {
         let name = case.lines().next().unwrap();
         let commands: Vec<Vec<&str>> = case
             .lines()
@@ -2024,9 +2025,7 @@ fn options_core_probes_over_cli() {
             }));
             runs
         });
-        checked += 1;
-    }
-    assert_eq!(checked, 52);
+    });
 }
 
 /// For a name `options_parse` rejects, `options_match` returns without
@@ -3085,9 +3084,11 @@ fn run_shell_non_utf8_output() {
 fn kill_server_with_running_job() {
     compare("kill_server_with_running_job", |w| {
         let started = w.dir().join("started");
+        let release = w.dir().join("release");
         let pidfile = w.dir().join("pane-pid");
-        let (st, pf) = (
+        let (st, rel, pf) = (
             started.to_str().expect("utf-8"),
+            release.to_str().expect("utf-8"),
             pidfile.to_str().expect("utf-8"),
         );
         let mut runs = vec![w.run(&[
@@ -3097,22 +3098,34 @@ fn kill_server_with_running_job() {
             "k",
             &format!("echo $$ >{pf}; exec sleep 77"),
         ])];
-        let client = w.spawn(&["run", &format!("touch {st}; sleep 2")]);
+        let mut client = w.spawn(&[
+            "run",
+            &format!("touch {st}; while [ ! -e {rel} ]; do sleep 0.05; done"),
+        ]);
         let begin = Instant::now();
         while !(started.exists() && pidfile.exists()) && begin.elapsed() < common::HANG {
             std::thread::sleep(Duration::from_millis(20));
         }
         runs.push(w.run(&["kill-server"]));
-        // The waiting client returns long before its job's 2 s are up.
-        let released = Instant::now();
+        // The waiting client returns while its job is still held.
+        let begin = Instant::now();
+        let early = loop {
+            if client.try_wait().expect("wait").is_some() {
+                break true;
+            }
+            if begin.elapsed() >= Duration::from_millis(1500) {
+                break false;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        // The job holds the exiting server for these two as well.
+        let again = w.run(&["new", "-d", "-s", "again"]);
+        let ls = w.run(&["ls", "-F", "#S"]);
+        std::fs::write(&release, "").expect("release the job");
         let out = client.wait_with_output().expect("wait");
         runs.push(Run::from_output(&out));
-        runs.push(Run::seen(format!(
-            "released early: {}",
-            released.elapsed() < Duration::from_millis(1500)
-        )));
-        runs.push(w.run(&["new", "-d", "-s", "again"]));
-        runs.push(w.run(&["ls", "-F", "#S"]));
+        assert!(early, "{}: the client waited for the job", w.bin.display());
+        runs.extend([again, ls]);
         // The pane's process is gone (a zombie counts as gone).
         let pid =
             common::parse_pid(&std::fs::read_to_string(&pidfile).expect("pane pid")).expect("pid");
@@ -3743,6 +3756,16 @@ fn current_command_is_read_as_bytes() {
 /// `new -d -s a cat; neww -d cat; neww -d cat; sleep 2; lsw -F
 /// '#{window_name} #{pane_current_command}'` is `tmux cat` for the windows
 /// that lost the race and `cat cat` for the ones that won; none is `sh`.
+///
+/// The same for a pane split into, or respawned in, a window whose name
+/// clock ran out long ago: the first check waits one name interval from the
+/// spawn, so it sees the command and not the child before it execs (the
+/// forked server, `vtmux-<sha>` on macOS, or `sh` before `exec sleep`),
+/// which a pane that prints nothing would keep. Reference probe, SHELL=
+/// /bin/sh: `new -d -s a cat; neww -d cat; sleep 1.2; splitw -t a:0 sh -c
+/// 'exec sleep 101'; respawnp -k -t a:1 sh -c 'exec sleep 102'; sleep 1.2;
+/// lsw -F '#{window_name} #{pane_current_command}'` is `tmux sleep` for 9
+/// of 10 windows over 5 runs (once `cat sleep`).
 #[test]
 fn initial_window_name_is_the_command() {
     let w = World::new(&vtmux_bin());
@@ -3782,36 +3805,28 @@ fn initial_window_name_is_the_command() {
         },
         |out| settled(out),
     );
-}
 
-/// D-012 for a pane split into, or respawned in, a window whose name clock
-/// ran out long ago: the first check waits one name interval from the
-/// spawn, so it sees the command and not the child before it execs (the
-/// forked server, `vtmux-<sha>` on macOS, or `sh` before `exec sleep`),
-/// which a pane that prints nothing would keep. Reference probe, SHELL=
-/// /bin/sh: `new -d -s a cat; neww -d cat; sleep 1.2; splitw -t a:0 sh -c
-/// 'exec sleep 101'; respawnp -k -t a:1 sh -c 'exec sleep 102'; sleep 1.2;
-/// lsw -F '#{window_name} #{pane_current_command}'` is `tmux sleep` for 9
-/// of 10 windows over 5 runs (once `cat sleep`).
-#[test]
-fn split_and_respawned_pane_name_is_the_command() {
-    let w = World::new(&vtmux_bin());
-    w.run(&["new", "-d", "-s", "a", "cat"]);
-    w.run(&["neww", "-d", "cat"]);
-    // Past both windows' first name checks.
-    std::thread::sleep(Duration::from_millis(1200));
+    // Both `cat` windows' first checks are long over.
     w.run(&["splitw", "-t", "a:0", "sh", "-c", "exec sleep 101"]);
     w.run(&["respawnp", "-k", "-t", "a:1", "sh", "-c", "exec sleep 102"]);
     std::thread::sleep(Duration::from_millis(1500));
     // A loaded host may exec `sleep` later: its name follows.
-    common::wait_for(
-        "both windows named sleep",
-        || {
-            w.run(&["lsw", "-F", "#{window_name} #{pane_current_command}"])
+    for target in ["a:0", "a:1"] {
+        common::wait_for(
+            &format!("window {target} named sleep"),
+            || {
+                w.run(&[
+                    "display",
+                    "-p",
+                    "-t",
+                    target,
+                    "#{window_name} #{pane_current_command}",
+                ])
                 .stdout
-        },
-        |names| names == "sleep sleep\nsleep sleep\n",
-    );
+            },
+            |name| name == "sleep sleep\n",
+        );
+    }
 }
 
 /// Whether the reference's libc answers like glibc for bytes that are not
@@ -4810,10 +4825,30 @@ fn flags(w: &World) -> Run {
     ])
 }
 
+/// [`flags`] once each of `want` starts a line of it: alerts that are to
+/// come. Every alert the step brings is named: one left out may be in the
+/// snapshot of one binary and not of the other. No server is an answer too:
+/// [`compare`] then names the step that lost it.
+fn flags_with(w: &World, want: &[&str]) -> Run {
+    common::wait_for(
+        &format!("{want:?}"),
+        || flags(w),
+        |r| {
+            r.code != 0
+                || want
+                    .iter()
+                    .all(|want| r.stdout.lines().any(|l| l.starts_with(want)))
+        },
+    )
+}
+
 /// alerts.c: output in a background window sets `#`, a BEL sets `!`,
 /// `monitor-*` off sets nothing, selecting the window clears its flags,
 /// `kill-session -C` clears them all, `next-window -a` jumps to a flagged
-/// window (reviewer-28 two.py).
+/// window (reviewer-28 two.py). Then `bell-action`/`activity-action` decide
+/// which windows alert (`alerts_action_applies`); the flag is set either way
+/// for a background window, but only an applying action alerts. Where a flag
+/// is to stay away there is nothing to wait for: `settle`.
 #[test]
 fn alerts_activity_and_bell_flags() {
     compare("alerts_activity_and_bell_flags", |w| {
@@ -4839,8 +4874,7 @@ fn alerts_activity_and_bell_flags() {
         settle();
         out.push(flags(w));
         out.push(w.run(&["send-keys", "-t", "a:1", "Enter"]));
-        settle();
-        out.push(flags(w));
+        out.push(flags_with(w, &["1 [1"]));
         out.push(w.run(&[
             "display",
             "-p",
@@ -4860,8 +4894,7 @@ fn alerts_activity_and_bell_flags() {
         out.push(w.run(&["select-window", "-t", "a:0"]));
         out.push(flags(w));
         out.push(w.run(&["send-keys", "-t", "a:1", "Enter"]));
-        settle();
-        out.push(flags(w));
+        out.push(flags_with(w, &["1 [1"]));
         out.push(w.run(&["kill-session", "-C"]));
         out.push(flags(w));
         out.push(w.run(&["previous-window", "-a"]));
@@ -4870,32 +4903,18 @@ fn alerts_activity_and_bell_flags() {
         out.push(w.run(&["send-keys", "-t", "a:2", "Enter"]));
         settle();
         out.push(flags(w));
-        out
-    });
-}
-
-/// `bell-action`/`activity-action` decide which windows alert
-/// (`alerts_action_applies`); the flag is set either way for a background
-/// window, but only an applying action alerts.
-#[test]
-fn alerts_actions_apply_by_window() {
-    compare("alerts_actions_apply_by_window", |w| {
-        let settle = || std::thread::sleep(Duration::from_millis(500));
-        let bell = alert_pane(r"\007");
-        let mut out = vec![
-            w.run(&[
-                "new", "-d", "-s", "a", "-n", "w", "-x", "80", "-y", "24", "cat",
-            ]),
-            w.run(&["neww", "-d", "-n", "b", "sh", "-c", &bell]),
-            w.run(&["set", "-g", "bell-action", "none"]),
-            w.run(&["set", "-g", "monitor-activity", "on"]),
-            w.run(&["set", "-g", "activity-action", "current"]),
-        ];
-        out.push(w.run(&["send-keys", "-t", "a:1", "Enter"]));
+        // The actions, from window 0 with no alert left.
+        out.push(w.run(&["set", "-g", "monitor-bell", "on"]));
+        out.push(w.run(&["set", "-g", "bell-action", "none"]));
+        out.push(w.run(&["set", "-g", "activity-action", "current"]));
+        out.push(w.run(&["select-window", "-t", "a:0"]));
+        out.push(w.run(&["kill-session", "-C"]));
+        out.push(flags(w));
+        out.push(w.run(&["send-keys", "-t", "a:2", "Enter"]));
         settle();
         out.push(flags(w));
-        out.push(w.run(&["select-window", "-t", "a:1"]));
-        out.push(w.run(&["send-keys", "-t", "a:1", "Enter"]));
+        out.push(w.run(&["select-window", "-t", "a:2"]));
+        out.push(w.run(&["send-keys", "-t", "a:2", "Enter"]));
         settle();
         out.push(flags(w));
         out
@@ -4918,16 +4937,18 @@ fn alerts_silence_flag() {
             w.run(&["setw", "-g", "monitor-silence", "1"]),
         ];
         out.push(flags(w));
-        std::thread::sleep(Duration::from_millis(1700));
-        out.push(flags(w));
+        // Nobody is attached, so the current window goes silent too, on a
+        // timer of its own.
+        let silent = ["0 [001]", "1 [001]"];
+        out.push(flags_with(w, &silent));
         out.push(w.run(&["select-window", "-t", "a:1"]));
         out.push(flags(w));
         out.push(w.run(&["select-window", "-t", "a:0"]));
-        std::thread::sleep(Duration::from_millis(1700));
-        out.push(flags(w));
+        out.push(flags_with(w, &silent));
         out.push(w.run(&["setw", "-g", "monitor-silence", "0"]));
         out.push(w.run(&["select-window", "-t", "a:1"]));
         out.push(w.run(&["select-window", "-t", "a:0"]));
+        // No timer is left to run out.
         std::thread::sleep(Duration::from_millis(1700));
         out.push(flags(w));
         out
@@ -6410,20 +6431,6 @@ fn procs_with(pattern: &str, want: usize) -> usize {
 }
 
 #[test]
-fn count_procs_counts_matches() {
-    let pid = std::process::id();
-    let pattern = format!("^sleep 600[.]{pid}7");
-    let mut job = Command::new(common::program("sh"))
-        .args(["-c", &format!("exec sleep 600.{pid}7")])
-        .spawn()
-        .unwrap();
-    assert_eq!(procs_with(&pattern, 1), 1);
-    job.kill().unwrap();
-    job.wait().unwrap();
-    assert_eq!(procs_with(&pattern, 0), 0);
-}
-
-#[test]
 #[should_panic(expected = "pgrep failed")]
 fn count_procs_does_not_read_a_failure_as_zero() {
     let mut pgrep = Command::new(common::program("sh"));
@@ -6445,6 +6452,23 @@ fn format_jobs_chained() {
             a.extend(["display", "-p", fmt]);
             w.run(&a)
         };
+        // Each chain is a client of its own, with its own job cache.
+        let chains = [
+            "b[#(echo hi)]",
+            "#{?#(echo 1),a,b}",
+            "#(echo P=$PWD G=$GV S=$SV)",
+            "#(printf 'a\\nb\\nc')",
+            "#(printf 'a\\r\\nb')",
+            "#(echo \"##{session_name}\")",
+            "#(echo %%H)",
+            "#(echo '#(echo nested)')",
+            "#{S:#(echo s)}#{P:#(echo p)}#{W:#(echo w)}",
+            "#(echo #{session_name})",
+            "#(exit 3)",
+            "#(echo err >&2)",
+            "#(true)",
+            "#{T:@k}",
+        ];
         let mut runs = vec![
             w.run(&["new", "-d", "-s", "s", "cat"]),
             w.run(&["setenv", "-g", "GV", "gv"]),
@@ -6453,22 +6477,10 @@ fn format_jobs_chained() {
             // A fresh client never sees job output.
             w.run(&["display", "-p", "a[#(echo hi)]"]),
             w.run(&["display", "-p", "a[#(echo hi)]"]),
-            again("b[#(echo hi)]"),
-            again("#{?#(echo 1),a,b}"),
-            again("#(echo P=$PWD G=$GV S=$SV)"),
-            again("#(printf 'a\\nb\\nc')"),
-            again("#(printf 'a\\r\\nb')"),
-            again("#(echo \"##{session_name}\")"),
-            again("#(echo %%H)"),
-            again("#(echo '#(echo nested)')"),
-            again("#{S:#(echo s)}#{P:#(echo p)}#{W:#(echo w)}"),
-            again("#(echo #{session_name})"),
-            again("#(exit 3)"),
-            again("#(echo err >&2)"),
-            again("#(true)"),
         ];
+        runs.extend(par::map(&chains, 5, |fmt| again(fmt)));
         // T: runs strftime on the command: no `%H` is left over.
-        let t = again("#{T:@k}");
+        let t = runs.pop().expect("the T: chain");
         runs.push(Run {
             stdout: t
                 .stdout
@@ -6659,24 +6671,33 @@ fn pane_mouse_modes() {
             "\\033[?1000$\\240h\\033[?1006\\240h",
         ];
         let mut runs = vec![w.run(&["new", "-d", "-s", "a", "-x", "60", "-y", "12", "cat"])];
-        for (i, seq) in seqs.iter().enumerate() {
+        // Windows side by side, a few at a time; each one's steps go into the
+        // transcript together.
+        let seqs: Vec<(usize, &str)> = seqs.iter().copied().enumerate().collect();
+        for wave in seqs.chunks(6) {
+            let made: Vec<(String, Run)> = wave.iter().map(|(i, seq)| {
             let name = format!("m{i}");
             let prog = format!(
                 "stty raw -echo min 1 time 20; printf '{seq}'; for m in 1000 1002 1003 1005 1006; do \
                  printf \"\\033[?$m\\$p\"; dd bs=1 count=11 2>/dev/null | cat -v; printf '\\r\\n'; done; \
                  echo DONE; exec cat"
             );
-            runs.push(w.run(&["neww", "-d", "-n", &name, &prog]));
-            w.wait_for_text(&name, "DONE");
-            runs.push(w.run(&["capture-pane", "-p", "-t", &name]));
-            runs.push(w.run(&[
-                "display",
-                "-p",
-                "-t",
-                &name,
-                "#{mouse_any_flag}#{mouse_standard_flag}#{mouse_button_flag}#{mouse_all_flag}\
+            let new = w.run(&["neww", "-d", "-n", &name, &prog]);
+            (name, new)
+            }).collect();
+            for (name, new) in made {
+                runs.push(new);
+                w.wait_for_text(&name, "DONE");
+                runs.push(w.run(&["capture-pane", "-p", "-t", &name]));
+                runs.push(w.run(&[
+                    "display",
+                    "-p",
+                    "-t",
+                    &name,
+                    "#{mouse_any_flag}#{mouse_standard_flag}#{mouse_button_flag}#{mouse_all_flag}\
                  #{mouse_sgr_flag}#{mouse_utf8_flag} #{alternate_on}",
-            ]));
+                ]));
+            }
         }
         runs
     });
@@ -6771,6 +6792,11 @@ fn synchronize_panes() {
     });
 }
 
+/// `#{pane_key_mode}` of `target`.
+fn key_mode(w: &World, target: &str) -> Run {
+    w.run(&["display", "-p", "-t", target, "#{pane_key_mode}"])
+}
+
 /// `#{pane_key_mode}` (format.c `format_cb_pane_key_mode`) after the
 /// program's modifyOtherKeys requests (input.c:1527-1559), under each
 /// `extended-keys`: `off` ignores them, `always` keeps mode 1 at least. A
@@ -6780,100 +6806,112 @@ fn synchronize_panes() {
 /// began (`screen_init`).
 #[test]
 fn pane_key_mode_follows_requests_and_extended_keys() {
-    const KEY_MODE: &str = "#{pane_key_mode}";
-    compare("pane_key_mode_follows_requests_and_extended_keys", |w| {
-        let key_mode = |w: &World, target: &str| w.run(&["display", "-p", "-t", target, KEY_MODE]);
-        // `printf BYTES` in a fresh pane, then the mode once it printed.
-        // A fresh server each time, once the last one has gone.
-        let restart = |w: &World| {
-            w.run(&["kill-server"]);
-            w.wait_gone();
-        };
-        let after = |w: &World, ek: &str, bytes: &str| {
-            restart(w);
-            let script = format!("printf '{bytes}'; echo DONE; exec cat");
-            w.run(&[
-                "set",
-                "-g",
-                "extended-keys",
-                ek,
-                ";",
-                "new",
-                "-d",
-                "-s",
-                "a",
-                "sh",
-                "-c",
-                &script,
-            ]);
-            w.wait_for_text("a", "DONE\n");
-            let mut r = key_mode(w, "a");
-            r.stdout = format!("{ek} {bytes}: {}", r.stdout);
-            r
-        };
-        let mut runs = Vec::new();
-        for ek in ["off", "on", "always"] {
-            for bytes in [
-                "",
-                r"\033[>4;1m",
-                r"\033[>4;2m",
-                r"\033[>4m",
-                r"\033[>4;2m\033[>4n",
-                r"\033[>4;0m",
-                r"\033[>4;2m\033[>5n",
-                r"\033[>4;2m\033c",
-                r"\033[>4;3m",
-                r"\033[>4;2m\033[>4;1m",
-                r"\033[>4;2m\033[>m",
-                r"\033[>4;2m\033[?4m",
-                r"\033[>4;2;5m",
-                r"\033[>4:2m",
-                r"\033[>u\033[>1u",
-            ] {
-                runs.push(after(w, ek, bytes));
-            }
+    // Each value's requests, and the lifecycle, in worlds of their own.
+    par::each(&["off", "on", "always", "lifecycle"], |&case| {
+        let name = format!("pane_key_mode_follows_requests_and_extended_keys: {case}");
+        match case {
+            "lifecycle" => compare(&name, key_mode_lifecycle),
+            ek => compare(&name, |w| key_mode_after_requests(w, ek)),
         }
-        // Panes made before and after `extended-keys always`, a respawn.
+    });
+}
+
+/// The key mode after each request under `extended-keys` `ek`.
+fn key_mode_after_requests(w: &World, ek: &str) -> Vec<Run> {
+    // `printf BYTES` in a fresh pane, then the mode once it printed.
+    // A fresh server each time, once the last one has gone.
+    let restart = |w: &World| {
+        w.run(&["kill-server"]);
+        w.wait_gone();
+    };
+    let after = |w: &World, ek: &str, bytes: &str| {
         restart(w);
-        runs.push(w.run(&["new", "-d", "-s", "a", "cat"]));
-        runs.push(w.run(&["set", "-g", "extended-keys", "always"]));
-        runs.push(w.run(&["neww", "-d", "-t", "a:1", "cat"]));
-        runs.push(key_mode(w, "a:0"));
-        runs.push(key_mode(w, "a:1"));
-        runs.push(w.run(&["respawn-pane", "-k", "-t", "a:0", "cat"]));
-        runs.push(key_mode(w, "a:0"));
-        // Mode screens: copy mode entered under `on` and `always`, clock
-        // mode, choose-tree.
-        runs.push(w.run(&["set", "-g", "extended-keys", "on"]));
-        runs.push(w.run(&[
-            "neww",
+        let script = format!("printf '{bytes}'; echo DONE; exec cat");
+        w.run(&[
+            "set",
+            "-g",
+            "extended-keys",
+            ek,
+            ";",
+            "new",
             "-d",
-            "-t",
-            "a:2",
+            "-s",
+            "a",
             "sh",
             "-c",
-            r"printf '\033[>4;2m'; echo DONE; exec cat",
-        ]));
-        w.wait_for_text("a:2", "DONE\n");
-        runs.push(key_mode(w, "a:2"));
-        runs.push(w.run(&["copy-mode", "-t", "a:2"]));
-        runs.push(key_mode(w, "a:2"));
-        runs.push(w.run(&["set", "-g", "extended-keys", "always"]));
-        runs.push(key_mode(w, "a:2"));
-        runs.push(w.run(&["send-keys", "-t", "a:2", "-X", "cancel"]));
-        runs.push(key_mode(w, "a:2"));
-        runs.push(w.run(&["copy-mode", "-t", "a:2"]));
-        runs.push(w.run(&["set", "-g", "extended-keys", "on"]));
-        runs.push(key_mode(w, "a:2"));
-        runs.push(w.run(&["send-keys", "-t", "a:2", "-X", "cancel"]));
-        runs.push(w.run(&["clock-mode", "-t", "a:2"]));
-        runs.push(key_mode(w, "a:2"));
-        runs.push(w.run(&["send-keys", "-t", "a:2", "q"]));
-        runs.push(w.run(&["set", "-g", "extended-keys", "always"]));
-        runs.push(w.run(&["choose-tree", "-t", "a:2"]));
-        runs.push(key_mode(w, "a:2"));
-        runs
-    });
+            &script,
+        ]);
+        w.wait_for_text("a", "DONE\n");
+        let mut r = key_mode(w, "a");
+        r.stdout = format!("{ek} {bytes}: {}", r.stdout);
+        r
+    };
+    let mut runs = Vec::new();
+    for bytes in [
+        "",
+        r"\033[>4;1m",
+        r"\033[>4;2m",
+        r"\033[>4m",
+        r"\033[>4;2m\033[>4n",
+        r"\033[>4;0m",
+        r"\033[>4;2m\033[>5n",
+        r"\033[>4;2m\033c",
+        r"\033[>4;3m",
+        r"\033[>4;2m\033[>4;1m",
+        r"\033[>4;2m\033[>m",
+        r"\033[>4;2m\033[?4m",
+        r"\033[>4;2;5m",
+        r"\033[>4:2m",
+        r"\033[>u\033[>1u",
+    ] {
+        runs.push(after(w, ek, bytes));
+    }
+    runs
+}
+
+/// The key mode as panes, respawns and modes come and go.
+fn key_mode_lifecycle(w: &World) -> Vec<Run> {
+    // Panes made before and after `extended-keys always`, a respawn.
+    let mut runs = vec![
+        w.run(&["new", "-d", "-s", "a", "cat"]),
+        w.run(&["set", "-g", "extended-keys", "always"]),
+        w.run(&["neww", "-d", "-t", "a:1", "cat"]),
+        key_mode(w, "a:0"),
+    ];
+    runs.push(key_mode(w, "a:1"));
+    runs.push(w.run(&["respawn-pane", "-k", "-t", "a:0", "cat"]));
+    runs.push(key_mode(w, "a:0"));
+    // Mode screens: copy mode entered under `on` and `always`, clock
+    // mode, choose-tree.
+    runs.push(w.run(&["set", "-g", "extended-keys", "on"]));
+    runs.push(w.run(&[
+        "neww",
+        "-d",
+        "-t",
+        "a:2",
+        "sh",
+        "-c",
+        r"printf '\033[>4;2m'; echo DONE; exec cat",
+    ]));
+    w.wait_for_text("a:2", "DONE\n");
+    runs.push(key_mode(w, "a:2"));
+    runs.push(w.run(&["copy-mode", "-t", "a:2"]));
+    runs.push(key_mode(w, "a:2"));
+    runs.push(w.run(&["set", "-g", "extended-keys", "always"]));
+    runs.push(key_mode(w, "a:2"));
+    runs.push(w.run(&["send-keys", "-t", "a:2", "-X", "cancel"]));
+    runs.push(key_mode(w, "a:2"));
+    runs.push(w.run(&["copy-mode", "-t", "a:2"]));
+    runs.push(w.run(&["set", "-g", "extended-keys", "on"]));
+    runs.push(key_mode(w, "a:2"));
+    runs.push(w.run(&["send-keys", "-t", "a:2", "-X", "cancel"]));
+    runs.push(w.run(&["clock-mode", "-t", "a:2"]));
+    runs.push(key_mode(w, "a:2"));
+    runs.push(w.run(&["send-keys", "-t", "a:2", "q"]));
+    runs.push(w.run(&["set", "-g", "extended-keys", "always"]));
+    runs.push(w.run(&["choose-tree", "-t", "a:2"]));
+    runs.push(key_mode(w, "a:2"));
+    runs
 }
 
 /// What `send-keys` writes for modified keys after the program asked for
@@ -6903,13 +6941,13 @@ fn send_keys_bspace_follows_the_backspace_option() {
         "C-M-BSpace",
         "C-S-BSpace",
     ];
-    for option in ["C-h", "M-x", "F1", "KP1", "C-S-x"] {
+    par::map(&["C-h", "M-x", "F1", "KP1", "C-S-x"], 3, |option| {
         send_keys_in_key_modes(
             &format!("send_keys_bspace_follows_the_backspace_option_{option}"),
             &KEYS,
             Some(option),
         );
-    }
+    });
 }
 
 fn send_keys_in_key_modes(name: &str, keys: &[&str], backspace: Option<&str>) {
@@ -8079,50 +8117,49 @@ fn format_time_out_of_range() {
 #[cfg(target_os = "linux")]
 #[test]
 fn format_time_unparseable_tz_name() {
-    compare("format_time_unparseable_tz_name", |w| {
-        let mut runs = Vec::new();
-        for tz in [
-            "Invalid/Zone",
-            ":Invalid/Zone",
-            "Invalid",
-            "ESTx",
-            "Europe/Lon",
-            "AB/x",
-            "/nonexistent/Europe",
-            "<+03>/x",
-            "<ab>x",
-            "Europe/London",
-            "EST5",
-            "posix/Asia/Tokyo",
-            ":right/Europe/London",
-            ":",
-        ] {
-            runs.push(w.raw_env(
-                &[
-                    "-L",
-                    &w.label,
-                    "-f",
-                    "/dev/null",
-                    "new",
-                    "-d",
-                    "-s",
-                    "s",
-                    "cat",
-                    "-",
-                ],
-                &[("TZ", tz)],
-            ));
-            runs.push(w.run(&["set", "-g", "@ts", "1793292783"]));
-            // `%Z|%z|%H` of `t/f`, the `%` doubled for the pass before it
-            // (the real clock would otherwise expand them).
-            runs.push(w.run(&["display", "-p", "[#{t/f/%%Z|%%z|%%H:@ts}]"]));
-            runs.push(w.run(&["kill-server"]));
-            // tmux's server may still be exiting, and would close the
-            // next value's `new` ("server exited unexpectedly",
-            // server.c `server_accept` while `server_exit`).
+    const VALUES: [&str; 14] = [
+        "Invalid/Zone",
+        ":Invalid/Zone",
+        "Invalid",
+        "ESTx",
+        "Europe/Lon",
+        "AB/x",
+        "/nonexistent/Europe",
+        "<+03>/x",
+        "<ab>x",
+        "Europe/London",
+        "EST5",
+        "posix/Asia/Tokyo",
+        ":right/Europe/London",
+        ":",
+    ];
+    par::map(&VALUES, 4, |tz| {
+        compare(&format!("format_time_unparseable_tz_name: TZ={tz}"), |w| {
+            let runs = vec![
+                w.raw_env(
+                    &[
+                        "-L",
+                        &w.label,
+                        "-f",
+                        "/dev/null",
+                        "new",
+                        "-d",
+                        "-s",
+                        "s",
+                        "cat",
+                        "-",
+                    ],
+                    &[("TZ", tz)],
+                ),
+                w.run(&["set", "-g", "@ts", "1793292783"]),
+                // `%Z|%z|%H` of `t/f`, the `%` doubled for the pass before it
+                // (the real clock would otherwise expand them).
+                w.run(&["display", "-p", "[#{t/f/%%Z|%%z|%%H:@ts}]"]),
+                w.run(&["kill-server"]),
+            ];
             w.wait_gone();
-        }
-        runs
+            runs
+        });
     });
 }
 

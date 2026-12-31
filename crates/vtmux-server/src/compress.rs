@@ -345,13 +345,15 @@ mod tests {
         use crate::snapshot_term::{Form, term_from_snapshot, term_to_snapshot};
         let t0 = Instant::now();
         let mut t = PaneTerm::new(80, 24, 10_000);
-        fill(&mut t, 5000);
+        fill(&mut t, 3 * vtmux_vt::page_rows(80) + 24);
         let mut c = PaneCompress::default();
         c.observe(&t, t0);
         drain(&mut c, &mut t, t0 + IDLE);
-        if t.compressed_pages() == 0 {
-            return; // Ghostty can't compress on this target.
+        // Ghostty compresses on Linux and macOS only.
+        if !cfg!(any(target_os = "linux", target_os = "macos")) {
+            return;
         }
+        assert!(t.compressed_pages() > 0);
         let state = term_to_snapshot(&t, Form::Rows).unwrap();
         let mut back = term_from_snapshot(&state, vtmux_vt::PATCH_STACK).unwrap();
         assert_eq!(back.compressed_pages(), 0, "rows come back resident");
@@ -459,9 +461,11 @@ mod tests {
     fn capture_is_byte_identical_across_compression() {
         let now = Instant::now();
         let mut t = PaneTerm::new(80, 24, 10_000);
-        fill(&mut t, 8000);
+        let page = vtmux_vt::page_rows(80);
+        fill(&mut t, 5 * page);
         t.feed("wide 中文字 \x1b]8;;http://x\x1b\\link\x1b]8;;\x1b\\\r\n".as_bytes());
-        fill(&mut t, 3000);
+        // Enough after it for its page to be compressed too.
+        fill(&mut t, 2 * page + 24);
         let plain = CaptureOpts {
             escapes: false,
             ..all()

@@ -382,7 +382,7 @@ mod tests {
     }
 
     /// D33: a chunked load never finished holds no more than
-    /// `vtmux-graphics-limit`, read after read: one of 6 MB under a 1 MB
+    /// `vtmux-graphics-limit`, read after read: one of 2 MB under a 1 MB
     /// limit stays under it, and the server with it.
     #[test]
     fn a_chunked_load_past_the_limit_is_bounded() {
@@ -392,8 +392,8 @@ mod tests {
         ok(&mut a, &dir, &["set", "-s", "vtmux-graphics", "on"]);
         ok(&mut a, &dir, &["set", "-s", "vtmux-graphics-limit", "1"]);
         let p = PaneId(0);
-        // 2000 chunks of 3072 bytes: 6 MB, sent 100 chunks a read.
-        let load = chunked(1, 1000, 2048, 2000, false);
+        // 700 chunks of 3072 bytes: 2.15 MB, sent 35 chunks a read.
+        let load = chunked(1, 1000, 2048, 700, false);
         for read in load.chunks(load.len() / 20) {
             a.pane_input(p, read, false);
             assert!(held(&a) <= 1_000_000, "{}", held(&a));

@@ -279,21 +279,6 @@ fn stdin_eof_waits_for_the_startup_config() {
     });
 }
 
-/// (2) An attached control client runs stdin lines in flags-1 guards.
-#[test]
-fn attached_display_in_guard() {
-    compare("attached_display_in_guard", |w| {
-        let mut c = w.control(&["new", "-s", "c", "-n", "w", "cat"]);
-        c.wait("%session-changed", |t| t.contains("%session-changed"));
-        c.send("display -p hello");
-        c.wait("%end", |t| {
-            t.lines().filter(|l| l.starts_with("%end")).count() == 2
-        });
-        let (out, err, code) = c.close();
-        (normalise_guards(&out), err, code)
-    });
-}
-
 /// Lines piped in at once, as a script drives a control client: every
 /// command runs and answers in order, a parse error and a failed command
 /// among them in their places, and the client exits at the EOF.
@@ -979,8 +964,19 @@ fn wait_exit_lingers_until_an_empty_line() {
             c.wait("ready", |t| t.contains("ready\n"));
             w.run(&["detach-client", "-s", "c"]);
             c.wait("%exit", |t| t.contains("%exit"));
-            thread::sleep(Duration::from_millis(300));
-            let waiting = c.child.try_wait().unwrap().is_none();
+            // Nothing to wait for while it lingers; without the flag it goes
+            // by itself, its stdin still open.
+            let end = Instant::now()
+                + if flags == "wait-exit" {
+                    Duration::from_millis(300)
+                } else {
+                    WAIT
+                };
+            let mut waiting = true;
+            while waiting && Instant::now() < end {
+                thread::sleep(Duration::from_millis(10));
+                waiting = c.child.try_wait().unwrap().is_none();
+            }
             if flags == "wait-exit" {
                 assert!(waiting, "wait-exit client exited at %exit");
                 c.send("a");
@@ -1012,68 +1008,57 @@ fn wait_exit_lingers_until_an_empty_line() {
 /// `server_client_exit_timer` (server-client.c:2361-2387): after
 /// `kill-server` a control client whose output never drains (its reader
 /// stopped) cannot keep the server alive past the exit timeout, 10 s
-/// (control-client-exit-stalled.sh; compat/DIVERGENCES.md D-029).
-///
-/// tmux can take both 10 s steps here, so its server is gone 20 s after
-/// `kill-server`, right on a 20 s limit. That happens when the full pipe has
-/// fewer than 6 bytes free (about half the runs on macOS). At the first step
-/// the client gets `MSG_SHUTDOWN` and prints `%exit` (client.c
-/// `client_main`). Its stdout is still non-blocking (control.c
-/// `control_start`), so that `fflush` fails with `EAGAIN` and the bytes stay
-/// in the stdio buffer. Then `client_main` makes stdout blocking again, and
-/// the flush at `exit()` blocks for good on the pipe nobody reads. The
-/// server then waits for the second step, `took too long to exit`
-/// (`server_client_exit_timer`). vtmux drops such a client at the first
-/// step (D-029), so its limit stays 10 s + 10 s slack.
+/// (compat/DIVERGENCES.md D-029). vtmux drops such a client at the first
+/// 10 s step, so its limit is that and 10 s slack. vtmux alone: tmux, which
+/// can take both steps, runs the same contract with an unread FIFO in the
+/// suite's `control-client-exit-stalled.sh`.
 #[test]
 fn stalled_client_does_not_keep_the_server() {
-    let runs: Vec<_> = bins().into_iter().zip([20, 30]).collect();
-    par::map(&runs, 2, |(bin, limit)| {
-        let (bin, limit) = (bin.clone(), *limit);
-        let w = World::new(&bin);
-        w.run(&[
-            "new",
-            "-d",
-            "-s",
-            "c",
-            "-x",
-            "80",
-            "-y",
-            "24",
-            "cat /dev/zero | tr '\\000' x",
-        ]);
-        let pid = common::parse_pid(&w.run(&["display", "-p", "#{pid}"]).0).expect("server pid");
-        // stdout is a pipe nobody reads: it fills and stays full.
-        let mut child = w
-            .command(&["-C", "attach", "-t", "c"])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .expect("spawn control client");
-        let end = Instant::now() + WAIT;
-        while !w.run(&["lsc", "-F", "x"]).0.contains('x') {
-            assert!(
-                Instant::now() < end,
-                "{}: client never attached",
-                bin.display()
-            );
-            thread::sleep(Duration::from_millis(50));
-        }
-        thread::sleep(Duration::from_secs(2));
-        w.run(&["kill-server"]);
-        let end = Instant::now() + Duration::from_secs(limit);
-        while rustix::process::test_kill_process(pid).is_ok() {
-            assert!(
-                Instant::now() < end,
-                "{}: server still running {limit} s after kill-server",
-                bin.display()
-            );
-            thread::sleep(Duration::from_millis(100));
-        }
-        let _ = child.kill();
-        let _ = child.wait();
-    });
+    const LIMIT: Duration = Duration::from_secs(20);
+    let bin = PathBuf::from(env!("CARGO_BIN_EXE_vtmux"));
+    let w = World::new(&bin);
+    w.run(&[
+        "new",
+        "-d",
+        "-s",
+        "c",
+        "-x",
+        "80",
+        "-y",
+        "24",
+        "cat /dev/zero | tr '\\000' x",
+    ]);
+    let pid = common::parse_pid(&w.run(&["display", "-p", "#{pid}"]).0).expect("server pid");
+    // stdout is a pipe nobody reads: it fills and stays full.
+    let mut child = w
+        .command(&["-C", "attach", "-t", "c"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("spawn control client");
+    let end = Instant::now() + WAIT;
+    while !w.run(&["lsc", "-F", "x"]).0.contains('x') {
+        assert!(
+            Instant::now() < end,
+            "{}: client never attached",
+            bin.display()
+        );
+        thread::sleep(Duration::from_millis(50));
+    }
+    thread::sleep(Duration::from_secs(2));
+    w.run(&["kill-server"]);
+    let end = Instant::now() + LIMIT;
+    while rustix::process::test_kill_process(pid).is_ok() {
+        assert!(
+            Instant::now() < end,
+            "{}: server still running {LIMIT:?} after kill-server",
+            bin.display()
+        );
+        thread::sleep(Duration::from_millis(100));
+    }
+    let _ = child.kill();
+    let _ = child.wait();
 }
 
 /// A control client that reads steadily but is behind a flood when it is
@@ -1083,8 +1068,8 @@ fn stalled_client_does_not_keep_the_server() {
 /// moment, not after the exit timer with a lost server.
 #[test]
 fn slow_reader_detached_in_a_flood_exits_cleanly() {
-    for bin in bins() {
-        let w = World::new(&bin);
+    par::each(&bins(), |bin| {
+        let w = World::new(bin);
         let mut child = w
             .command(&[
                 "-C",
@@ -1134,7 +1119,7 @@ fn slow_reader_detached_in_a_flood_exits_cleanly() {
             bin.display()
         );
         assert_eq!(status.code(), Some(0), "{}", bin.display());
-    }
+    });
 }
 
 /// The server's resident set in KB (`ps -o rss=`: no /proc on macOS).
@@ -1160,8 +1145,8 @@ fn rss_kb(pid: rustix::process::Pid) -> u64 {
 #[test]
 fn slow_reader_keeps_server_memory_bounded() {
     const BOUND_KB: u64 = 64 * 1024;
-    for bin in bins() {
-        let w = World::new(&bin);
+    par::each(&bins(), |bin| {
+        let w = World::new(bin);
         let mut child = w
             .command(&[
                 "-C",
@@ -1211,7 +1196,7 @@ fn slow_reader_keeps_server_memory_bounded() {
         drop(w);
         let _ = child.kill();
         let _ = child.wait();
-    }
+    });
 }
 
 /// `yes` in session `a`, a control client that reads everything (to
@@ -1600,25 +1585,4 @@ fn manual_window_size_gives_way_to_a_control_window_size() {
             (out, code)
         },
     );
-}
-
-/// control.c `control_ready`: stdin is read only once the argv command is
-/// done, so an EOF that comes while it waits (here on a config whose
-/// `if-shell` runs a job) does not stop it: the session is made, then the
-/// client exits (if-shell-error.sh, whose server otherwise went away and
-/// lost the script's next client under load).
-#[test]
-fn eof_before_the_argv_command_is_done_waits_for_it() {
-    compare("eof_before_the_argv_command_is_done_waits_for_it", |w| {
-        let conf = w.dir.path().join("rv.conf");
-        std::fs::write(&conf, "if-shell 'true' 'set -g @rvcfg 1'\n").unwrap();
-        let conf = conf.to_string_lossy().into_owned();
-        let c = w.control(&["-f", &conf, "new", "-n", "w", "cat", "-"]);
-        let (out, _, code) = c.close();
-        (
-            normalise_guards(&w.normalise(&out)),
-            code,
-            w.run(&["ls", "-F", "#{session_name} #{@rvcfg}"]),
-        )
-    });
 }

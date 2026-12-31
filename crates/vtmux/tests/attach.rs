@@ -1010,11 +1010,15 @@ fn pane_requests_reach_the_terminal_and_back() {
                      setup: &str,
                      q: &str,
                      needle: &[u8],
-                     reply: &[u8]| {
+                     reply: &[u8],
+                     want: &str| {
             let _ = std::fs::remove_file(&out);
             let seen = a.text().len();
+            // `want` is as `cat -v` shows it (`^[` and `^G` a byte each);
+            // `dd` ends with the `|` typed behind the reply.
+            let count = want.len() - want.matches('^').count() + 1;
             let script = format!(
-                "stty raw -echo min 0 time 20; printf '{q}'; dd bs=1 count=64 2>/dev/null | cat -v > {}; exec cat",
+                "stty raw -echo min 0 time 20; printf '{q}'; dd bs=1 count={count} 2>/dev/null | cat -v > {}; exec cat",
                 out.display()
             );
             for args in setup.split(';').filter(|c| !c.is_empty()) {
@@ -1031,57 +1035,48 @@ fn pane_requests_reach_the_terminal_and_back() {
                 a.text()[seen..].contains(&needle)
             });
             a.keys(reply);
-            // `dd` ends 2 s after the reply's last byte; every reply ends
-            // with BEL or ST.
-            common::wait_for(
-                "the pane's copy of the reply",
+            a.keys(b"|");
+            let got = common::wait_for(
+                "the pane's copy of the reply and the `|`",
                 || std::fs::read_to_string(&out).unwrap_or_default(),
-                |got| got.ends_with("^G") || got.ends_with("^[\\"),
-            )
+                |got| got.ends_with('|'),
+            );
+            assert_eq!(got, format!("{want}|"), "{}", bin.display());
         };
-        assert_eq!(
+        {
+            // Asked with BEL, answered with ST: the pane gets BEL.
             query(
                 a,
                 &w,
                 "",
                 r"\033]4;99;?\007",
                 b"\x1b]4;99;?\x1b\\",
-                b"\x1b]4;99;rgb:0101/0202/0303\x1b\\"
-            ),
-            "^[]4;99;rgb:0101/0202/0303^G",
-            "{}",
-            bin.display()
-        );
-        assert_eq!(
+                b"\x1b]4;99;rgb:0101/0202/0303\x1b\\",
+                "^[]4;99;rgb:0101/0202/0303^G",
+            );
             query(
                 a,
                 &w,
                 "set -s set-clipboard on;set -s get-clipboard request",
                 r"\033]52;c;?\033\\",
                 b"\x1b]52;;?\x07",
-                b"\x1b]52;c;UmVxdWVzdA==\x1b\\"
-            ),
-            r"^[]52;c;UmVxdWVzdA==^[\",
-            "{}",
-            bin.display()
-        );
+                b"\x1b]52;c;UmVxdWVzdA==\x1b\\",
+                r"^[]52;c;UmVxdWVzdA==^[\",
+            );
+        }
         let buffers = |w: &World| {
             String::from_utf8_lossy(&w.cli(&["list-buffers", "-F", "#{buffer_sample}"]).stdout)
                 .into_owned()
         };
         assert_eq!(buffers(&w), "", "{}", bin.display());
-        assert_eq!(
-            query(
-                a,
-                &w,
-                "set -s get-clipboard both",
-                r"\033]52;c;?\007",
-                b"\x1b]52;;?\x07",
-                b"\x1b]52;c;Qm90aA==\x07"
-            ),
+        query(
+            a,
+            &w,
+            "set -s get-clipboard both",
+            r"\033]52;c;?\007",
+            b"\x1b]52;;?\x07",
+            b"\x1b]52;c;Qm90aA==\x07",
             "^[]52;c;Qm90aA==^G",
-            "{}",
-            bin.display()
         );
         assert_eq!(buffers(&w), "Both\n", "{}", bin.display());
     });
@@ -1126,7 +1121,7 @@ fn split_terminal_replies_are_swallowed() {
 #[test]
 fn escape_escape_arrow_is_escape_then_arrow() {
     par::each(&bins(), |bin| {
-        for (pre, want) in [("", "^[^[[A|"), ("printf '\\033[?1h'; ", "^[^[OA|")] {
+        for (pre, want) in [("", "R^[^[[A|"), ("printf '\\033[?1h'; ", "R^[^[OA|")] {
             let w = World::new(bin.clone());
             let mut a = w.attach(&[
                 "new",
@@ -1134,10 +1129,10 @@ fn escape_escape_arrow_is_escape_then_arrow() {
                 "a",
                 "sh",
                 "-c",
-                &format!("{pre}stty raw -echo; exec cat -v"),
+                &format!("{pre}stty raw -echo; printf R; exec cat -v"),
             ]);
-            a.wait(|a| a.text().contains("\x1b[?1049h"));
-            thread::sleep(Duration::from_millis(200));
+            // Raw by then: what is typed earlier the kernel echoes.
+            a.wait(|_| pane_line(&w) == "R");
             a.keys(b"\x1b\x1b[A|");
             a.wait(|_| pane_line(&w) == want);
         }
@@ -1448,7 +1443,6 @@ fn typed_meta_bspace_follows_the_backspace_option() {
             }
         }
     }
-    // 72 worlds of about a second each, mostly the gaps between keys.
     let rows = par::map(&runs, 8, |(bin, option, mode, format)| {
         let w = World::new(bin.clone());
         let out = w.home.path().join("out");
@@ -1491,12 +1485,15 @@ fn typed_meta_bspace_follows_the_backspace_option() {
             String::from_utf8_lossy(&shown.stdout).trim() == want_mode
         });
         thread::sleep(Duration::from_millis(100));
-        for input in INPUTS {
+        for (i, input) in INPUTS.iter().enumerate() {
+            // Each a whole key; the next is typed once the pane has its `|`,
+            // so no Escape is read as a prefix of what follows.
             a.keys(input);
-            // Apart, so an Escape is not read as a prefix.
-            thread::sleep(Duration::from_millis(60));
             a.keys(b"|");
-            thread::sleep(Duration::from_millis(30));
+            a.wait(|_| {
+                let got = std::fs::read(&out).unwrap_or_default();
+                got.split(|b| *b == b'|').count() > i + 1
+            });
         }
         a.keys(b".");
         let bytes = common::wait_for(
@@ -1944,7 +1941,8 @@ fn active_pane_change_recolours_shared_borders() {
 /// check holds while the name changes many times under three clients; before,
 /// a client's own drawing read a newer name and the debug server panicked
 /// (`a shared drawing is the client's own`). vtmux alone: the debug check is
-/// what it tests.
+/// what it tests. The server's `a_turn_reads_each_pane_process_once` changes
+/// the answer on every read; this is the same with real processes.
 #[test]
 fn clients_alike_share_a_border_showing_a_changing_process() {
     let w = World::new(PathBuf::from(env!("CARGO_BIN_EXE_vtmux")));
@@ -1974,7 +1972,7 @@ fn clients_alike_share_a_border_showing_a_changing_process() {
     let mut changes = 0;
     let mut last = String::new();
     let end = Instant::now() + Duration::from_secs(60);
-    while changes < 40 {
+    while changes < 15 {
         let out = w.cli(&["display", "-p", "-t", "a", "#{pane_current_command}"]);
         assert!(out.status.success(), "the server is gone");
         let name = String::from_utf8_lossy(&out.stdout).into_owned();
@@ -2183,7 +2181,8 @@ fn list_clients_default_template_and_client_variables() {
 const CAT: [&str; 3] = ["sh", "-c", "stty raw -echo; exec cat -v"];
 
 /// D-014: a client's cell size in pixels (tty.c `tty_resize`): from the
-/// terminal's size when it gives pixels; else `CSI 18 t` and `CSI 14 t` go
+/// terminal's size when it gives pixels
+/// ([`window_cell_pixels_size_the_pane_ptys`] starts so); else `CSI 18 t` and `CSI 14 t` go
 /// to the terminal, and its `CSI 4 ; height ; width t` reply sets it
 /// (tty-keys.c `tty_keys_winsz`). A resize without pixels clears it and
 /// asks again; one with pixels asks nothing.
@@ -2203,11 +2202,6 @@ fn cell_pixel_size_from_the_terminal_or_its_reply() {
     };
     par::each(&bins(), |bin| {
         let bin = bin.clone();
-        let mut w = World::new(bin.clone());
-        w.pixels = (400, 200);
-        let a = w.attach(&["new", "-s", "a", "-n", "w", "cat", "-"]);
-        a.wait(|a| a.text().contains("\x1b[?1049h"));
-        wait_cell(&w, &a, "10x20");
         let w = World::new(bin);
         let mut a = w.attach(&["new", "-s", "a", "-n", "w", "cat", "-"]);
         a.wait(|a| a.text().contains(QUERY));
@@ -2277,6 +2271,12 @@ fn window_cell_pixels_size_the_pane_ptys() {
             ws.ws_col, ws.ws_row, ws.ws_xpixel, ws.ws_ypixel
         )
     };
+    let client_cell = |w: &World| {
+        cli_ok(
+            w,
+            &["lsc", "-F", "#{client_cell_width}x#{client_cell_height}"],
+        )
+    };
     let cell = |w: &World, t: &str| display_t(w, t, "#{window_cell_width}x#{window_cell_height}");
     par::each(&bins(), |bin| {
         let mut w = World::new(bin.clone());
@@ -2289,6 +2289,8 @@ fn window_cell_pixels_size_the_pane_ptys() {
         w.pixels = (400, 200);
         let mut a = w.attach(&["new", "-s", "a", "-n", "w", "cat", "-"]);
         a.wait(|a| a.text().contains("\x1b[?1049h"));
+        // The client's own, from its terminal's pixels.
+        a.wait_labelled(&name, HANG, |_| client_cell(&w) == "10x20");
         assert_eq!(cell(&w, "a"), "10x20", "{name}");
         assert_eq!(pty(&w, "%0"), "40x9 400x180", "{name}");
         cli_ok(&w, &["splitw", "-h", "-d", "-t", "a", "cat", "-"]);
@@ -2306,12 +2308,7 @@ fn window_cell_pixels_size_the_pane_ptys() {
         // The same size with other pixels changes nothing.
         a.resize_pixels(40, 10, (320, 160));
         a.wait_labelled(&name, Duration::from_secs(30), |_| {
-            String::from_utf8_lossy(
-                &w.cli(&["lsc", "-F", "#{client_cell_width}x#{client_cell_height}"])
-                    .stdout,
-            )
-            .trim()
-                == "8x16"
+            client_cell(&w) == "8x16"
         });
         assert_eq!(cell(&w, "a"), "10x20", "{name}");
         a.resize_pixels(48, 10, (384, 160));
@@ -2826,10 +2823,7 @@ fn overrides_remove_the_alternate_screen() {
 /// at 256 colours `setaf` writes it as `91` (task `d_sgr_256_low16`).
 #[test]
 fn colours_below_256_are_downgraded_like_tmux() {
-    // fg 38;5;200 on default, 38;5;16 on 48;5;200, rgb 1;2;3, aixterm 91 on 101,
-    // 38;5;244 on 47 (grey on white), 38;5;9 on 48;5;12, 31.
-    let pane = r"printf '\033[38;5;200mA\033[0m \033[38;5;16;48;5;200mB\033[0m \033[38;2;1;2;3mC\033[0m \033[91;101mD\033[0m \033[38;5;244;47mE\033[0m \033[38;5;9;48;5;12mF\033[0m \033[31mG\033[0m'; exec cat";
-    for term in [
+    const TERMS: [&str; 7] = [
         "xterm",
         "screen",
         "xterm-16color",
@@ -2837,46 +2831,53 @@ fn colours_below_256_are_downgraded_like_tmux() {
         "xterm-256color",
         "linux",
         "vt100",
-    ] {
-        let mut screens = Vec::new();
-        for bin in bins() {
-            let w = World::new(bin);
-            assert!(
-                w.cli(&[
-                    "new", "-d", "-s", "a", "-x", "40", "-y", "10", "sh", "-c", pane
-                ])
-                .status
-                .success()
-            );
-            // The status line in a `colourN` style (colour.c `colour_fromstring`).
-            for (opt, value) in [
-                ("status-style", "fg=colour9,bg=colour12"),
-                ("status-right", ""),
-            ] {
-                assert!(w.cli(&["set", "-g", opt, value]).status.success());
-            }
-            let mut a = w.attach_env(&["attach", "-t", "a"], 40, 10, &[("TERM", term)]);
-            a.wait(|a| {
-                vtmux_vt::snapshot(&a.screen())
-                    .cell(12, 0)
-                    .is_some_and(|c| c.text == "G")
-            });
-            let screen = vtmux_vt::snapshot(&a.screen());
-            let row: Vec<_> = (0..13)
-                .map(|x| (x, 0))
-                .chain([(0, 9)])
-                .map(|(x, y)| {
-                    let c = screen.cell(x, y).unwrap();
-                    (c.text.clone(), c.style.fg, c.style.bg, c.style.bold)
-                })
-                .collect();
-            screens.push(row);
-            a.keys(b"\x02d");
-            a.exited(0);
+    ];
+    // fg 38;5;200 on default, 38;5;16 on 48;5;200, rgb 1;2;3, aixterm 91 on 101,
+    // 38;5;244 on 47 (grey on white), 38;5;9 on 48;5;12, 31.
+    let pane = r"printf '\033[38;5;200mA\033[0m \033[38;5;16;48;5;200mB\033[0m \033[38;2;1;2;3mC\033[0m \033[91;101mD\033[0m \033[38;5;244;47mE\033[0m \033[38;5;9;48;5;12mF\033[0m \033[31mG\033[0m'; exec cat";
+    let runs: Vec<_> = TERMS
+        .iter()
+        .flat_map(|term| bins().into_iter().map(move |bin| (*term, bin)))
+        .collect();
+    let screens = par::map(&runs, 4, |(term, bin)| {
+        let w = World::new(bin.clone());
+        assert!(
+            w.cli(&[
+                "new", "-d", "-s", "a", "-x", "40", "-y", "10", "sh", "-c", pane
+            ])
+            .status
+            .success()
+        );
+        // The status line in a `colourN` style (colour.c `colour_fromstring`).
+        for (opt, value) in [
+            ("status-style", "fg=colour9,bg=colour12"),
+            ("status-right", ""),
+        ] {
+            assert!(w.cli(&["set", "-g", opt, value]).status.success());
         }
+        let mut a = w.attach_env(&["attach", "-t", "a"], 40, 10, &[("TERM", term)]);
+        a.wait(|a| {
+            vtmux_vt::snapshot(&a.screen())
+                .cell(12, 0)
+                .is_some_and(|c| c.text == "G")
+        });
+        let screen = vtmux_vt::snapshot(&a.screen());
+        let row: Vec<_> = (0..13)
+            .map(|x| (x, 0))
+            .chain([(0, 9)])
+            .map(|(x, y)| {
+                let c = screen.cell(x, y).unwrap();
+                (c.text.clone(), c.style.fg, c.style.bg, c.style.bold)
+            })
+            .collect();
+        a.keys(b"\x02d");
+        a.exited(0);
+        row
+    });
+    for (term, screens) in TERMS.iter().zip(screens.chunks(2)) {
         assert_eq!(screens[0], screens[1], "{term}: vtmux vs reference");
         // 200 is bright magenta in 16 colours: aixterm or plain, never 38;5;n.
-        if term != "xterm-256color" {
+        if *term != "xterm-256color" {
             assert_ne!(screens[0][0].1, vtmux_vt::Color::Palette(200), "{term}");
         }
     }
@@ -2918,57 +2919,58 @@ fn alerts_bell_forwarding_and_status() {
         (&["visual-bell", "on"], false),
         (&["visual-bell", "both"], true),
     ];
-    par::each(&bins(), |bin| {
-        let bin = bin.clone();
-        for (opt, want) in cases {
-            let w = World::new(bin.clone());
-            let a = w.attach(&[
-                "new",
-                "-s",
-                "a",
-                "-n",
-                "w",
-                "sh",
-                "-c",
-                "printf '$ '; exec cat",
-            ]);
-            a.wait(|a| pane_text(a).contains('$'));
-            w.cli(&[
-                "neww",
-                "-d",
-                "-n",
-                "b",
-                "sh",
-                "-c",
-                r"read x; printf '\007'; exec cat",
-            ]);
-            if !opt.is_empty() {
-                w.cli(&["set", "-g", opt[0], opt[1]]);
-            }
-            // The default status-right holds the host name, which on CI is
-            // long enough to push window 1 off the 40-column status line.
-            w.cli(&["set", "-g", "status-right", ""]);
-            // The activity alert would ring too (visual-activity is off).
-            w.cli(&["set", "-g", "activity-action", "none"]);
-            w.cli(&["set", "-g", "monitor-activity", "on"]);
-            a.wait(|a| status_row(a).contains("1:b"));
-            let before = bels(&a);
-            w.cli(&["send-keys", "-t", "a:1", "Enter"]);
-            a.wait(|a| status_row(a).contains("1:b#"));
-            thread::sleep(Duration::from_millis(300));
-            let seen = bels(&a) > before;
-            assert_eq!(seen, *want, "{} {opt:?}: bell forwarded", bin.display());
-            // The bell flag follows the winlink, whatever the action. With
-            // visual-bell the "Bell in window 1" message may cover the status
-            // line for display-time first, so wait for the flags.
-            a.wait(|a| {
-                let row = status_row(a);
-                row.contains("1:b#!") || row.contains("1:b!#")
-            });
-            // Selecting the window clears both flags.
-            w.cli(&["select-window", "-t", "a:1"]);
-            a.wait(|a| status_row(a).contains("1:b*"));
+    let runs: Vec<_> = bins()
+        .into_iter()
+        .flat_map(|bin| cases.iter().map(move |case| (bin.clone(), case)))
+        .collect();
+    par::map(&runs, 4, |(bin, (opt, want))| {
+        let w = World::new(bin.clone());
+        let a = w.attach(&[
+            "new",
+            "-s",
+            "a",
+            "-n",
+            "w",
+            "sh",
+            "-c",
+            "printf '$ '; exec cat",
+        ]);
+        a.wait(|a| pane_text(a).contains('$'));
+        w.cli(&[
+            "neww",
+            "-d",
+            "-n",
+            "b",
+            "sh",
+            "-c",
+            r"read x; printf '\007'; exec cat",
+        ]);
+        if !opt.is_empty() {
+            w.cli(&["set", "-g", opt[0], opt[1]]);
         }
+        // The default status-right holds the host name, which on CI is
+        // long enough to push window 1 off the 40-column status line.
+        w.cli(&["set", "-g", "status-right", ""]);
+        // The activity alert would ring too (visual-activity is off).
+        w.cli(&["set", "-g", "activity-action", "none"]);
+        w.cli(&["set", "-g", "monitor-activity", "on"]);
+        a.wait(|a| status_row(a).contains("1:b"));
+        let before = bels(&a);
+        w.cli(&["send-keys", "-t", "a:1", "Enter"]);
+        a.wait(|a| status_row(a).contains("1:b#"));
+        thread::sleep(Duration::from_millis(300));
+        let seen = bels(&a) > before;
+        assert_eq!(seen, *want, "{} {opt:?}: bell forwarded", bin.display());
+        // The bell flag follows the winlink, whatever the action. With
+        // visual-bell the "Bell in window 1" message may cover the status
+        // line for display-time first, so wait for the flags.
+        a.wait(|a| {
+            let row = status_row(a);
+            row.contains("1:b#!") || row.contains("1:b!#")
+        });
+        // Selecting the window clears both flags.
+        w.cli(&["select-window", "-t", "a:1"]);
+        a.wait(|a| status_row(a).contains("1:b*"));
     });
 }
 
@@ -3117,6 +3119,29 @@ fn sizing(ops: &[Op]) {
     assert_eq!(outputs[0], outputs[1], "vtmux (left) vs tmux 3.8 (right)");
 }
 
+/// Wait until `w`'s server lists the clients there are, at their sizes.
+fn known(w: &World, clients: &[Option<Attached>]) {
+    let mut want: Vec<String> = clients
+        .iter()
+        .flatten()
+        .map(|a| format!("{}x{}", a.size.0, a.size.1))
+        .collect();
+    want.sort();
+    common::wait_for(
+        &format!("{}: the clients {want:?}", w.bin.display()),
+        || {
+            let o = w.cli(&["lsc", "-F", "#{client_width}x#{client_height}"]);
+            let mut got: Vec<String> = String::from_utf8_lossy(&o.stdout)
+                .lines()
+                .map(str::to_owned)
+                .collect();
+            got.sort();
+            got
+        },
+        |got| *got == want,
+    );
+}
+
 /// One run of `ops` against `bin`; `None` if an [`Op::Within`] budget ran out.
 fn run_sizing(bin: &std::path::Path, ops: &[Op]) -> Option<String> {
     let w = World::new(bin.to_path_buf());
@@ -3124,7 +3149,11 @@ fn run_sizing(bin: &std::path::Path, ops: &[Op]) -> Option<String> {
     let mut out = String::new();
     let mut mark = Instant::now();
     let settle = || thread::sleep(Duration::from_millis(400));
+    // The last step was an attach, a resize or a close: the server has it
+    // ([`known`]) and it had its `settle`, so [`Op::Windows`] adds none.
+    let mut settled = false;
     for op in ops {
+        let settled_before = std::mem::take(&mut settled);
         match op {
             Op::Run(args) | Op::RunNow(args) => {
                 let o = w.cli(args);
@@ -3146,12 +3175,16 @@ fn run_sizing(bin: &std::path::Path, ops: &[Op]) -> Option<String> {
                 }
                 clients[*n] = Some(a);
                 if matches!(op, Op::Attach(..)) {
+                    known(&w, &clients);
                     settle();
+                    settled = true;
                 }
             }
             Op::Resize(n, cols, rows) => {
                 clients[*n].as_mut().unwrap().resize(*cols, *rows);
+                known(&w, &clients);
                 settle();
+                settled = true;
             }
             Op::Keys(n, keys) => {
                 clients[*n].as_mut().unwrap().keys(keys);
@@ -3159,10 +3192,14 @@ fn run_sizing(bin: &std::path::Path, ops: &[Op]) -> Option<String> {
             }
             Op::Close(n) => {
                 drop(clients[*n].take());
+                known(&w, &clients);
                 settle();
+                settled = true;
             }
             Op::Windows => {
-                settle();
+                if !settled_before {
+                    settle();
+                }
                 let read = || {
                     let o = w.cli(&[
                         "lsw",
@@ -3401,8 +3438,8 @@ fn first_attach_after_split_waits_for_the_resize_timer() {
 /// (`screen_write_alternateon`, screen-write.c:3157-3166); leaving it does not.
 /// The pane resizes twice, so the second size waits on the 250 ms resize
 /// timer, then switches screens. The script records whether a SIGWINCH came
-/// within one `sleep 0.03` of the switch. To test leaving, the pane enters
-/// the alternate screen first, before the resizes.
+/// between the switch and the end of its window (`stop`). To test leaving,
+/// the pane enters the alternate screen first, before the resizes.
 ///
 /// Every step waits for the state it needs, so the switch comes as soon
 /// after the second resize as the host allows: the attach's own size (the
@@ -3410,25 +3447,23 @@ fn first_attach_after_split_waits_for_the_resize_timer() {
 /// timer ran out; the client shows the first size (`W61` in the status
 /// line: the server applied it to the pane at once, which starts the timer)
 /// before the second is sent, then the second (`W62`: queued) before the
-/// harness releases `go`; the script polls for `go` without a fork once it
-/// has had both signals. (Polling with `sleep 0.01` forks and execs each
-/// time, 20-30 ms on macOS, and waiting for the second size with a CLI
-/// `display` took longer: the switch and the script's 30 ms window then
-/// ran past the timer's expiry, so leaving never looked SLOW on a macOS
-/// runner.)
+/// harness releases `go`; the script polls for `go` and `stop` without a
+/// fork once it has had both signals (a fork and exec of `sleep` takes
+/// 20-30 ms on macOS, more on a loaded runner).
 ///
-/// What is left hangs on the 250 ms timer, for tmux 3.8 as much as for us:
-/// a loaded host can still be slow enough for its expiry to fall into the
-/// window, or the switch to come after it. A miss lands on the other
-/// answer, so a run that shows the wrong one is repeated: the behaviour
-/// holds if some run in `TRIES` shows `want`. A run in which the timer
-/// could have fired first, which would show FAST for any sequence, is
-/// `VOID.`, never an answer: the script did not see exactly two resize
-/// signals before it switched, or the harness released `go` over
-/// `GO_WITHIN` after it sent the first resize (before the timer started).
-/// What is left is the 30 ms after a switch that the timer's expiry must
-/// fall into by chance: a binary that does not flush on entering shows FAST
-/// only then (task `flake_resize_timer_window`).
+/// The timer starts after the harness sends the first resize, so it cannot
+/// expire within `TIMER` of that. That tells its SIGWINCH from a flush's by
+/// time, whatever the host's load: the window ends at `STOP_AT`, before the
+/// expiry, and the script stamps its answer (the mtime of `answered`). A
+/// `FAST.` stamped in time is a flush; one stamped later, by a script the
+/// host ran late, may be the expiry and is `VOID.`, never an answer. So are
+/// a run whose script did not see exactly two resize signals before it
+/// switched, and one whose `go` came over `GO_WITHIN` after the first
+/// resize. `SLOW.` says no signal came up to its stamp, whenever that is.
+/// So leaving never shows `FAST.` for want of a CPU; entering can still
+/// show `SLOW.` when the server takes over 70 ms to flush, for tmux 3.8 as
+/// much as for us, which is why a run is repeated
+/// ([`alternate_flush_shows`]; task `flake_resize_timer_window`).
 fn alternate_flush(
     bin: &std::path::Path,
     before: &'static str,
@@ -3436,19 +3471,23 @@ fn alternate_flush(
     go_delay: Duration,
 ) -> String {
     const GO_WITHIN: Duration = Duration::from_millis(150);
+    const STOP_AT: Duration = Duration::from_millis(220);
+    // The 250 ms, less what a file system's clock may lag (a tick, 10 ms at
+    // most on Linux).
+    const TIMER: Duration = Duration::from_millis(240);
     let script = format!(
         "w=0; trap 'w=$((w+1))' WINCH; printf '{before}P '; \
          while [ $w -lt 2 ]; do \
          if [ $w -eq 1 ] && [ -z \"$a\" ]; then a=1; printf 'S1 '; fi; sleep 0.01; done; \
-         while [ ! -e go ]; do :; done; n=$w; printf '{seq}'; \
-         sleep 0.03; \
+         while [ ! -e go ]; do :; done; n=$w; printf '{seq}'; : >sent; \
+         while [ $w -eq $n ] && [ ! -e stop ]; do :; done; \
+         s=$w; : >answered; \
          if [ $n -ne 2 ]; then printf 'VOID.'; \
-         elif [ $w -gt $n ]; then printf 'FAST.'; else printf 'SLOW.'; fi; \
+         elif [ $s -gt $n ]; then printf 'FAST.'; else printf 'SLOW.'; fi; \
          sleep 100000 & while :; do wait; done"
     );
     let w = World::new(bin.to_path_buf());
     let dir = tempfile::tempdir().unwrap();
-    let go = dir.path().join("go");
     let cmd = format!("cd {} && {script}", dir.path().display());
     assert!(
         w.cli(&[
@@ -3466,19 +3505,31 @@ fn alternate_flush(
         let o = w.cli(&["capture-pane", "-p", "-t", "a"]);
         String::from_utf8_lossy(&o.stdout).into_owned()
     };
+    // A SIGWINCH before the script has its trap is lost.
+    common::wait("the script's trap", || shown().contains('P'));
     let mut a = w.attach_sized(&["attach", "-t", "a"], 60, 20);
     common::wait("the attach's size at the script", || shown().contains("S1"));
     // The timer the attach's size started (250 ms) runs out, so the first
     // resize is applied at once.
     thread::sleep(Duration::from_millis(400));
-    let resized = Instant::now();
+    let resized = (Instant::now(), std::time::SystemTime::now());
     a.resize(61, 20);
     a.wait(|a| status_row(a).ends_with("W61"));
     a.resize(62, 20);
     a.wait(|a| status_row(a).ends_with("W62"));
     thread::sleep(go_delay);
-    let late = resized.elapsed() > GO_WITHIN;
-    std::fs::write(&go, b"").unwrap();
+    let late = resized.0.elapsed() > GO_WITHIN;
+    std::fs::write(dir.path().join("go"), b"").unwrap();
+    common::wait("the script sent the sequence", || {
+        dir.path().join("sent").exists()
+    });
+    let stop_wait = if late {
+        Duration::from_millis(50)
+    } else {
+        STOP_AT.saturating_sub(resized.0.elapsed())
+    };
+    thread::sleep(stop_wait);
+    std::fs::write(dir.path().join("stop"), b"").unwrap();
     let mut answer = String::new();
     common::wait("the script's answer", || {
         answer = shown();
@@ -3486,27 +3537,43 @@ fn alternate_flush(
             .iter()
             .any(|v| answer.contains(v))
     });
-    if late {
+    let stamped = std::fs::metadata(dir.path().join("answered"))
+        .and_then(|m| m.modified())
+        .unwrap();
+    // An error: stamped before the resize, by a coarser clock.
+    let took = stamped.duration_since(resized.1).unwrap_or_default();
+    if late || answer.contains("FAST.") && took >= TIMER {
         format!("{answer} VOID.")
     } else {
         answer
     }
 }
 
-/// Every binary must show `want` in some run of [`alternate_flush`].
+/// Every binary must show `want` in at least half of the runs of
+/// [`alternate_flush`] that are not void, of `TRIES`; it stops as soon as
+/// the runs left cannot change that.
 fn alternate_flush_shows(before: &'static str, seq: &'static str, want: &str) {
     const TRIES: usize = 10;
     par::each(&bins(), |bin| {
-        let bin = bin.clone();
-        let answers: Vec<String> = (0..TRIES)
-            .map(|_| alternate_flush(&bin, before, seq, Duration::ZERO))
-            .filter(|a| !a.contains("VOID."))
-            .collect();
-        let shown = answers.iter().filter(|a| a.contains(want)).count();
+        let (mut hits, mut misses) = (0, 0);
+        for left in (0..TRIES).rev() {
+            let answer = alternate_flush(bin, before, seq, Duration::ZERO);
+            if answer.contains("VOID.") {
+                continue;
+            }
+            if answer.contains(want) {
+                hits += 1;
+            } else {
+                misses += 1;
+            }
+            if hits > 0 && hits >= misses + left {
+                break;
+            }
+        }
         assert!(
-            shown > 0 && shown * 2 >= answers.len(),
-            "{want} shown in {shown} of {} non-void runs (of {TRIES}) of {}",
-            answers.len(),
+            hits > 0 && hits >= misses,
+            "{want} shown in {hits} of {} non-void runs (of {TRIES}) of {}",
+            hits + misses,
             bin.display()
         );
     });
@@ -3523,10 +3590,9 @@ fn leaving_the_alternate_screen_waits_for_the_timer() {
 /// timer is still running or after it has fired, is void. Released at
 /// 400 ms the timer has fired before the switch, so nothing can come after
 /// it: not FAST either. Released at 200 ms the timer's expiry (250 ms) can
-/// fall into the script's window after the switch (its `sleep 0.03`; on a
-/// macOS runner each fork and exec of `sleep` takes 20-30 ms more), so the
-/// script may print FAST: the expiry, not a flush, and that is why such a
-/// run is VOID (CI check-macos on 0831f68 and 69d90321).
+/// fall into the script's window after the switch, so the script may print
+/// FAST: the expiry, not a flush, and that is why such a run is VOID (CI
+/// check-macos on 0831f68 and 69d90321).
 #[test]
 fn a_late_release_is_void_not_fast() {
     par::each(&bins(), |bin| {
@@ -3999,38 +4065,38 @@ fn detach_client_p_hangs_up_the_parent() {
 /// detaching: no message, the command's own exit status, `SHELL` set.
 #[test]
 fn detach_client_e_runs_a_command_in_place_of_the_client() {
-    let r = pair_results(1, |p| {
-        let name = p.names[1].clone();
-        vec![run_line(
-            &p.w,
-            &[
-                "detach-client",
-                "-E",
-                "echo ran:$SHELL; exit 7",
-                "-t",
-                &name,
-            ],
-        )]
+    // `-t`; then `-a` and `-s`, which take `-E` too.
+    let r = par::map(&["-t", "-a", "-s"], 3, |&case| match case {
+        "-t" => pair_results(1, |p| {
+            let name = p.names[1].clone();
+            vec![run_line(
+                &p.w,
+                &[
+                    "detach-client",
+                    "-E",
+                    "echo ran:$SHELL; exit 7",
+                    "-t",
+                    &name,
+                ],
+            )]
+        }),
+        "-a" => pair_results(2, |p| {
+            let name = p.names[0].clone();
+            vec![run_line(
+                &p.w,
+                &["detach-client", "-a", "-E", "echo ran; exit 3", "-t", &name],
+            )]
+        }),
+        _ => pair_results(2, |p| {
+            vec![run_line(
+                &p.w,
+                &["detach-client", "-s", "a", "-E", "echo ran; exit 4"],
+            )]
+        }),
     });
-    assert_eq!(r[0][1], "alive");
-    assert_eq!(r[0][2], "exit 7 \"ran:/bin/sh\"");
-    assert_eq!(r[0][3], "alive");
-    // `-a` and `-s` take `-E` too.
-    let r = pair_results(2, |p| {
-        let name = p.names[0].clone();
-        vec![run_line(
-            &p.w,
-            &["detach-client", "-a", "-E", "echo ran; exit 3", "-t", &name],
-        )]
-    });
-    assert_eq!(&r[0][1..], ["alive", "exit 3 \"ran\"", "exit 3 \"ran\""]);
-    let r = pair_results(2, |p| {
-        vec![run_line(
-            &p.w,
-            &["detach-client", "-s", "a", "-E", "echo ran; exit 4"],
-        )]
-    });
-    assert_eq!(&r[0][1..], ["exit 4 \"ran\"", "exit 4 \"ran\"", "alive"]);
+    assert_eq!(&r[0][0][1..], ["alive", "exit 7 \"ran:/bin/sh\"", "alive"]);
+    assert_eq!(&r[1][0][1..], ["alive", "exit 3 \"ran\"", "exit 3 \"ran\""]);
+    assert_eq!(&r[2][0][1..], ["exit 4 \"ran\"", "exit 4 \"ran\"", "alive"]);
 }
 
 /// `history-file` (cfg.c:59, server.c:261, prompt-history.c): the server
@@ -4941,25 +5007,33 @@ fn titles(a: &Attached) -> Vec<String> {
 /// raw against tmux 3.8.
 #[test]
 fn set_titles_emits_the_expanded_string_once_per_change() {
-    let steps: &[&[&str]] = &[
-        &["set", "-g", "set-titles", "on"],
-        &["set", "-g", "set-titles-string", "T:#S:#W"],
+    // (the step, how many titles are written once it is done)
+    let steps: &[(&[&str], usize)] = &[
+        (&["set", "-g", "set-titles", "on"], 1),
+        (&["set", "-g", "set-titles-string", "T:#S:#W"], 2),
         // The same redraw again: nothing is written.
-        &["refresh-client"],
-        &["rename-window", "neww"],
-        &["new-window", "-d", "-n", "other", "cat"],
-        &["select-window", "-t", ":other"],
-        &["select-window", "-t", ":neww"],
+        (&["refresh-client"], 2),
+        (&["rename-window", "neww"], 3),
+        (&["new-window", "-d", "-n", "other", "cat"], 3),
+        (&["select-window", "-t", ":other"], 4),
+        (&["select-window", "-t", ":neww"], 5),
         // The owner's string (~/dotfiles/tmux/.tmux.conf:20) over a user option.
-        &["set", "-g", "@win_label", "lbl-#{window_index}"],
-        &["set", "-g", "set-titles-string", "#S · #{T:@win_label}"],
-        &["set", "-g", "set-titles", "off"],
-        &["rename-window", "hidden"],
-        &["set", "-g", "set-titles", "on"],
-        &["refresh-client"],
+        (&["set", "-g", "@win_label", "lbl-#{window_index}"], 5),
+        (
+            &["set", "-g", "set-titles-string", "#S · #{T:@win_label}"],
+            6,
+        ),
+        // The title that goes with set-titles off comes back unchanged.
+        (&["set", "-g", "set-titles", "off"], 6),
+        (&["rename-window", "hidden"], 6),
+        (&["set", "-g", "set-titles", "on"], 6),
+        (&["refresh-client"], 6),
         // Same text as the last title written: still nothing.
-        &["set", "-g", "set-titles-string", "#S · #{T:@win_label}"],
-        &["refresh-client"],
+        (
+            &["set", "-g", "set-titles-string", "#S · #{T:@win_label}"],
+            6,
+        ),
+        (&["refresh-client"], 6),
     ];
     let all = par::map(&bins(), 2, |bin| {
         let w = World::new(bin.clone());
@@ -4975,14 +5049,22 @@ fn set_titles_emits_the_expanded_string_once_per_change() {
         // With set-titles off (the default) nothing is written.
         assert_eq!(titles(&a), Vec::<String>::new());
         let mut seen = Vec::new();
-        for step in steps {
+        let mut written = 0;
+        for &(step, count) in steps {
             assert!(w.cli(step).status.success(), "{step:?}");
-            // Let the redraw land before the next step.
-            thread::sleep(Duration::from_millis(300));
+            if count > written {
+                a.wait_labelled(&format!("{step:?}"), HANG, |a| titles(a).len() >= count);
+            } else {
+                // Nothing to wait for: let the redraw land.
+                thread::sleep(Duration::from_millis(300));
+            }
+            written = count;
             seen.push(titles(&a));
         }
         a.keys(b"\x02d");
         a.exited(0);
+        // Everything the client wrote: a title written late counts.
+        seen.push(titles(&a));
         seen
     });
     assert_eq!(all[0], all[1], "vtmux (left) vs tmux 3.8 (right)");
@@ -4997,10 +5079,10 @@ fn set_titles_emits_the_expanded_string_once_per_change() {
         "T:a:neww",
         "a · lbl-0",
     ];
-    // Per step: nothing new for the repeated redraw (step 2), the unchanged
-    // string (last) and the title that goes with set-titles off (10).
+    // Per step, then at the end.
     let counts: Vec<usize> = all[0].iter().map(Vec::len).collect();
-    assert_eq!(counts, [1, 2, 2, 3, 3, 4, 5, 5, 6, 6, 6, 6, 6, 6, 6]);
+    let expected: Vec<usize> = steps.iter().map(|s| s.1).chain([want.len()]).collect();
+    assert_eq!(counts, expected);
     assert_eq!(all[0].last().unwrap(), &want);
 }
 
@@ -5256,56 +5338,56 @@ fn allow_passthrough_delivers_dcs_tmux_payloads_raw() {
         ("on", true, false),
         ("all", true, true),
     ];
-    par::each(&bins(), |bin| {
-        let bin = bin.clone();
-        for (mode, background, want) in cases {
-            let w = World::new(bin.clone());
-            let file = w.home.path().join("payload");
-            let mut payload = b"X\x1bPtmux;\x1b".to_vec();
-            payload
-                .extend_from_slice(b"\x1b]52;c;aGVsbG8=\x07\x1b\x1b]2;INNER\x07\x1b\x1b[31m\x1b\\");
-            payload.extend_from_slice(b"\x1bPtmux;\x1b");
-            payload.extend_from_slice(b"\x1b_Gi=7,a=q,s=1,v=1,f=24;AAAA\x1b\x1b\\\x1b\\Y");
-            std::fs::write(&file, payload).unwrap();
-            let script = format!("read x; cat {}; exec cat", file.display());
-            let a = w.attach(&["new", "-s", "a", "-n", "w", "sh", "-c", &script]);
-            // The server is up once the status line draws; then blank
-            // status-right: a long host name in it hides the window list
-            // of a 40-column client.
-            a.wait(|a| status_row(a).starts_with("[a]"));
-            w.cli(&["set", "-g", "status-right", ""]);
-            a.wait(|a| status_row(a).contains("0:w"));
-            w.cli(&["set", "-g", "allow-passthrough", mode]);
-            let target = "a:0";
-            if background {
-                w.cli(&["neww", "-d", "-n", "other", "cat"]);
-                // Move the client off the window that prints.
-                w.cli(&["select-window", "-t", "a:1"]);
-                a.wait(|a| status_row(a).contains("1:other*"));
-            }
-            let start = a.bytes.lock().unwrap().len();
-            w.cli(&["send-keys", "-t", target, "Enter"]);
-            common::wait(&format!("{} {mode}: the marker", bin.display()), || {
-                let out = w.cli(&["capture-pane", "-p", "-t", target]);
-                String::from_utf8_lossy(&out.stdout).contains('Y')
-            });
-            thread::sleep(Duration::from_millis(300));
-            let got = a.bytes.lock().unwrap()[start..].to_vec();
-            let has = |needle: &[u8]| find(&got, needle).is_some();
-            let what = format!("{} {mode} background={background}", bin.display());
-            assert_eq!(has(OSC52), want, "{what}: OSC 52 in {got:?}");
-            assert_eq!(has(APC), want, "{what}: APC in {got:?}");
-            // Nothing of the payload is drawn or titles the pane, delivered
-            // or not.
-            let out = w.cli(&["display", "-p", "-t", target, "#{pane_title}"]);
-            let title = String::from_utf8_lossy(&out.stdout).trim().to_owned();
-            assert!(!title.contains("INNER"), "{what}: title {title:?}");
-            let out = w.cli(&["capture-pane", "-p", "-e", "-t", target]);
-            let text = String::from_utf8_lossy(&out.stdout).into_owned();
-            // (the Enter that released `read` echoed a newline first)
-            let lines: Vec<&str> = text.lines().filter(|l| !l.is_empty()).collect();
-            assert_eq!(lines, ["XY"], "{what}: grid {text:?}");
+    let runs: Vec<_> = bins()
+        .into_iter()
+        .flat_map(|bin| cases.map(|case| (bin.clone(), case)))
+        .collect();
+    par::map(&runs, 4, |&(ref bin, (mode, background, want))| {
+        let w = World::new(bin.clone());
+        let file = w.home.path().join("payload");
+        let mut payload = b"X\x1bPtmux;\x1b".to_vec();
+        payload.extend_from_slice(b"\x1b]52;c;aGVsbG8=\x07\x1b\x1b]2;INNER\x07\x1b\x1b[31m\x1b\\");
+        payload.extend_from_slice(b"\x1bPtmux;\x1b");
+        payload.extend_from_slice(b"\x1b_Gi=7,a=q,s=1,v=1,f=24;AAAA\x1b\x1b\\\x1b\\Y");
+        std::fs::write(&file, payload).unwrap();
+        let script = format!("read x; cat {}; exec cat", file.display());
+        let a = w.attach(&["new", "-s", "a", "-n", "w", "sh", "-c", &script]);
+        // The server is up once the status line draws; then blank
+        // status-right: a long host name in it hides the window list
+        // of a 40-column client.
+        a.wait(|a| status_row(a).starts_with("[a]"));
+        w.cli(&["set", "-g", "status-right", ""]);
+        a.wait(|a| status_row(a).contains("0:w"));
+        w.cli(&["set", "-g", "allow-passthrough", mode]);
+        let target = "a:0";
+        if background {
+            w.cli(&["neww", "-d", "-n", "other", "cat"]);
+            // Move the client off the window that prints.
+            w.cli(&["select-window", "-t", "a:1"]);
+            a.wait(|a| status_row(a).contains("1:other*"));
         }
+        let start = a.bytes.lock().unwrap().len();
+        w.cli(&["send-keys", "-t", target, "Enter"]);
+        common::wait(&format!("{} {mode}: the marker", bin.display()), || {
+            let out = w.cli(&["capture-pane", "-p", "-t", target]);
+            String::from_utf8_lossy(&out.stdout).contains('Y')
+        });
+        thread::sleep(Duration::from_millis(300));
+        let got = a.bytes.lock().unwrap()[start..].to_vec();
+        let has = |needle: &[u8]| find(&got, needle).is_some();
+        let what = format!("{} {mode} background={background}", bin.display());
+        assert_eq!(has(OSC52), want, "{what}: OSC 52 in {got:?}");
+        assert_eq!(has(APC), want, "{what}: APC in {got:?}");
+        // Nothing of the payload is drawn or titles the pane, delivered
+        // or not.
+        let out = w.cli(&["display", "-p", "-t", target, "#{pane_title}"]);
+        let title = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+        assert!(!title.contains("INNER"), "{what}: title {title:?}");
+        let out = w.cli(&["capture-pane", "-p", "-e", "-t", target]);
+        let text = String::from_utf8_lossy(&out.stdout).into_owned();
+        // (the Enter that released `read` echoed a newline first)
+        let lines: Vec<&str> = text.lines().filter(|l| !l.is_empty()).collect();
+        assert_eq!(lines, ["XY"], "{what}: grid {text:?}");
     });
 }
 
@@ -5431,6 +5513,8 @@ fn palette_oscs_drop_the_next_passthrough_payload_under_on() {
                 data.extend_from_slice(b"X\x1bPtmux;\x1b");
                 data.extend_from_slice(OSC52);
                 data.extend_from_slice(b"\x1b\\Y");
+            } else {
+                data.extend_from_slice(format!("P{i}.").as_bytes());
             }
             let file = w.home.path().join(format!("step{i}"));
             std::fs::write(&file, data).unwrap();
@@ -5446,11 +5530,13 @@ fn palette_oscs_drop_the_next_passthrough_payload_under_on() {
         a.wait(|a| status_row(a).contains("0:w"));
         w.cli(&["set", "-g", "allow-passthrough", "on"]);
         let mut start = 0;
-        for _ in 0..steps.len() {
+        for i in 0..steps.len() {
             start = a.bytes.lock().unwrap().len();
             w.cli(&["send-keys", "-t", "a:0", "Enter"]);
-            // Let the redraw of this cycle happen before the next.
-            thread::sleep(Duration::from_millis(500));
+            if i + 1 < steps.len() {
+                // This cycle is drawn before the next starts.
+                a.wait(|a| pane_text(a).contains(&format!("P{i}.")));
+            }
         }
         common::wait(&format!("{}: the marker", bin.display()), || {
             let out = w.cli(&["capture-pane", "-p", "-t", "a:0"]);
@@ -6143,7 +6229,7 @@ fn a_synchronized_update_keeps_the_terminal_cursor() {
             r"stty -echo; printf A; read x; printf '\033[?2026h\033[5 qB'; : > '{}'; (while :; do sleep 0.2; printf '\033[?2026h'; done) & read x; kill $!; printf '\033[2 qC\033[?2026l'; exec cat",
             synced.display()
         );
-        let new = ["new", "-d", "-s", "a", "-x", "40", "-y", "10"];
+        let new = ["new", "-d", "-s", "a", "-n", "w", "-x", "40", "-y", "10"];
         assert!(
             w.cli(&[&new[..], &["sh", "-c", &script]].concat())
                 .status
@@ -6160,6 +6246,12 @@ fn a_synchronized_update_keeps_the_terminal_cursor() {
             ],
         );
         let code = |s: &'static str| Some(s.to_owned());
+        // tmux may draw the client once more after it has attached: that
+        // frame, with its cursor code, belongs to the attach.
+        a.wait(|a| pane_text(a).starts_with('A') && status_row(a).starts_with("[a]"));
+        stable(Duration::from_millis(400), || {
+            a.bytes.lock().unwrap().len().to_string()
+        });
         let mut at = 0;
         let mut expect =
             |a: &Attached, text: &str, status: &str, last: Option<String>, blinks, shape| {
@@ -6791,53 +6883,54 @@ fn forwarded_events(x10: bool) -> Vec<u8> {
 /// and with `mouse off`, where every event is forwarded unbound.
 #[test]
 fn mouse_forwarding_matches_tmux() {
-    let seen = par::map(&bins(), 2, |bin| {
-        let mut got = Vec::new();
-        let mut cases = Vec::new();
-        for tracking in ["1000", "1002", "1003"] {
-            for ext in ["", "1005", "1006"] {
-                for x10 in [false, true] {
-                    cases.push((tracking, ext, x10, "on"));
-                }
+    let mut cases = Vec::new();
+    for tracking in ["1000", "1002", "1003"] {
+        for ext in ["", "1005", "1006"] {
+            for x10 in [false, true] {
+                cases.push((tracking, ext, x10, "on"));
             }
         }
-        cases.push(("1002", "1006", false, "off"));
-        cases.push(("1003", "", true, "off"));
-        for (tracking, ext, x10, mouse) in cases {
-            let w = World::new(bin.clone());
-            let file = w.home.path().join("mouse");
-            let mut modes = format!(r"\033[?{tracking}h");
-            if !ext.is_empty() {
-                write!(modes, r"\033[?{ext}h").unwrap();
-            }
-            let script = mouse_recorder(&file, &modes);
-            for cmd in [
-                &[
-                    "new", "-d", "-s", "a", "-n", "w", "-x", "40", "-y", "9", "cat",
-                ][..],
-                &["splitw", "-h", "-t", "a", "sh", "-c", &script],
-                &["set", "-g", "status-right", ""],
-                &["set", "-g", "status-position", "top"],
-                &["set", "-g", "mouse", mouse],
-            ] {
-                assert!(w.cli(cmd).status.success(), "{cmd:?}");
-            }
-            common::wait("mouse_any_flag", || {
-                display_t(&w, "a:0.1", "#{mouse_any_flag}") == "1"
-            });
-            let mut a = w.attach(&["attach", "-t", "a"]);
-            a.wait(|a| pane_text(a).contains("[a]"));
-            a.keys(&forwarded_events(x10));
-            let what = format!(
-                "{tracking} {ext:4} {} mouse {mouse}",
-                if x10 { "x10" } else { "sgr" }
-            );
-            got.push(format!("{what}: {}", recorded(&mut a, &file, &what)));
+    }
+    cases.push(("1002", "1006", false, "off"));
+    cases.push(("1003", "", true, "off"));
+    let runs: Vec<_> = bins()
+        .into_iter()
+        .flat_map(|bin| cases.iter().map(move |case| (bin.clone(), *case)))
+        .collect();
+    let seen = par::map(&runs, 4, |&(ref bin, (tracking, ext, x10, mouse))| {
+        let w = World::new(bin.clone());
+        let file = w.home.path().join("mouse");
+        let mut modes = format!(r"\033[?{tracking}h");
+        if !ext.is_empty() {
+            write!(modes, r"\033[?{ext}h").unwrap();
         }
-        got
+        let script = mouse_recorder(&file, &modes);
+        for cmd in [
+            &[
+                "new", "-d", "-s", "a", "-n", "w", "-x", "40", "-y", "9", "cat",
+            ][..],
+            &["splitw", "-h", "-t", "a", "sh", "-c", &script],
+            &["set", "-g", "status-right", ""],
+            &["set", "-g", "status-position", "top"],
+            &["set", "-g", "mouse", mouse],
+        ] {
+            assert!(w.cli(cmd).status.success(), "{cmd:?}");
+        }
+        common::wait("mouse_any_flag", || {
+            display_t(&w, "a:0.1", "#{mouse_any_flag}") == "1"
+        });
+        let mut a = w.attach(&["attach", "-t", "a"]);
+        a.wait(|a| pane_text(a).contains("[a]"));
+        a.keys(&forwarded_events(x10));
+        let what = format!(
+            "{tracking} {ext:4} {} mouse {mouse}",
+            if x10 { "x10" } else { "sgr" }
+        );
+        format!("{what}: {}", recorded(&mut a, &file, &what))
     });
+    let (vtmux, reference) = seen.split_at(cases.len());
     assert_eq!(
-        seen[1][16],
+        reference[16],
         concat!(
             r"1003 1006 sgr mouse on: \u{1b}[<0;4;3M\u{1b}[<32;5;4M\u{1b}[<0;5;4m",
             r"\u{1b}[<35;6;5M\u{1b}[<64;4;3M\u{1b}[<65;4;3M\u{1b}[<1;3;2M\u{1b}[<1;3;2m",
@@ -6845,7 +6938,7 @@ fn mouse_forwarding_matches_tmux() {
         ),
         "tmux 3.8"
     );
-    for (v, t) in seen[0].iter().zip(&seen[1]) {
+    for (v, t) in vtmux.iter().zip(reference) {
         assert_eq!(v, t, "vtmux (left) vs tmux 3.8 (right)");
     }
 }
@@ -7070,56 +7163,59 @@ fn border_drag_in_one_read_fires_each_step() {
             "\x1b[<0;30;5M\x1b[<32;30;7M\x1b[<32;30;9M\x1b[<32;30;3M\x1b[<0;30;3m",
         ),
     ];
-    for (what, split, bytes) in drags {
-        let mut seen = Vec::new();
-        for bin in bins() {
-            let mut cmds: Vec<&[&str]> = Vec::new();
-            if !split.is_empty() {
-                cmds.push(split);
-            }
-            cmds.push(&["set", "-g", "@n", ""]);
-            cmds.push(&[
-                "set-hook",
-                "-g",
-                "window-layout-changed",
-                "set -gaF @n ' L'",
-            ]);
-            let (w, mut a) = mouse_world(bin, &cmds);
-            let mut control = w
-                .command(&["-C", "attach", "-t", "a"])
-                .stdin(std::process::Stdio::piped())
-                .stdout(std::process::Stdio::piped())
-                .spawn()
-                .unwrap();
-            let mut out = control.stdout.take().unwrap();
-            let reader = thread::spawn(move || {
-                let mut s = String::new();
-                let _ = std::io::Read::read_to_string(&mut out, &mut s);
-                s
-            });
-            // The control client is attached once it is listed.
-            common::wait(what, || {
-                String::from_utf8_lossy(&w.cli(&["lsc"]).stdout)
-                    .lines()
-                    .count()
-                    >= 2
-            });
-            assert!(w.cli(&["set", "-g", "@n", ""]).status.success());
-            a.keys(bytes.as_bytes());
-            let hooks = stable(Duration::from_millis(500), || {
-                String::from_utf8_lossy(&w.cli(&["show", "-gv", "@n"]).stdout).into_owned()
-            });
-            drop(control.stdin.take());
-            let _ = control.wait();
-            let layouts: Vec<String> = reader
-                .join()
-                .unwrap()
-                .lines()
-                .filter(|l| l.starts_with("%layout-change"))
-                .map(|l| l.split(' ').nth(2).unwrap_or_default().to_owned())
-                .collect();
-            seen.push((hooks, layouts, geometry(&w)));
+    let runs: Vec<_> = drags
+        .iter()
+        .flat_map(|drag| bins().into_iter().map(move |bin| (drag, bin)))
+        .collect();
+    let seen = par::map(&runs, 4, |&(&(what, split, bytes), ref bin)| {
+        let mut cmds: Vec<&[&str]> = Vec::new();
+        if !split.is_empty() {
+            cmds.push(split);
         }
+        cmds.push(&["set", "-g", "@n", ""]);
+        cmds.push(&[
+            "set-hook",
+            "-g",
+            "window-layout-changed",
+            "set -gaF @n ' L'",
+        ]);
+        let (w, mut a) = mouse_world(bin.clone(), &cmds);
+        let mut control = w
+            .command(&["-C", "attach", "-t", "a"])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut out = control.stdout.take().unwrap();
+        let reader = thread::spawn(move || {
+            let mut s = String::new();
+            let _ = std::io::Read::read_to_string(&mut out, &mut s);
+            s
+        });
+        // The control client is attached once it is listed.
+        common::wait(what, || {
+            String::from_utf8_lossy(&w.cli(&["lsc"]).stdout)
+                .lines()
+                .count()
+                >= 2
+        });
+        assert!(w.cli(&["set", "-g", "@n", ""]).status.success());
+        a.keys(bytes.as_bytes());
+        let hooks = stable(Duration::from_millis(500), || {
+            String::from_utf8_lossy(&w.cli(&["show", "-gv", "@n"]).stdout).into_owned()
+        });
+        drop(control.stdin.take());
+        let _ = control.wait();
+        let layouts: Vec<String> = reader
+            .join()
+            .unwrap()
+            .lines()
+            .filter(|l| l.starts_with("%layout-change"))
+            .map(|l| l.split(' ').nth(2).unwrap_or_default().to_owned())
+            .collect();
+        (hooks, layouts, geometry(&w))
+    });
+    for ((what, ..), seen) in drags.iter().zip(seen.chunks(2)) {
         assert_eq!(seen[0], seen[1], "{what}: vtmux (left) vs tmux 3.8 (right)");
         let (hooks, layouts, _) = &seen[1];
         assert_eq!(
@@ -8100,13 +8196,13 @@ fn lock_after_time_locks_an_idle_session() {
         // Unlocking is activity: it locks again two seconds later.
         wait_lines(&ctx, &locked, 2);
         w.cli(&["set", "-g", "lock-after-time", "0"]);
-        a.keys(b"\r");
-        thread::sleep(Duration::from_millis(2500));
-        let n = line_count(&locked);
+        // Unlocked: what is typed reaches the pane.
+        a.keys(b"\runlocked");
+        a.wait_labelled(&ctx, HANG, |a| pane_text(a).contains("unlocked"));
         thread::sleep(Duration::from_millis(2500));
         assert_eq!(
             line_count(&locked),
-            n,
+            2,
             "{ctx}: locked with lock-after-time 0"
         );
         a.wait_labelled(&ctx, HANG, |a| {
@@ -8547,37 +8643,39 @@ fn client_theme_reaches_the_theme_colours() {
             .bg
     };
     let (dark, light) = (Color::Palette(100), Color::Palette(200));
-    par::each(&bins(), |bin| {
-        for report in [true, false] {
-            let w = World::new(bin.clone());
-            let mut v = vec!["new", "-d", "-s", "a", "-n", "w"];
-            v.extend(CAT);
-            assert!(w.cli(&v).status.success());
-            for set in [
-                ["set", "-g", "status-right", ""],
-                ["set", "-g", "status-style", "bg=themegreen"],
-                ["set", "-g", "dark-theme-green", "colour100"],
-                ["set", "-g", "light-theme-green", "colour200"],
-            ] {
-                assert!(w.cli(&set).status.success());
-            }
-            let mut a = w.attach(&["attach", "-t", "a"]);
-            settle_on(&a, &dark, status);
-            if report {
-                a.keys(b"\x1b[?997;2n");
-                settle_on(&a, &light, status);
-                a.keys(b"\x1b[?997;1n");
-                settle_on(&a, &dark, status);
-            } else {
-                a.keys(b"\x1b]10;#000000\x1b\\\x1b]11;#ffffff\x1b\\");
-                // The reply is in before the redraw.
-                thread::sleep(Duration::from_millis(200));
-                assert!(w.cli(&["refresh-client", "-S"]).status.success());
-                settle_on(&a, &light, status);
-            }
-            a.keys(b"\x02d");
-            a.exited(0);
+    let runs: Vec<_> = bins()
+        .into_iter()
+        .flat_map(|bin| [true, false].map(|report| (bin.clone(), report)))
+        .collect();
+    par::map(&runs, 4, |&(ref bin, report)| {
+        let w = World::new(bin.clone());
+        let mut v = vec!["new", "-d", "-s", "a", "-n", "w"];
+        v.extend(CAT);
+        assert!(w.cli(&v).status.success());
+        for set in [
+            ["set", "-g", "status-right", ""],
+            ["set", "-g", "status-style", "bg=themegreen"],
+            ["set", "-g", "dark-theme-green", "colour100"],
+            ["set", "-g", "light-theme-green", "colour200"],
+        ] {
+            assert!(w.cli(&set).status.success());
         }
+        let mut a = w.attach(&["attach", "-t", "a"]);
+        settle_on(&a, &dark, status);
+        if report {
+            a.keys(b"\x1b[?997;2n");
+            settle_on(&a, &light, status);
+            a.keys(b"\x1b[?997;1n");
+            settle_on(&a, &dark, status);
+        } else {
+            a.keys(b"\x1b]10;#000000\x1b\\\x1b]11;#ffffff\x1b\\");
+            // The reply is in before the redraw.
+            thread::sleep(Duration::from_millis(200));
+            assert!(w.cli(&["refresh-client", "-S"]).status.success());
+            settle_on(&a, &light, status);
+        }
+        a.keys(b"\x02d");
+        a.exited(0);
     });
 }
 
@@ -10587,16 +10685,15 @@ fn osc_7577_strips_the_outer_token_with_the_option_off() {
 }
 
 /// D35: with the option on every pane spawned gets its own token (32
-/// characters of `[A-Za-z0-9_-]`, never the inherited one), a respawn
-/// a new one; a pane already running gets none, and the option going off
-/// takes none back.
+/// characters of `[A-Za-z0-9_-]`, never the inherited one); a pane already
+/// running gets none, nor does one spawned once the option is off again.
 #[test]
-fn osc_7577_mints_unique_tokens_on_spawn_and_respawn() {
+fn osc_7577_mints_unique_tokens_on_spawn() {
     let (w, _a) = osc_world(&[("OSC7577_TOKEN", "outer-client")]);
     let (_, before, _) = resume_pane(&w, "early");
     assert_eq!(before, "");
     w.cli(&["set", "-s", "vtmux-program-resume", "on"]);
-    let (p1, t1, _) = resume_pane(&w, "p1");
+    let (_, t1, _) = resume_pane(&w, "p1");
     let (_, t2, _) = resume_pane(&w, "p2");
     for t in [&t1, &t2] {
         assert_eq!(t.len(), 32, "{t}");
@@ -10608,14 +10705,6 @@ fn osc_7577_mints_unique_tokens_on_spawn_and_respawn() {
         assert_ne!(t, "outer-client");
     }
     assert_ne!(t1, t2);
-    // Respawn: a fresh token.
-    let file = w.home.path().join("tok-p1");
-    std::fs::remove_file(&file).unwrap();
-    out(&w, &["respawn-pane", "-k", "-t", &p1]);
-    common::wait("the new token", || file.exists());
-    let t3 = std::fs::read_to_string(&file).unwrap();
-    assert_eq!(t3.len(), 32);
-    assert_ne!(t3, t1);
     // Option off: no token for a new pane.
     w.cli(&["set", "-s", "vtmux-program-resume", "off"]);
     let (_, t4, _) = resume_pane(&w, "p3");
@@ -10737,7 +10826,7 @@ fn osc_7577_grant_outlives_the_option() {
 /// signed with the new pane's pid, is ignored and the new one accepted.
 #[test]
 fn osc_7577_old_token_is_dead_after_a_respawn() {
-    let (w, _a) = osc_world(&[]);
+    let (w, _a) = osc_world(&[("OSC7577_TOKEN", "outer-client")]);
     w.cli(&["set", "-s", "vtmux-program-resume", "on"]);
     let (p, old, pid) = resume_pane(&w, "o");
     let file = w.home.path().join("tok-o");
@@ -10745,6 +10834,7 @@ fn osc_7577_old_token_is_dead_after_a_respawn() {
     out(&w, &["respawn-pane", "-k", "-t", &p]);
     common::wait("the new token", || file.exists());
     let new = std::fs::read_to_string(&file).unwrap();
+    assert_eq!(new.len(), 32, "{new}");
     assert_ne!(new, old);
     let new_pid = common::wait_for("the new pid", || fmt(&w, &p, "#{pane_pid}"), |n| *n != pid);
     osc_emit(

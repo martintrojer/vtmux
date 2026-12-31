@@ -1471,7 +1471,8 @@ steps = [
             upgrade_every: None,
         };
         let mut runner = Runner::new(&bin, &sc, opts).unwrap();
-        runner.redraw_limit = Duration::from_secs(1);
+        // The redraw is held back for good, so only this limit ends the wait.
+        runner.redraw_limit = Duration::from_millis(300);
         runner
             .lose_redraw
             .borrow_mut()

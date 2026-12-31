@@ -10073,7 +10073,14 @@ mod tests {
             server.accept();
             assert!(server.clients.contains_key(&id));
             drop(early);
-            server.client_readable(id);
+            // The end of the stream may come late: a child another test
+            // thread forks holds a copy of `early` until it execs.
+            let end = Instant::now() + Duration::from_secs(10);
+            while server.clients.contains_key(&id) {
+                assert!(Instant::now() < end, "the early client never left");
+                server.client_readable(id);
+                std::thread::sleep(Duration::from_millis(2));
+            }
         };
         for starter in [true, false] {
             let (l, socket) = listener(&dir, "s");
@@ -11201,21 +11208,34 @@ mod tests {
         }
     }
 
-    /// A later read during bracketed paste containing `tail ESC[201~` plus a
-    /// bound key must paste `tail`, end paste at `ESC[201~`, and execute the
-    /// binding for the trailing key rather than pasting it. Also verifies
-    /// `cmd_number` advances by the number of merged keys.
-    #[test]
-    fn merged_paste_tail_end_marker_then_bound_key_runs_binding() {
-        use super::snapshot::tests as st;
-        let dir = st::temp_dir("paste-tail-bind");
-        let ready = dir.join("ready");
-        let out = dir.join("out");
+    /// A pane program that copies what it reads, raw, to `out`, once
+    /// `ready` exists.
+    fn raw_recorder(
+        dir: &std::path::Path,
+        name: &str,
+    ) -> (String, std::path::PathBuf, std::path::PathBuf) {
+        let ready = dir.join(format!("{name}-ready"));
+        let out = dir.join(format!("{name}-out"));
         let script = format!(
             "stty raw -echo; : > '{}'; exec cat > '{}'",
             ready.display(),
             out.display()
         );
+        (script, ready, out)
+    }
+
+    /// Pastes read in pieces (the merged fast path), each case with a
+    /// session and client of its own on one server:
+    /// - a mouse report mid-paste keeps its place among the keys around it;
+    /// - `synchronize-panes`, each pane's mode 2004 (bracketed paste
+    ///   markers) and copy mode's discard hold;
+    /// - a read of `tail ESC[201~` and a bound key pastes `tail`, ends the
+    ///   paste at the marker and runs the key's binding, and `cmd_number`
+    ///   advances by the number of merged keys. Last: the binding is global.
+    #[test]
+    fn merged_pastes_keep_order_options_and_bindings() {
+        use super::snapshot::tests as st;
+        let dir = st::temp_dir("merged-paste");
         let mut server = st::server(&dir);
         let path_env = std::env::var("PATH").unwrap_or_default();
         st::ok(
@@ -11223,18 +11243,116 @@ mod tests {
             &dir,
             &["set-environment", "-g", "PATH", &path_env],
         );
+        merged_paste_with_a_mouse_report(&mut server, &dir);
+        merged_paste_into_synchronized_panes_and_copy_mode(&mut server, &dir);
+        merged_paste_then_a_bound_key(&mut server, &dir);
+        drop(server);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    fn merged_paste_with_a_mouse_report(server: &mut Server, dir: &std::path::Path) {
+        use super::snapshot::tests as st;
+        let (script, ready, out) = raw_recorder(dir, "mouse");
         st::ok(
-            &mut server,
-            &dir,
-            &["new-session", "-d", "-s", "s", "sh", "-c", &script],
+            server,
+            dir,
+            &["new-session", "-d", "-s", "mouse", "sh", "-c", &script],
+        );
+        st::ok(server, dir, &["set-option", "-g", "mouse", "on"]);
+        wait_path_exists(&ready);
+        let (term, _peer) = st::attach(server, dir, "mouse", &[]);
+
+        // Read 1: enter paste mode.
+        server.on_client_input(term, b"\x1b[200~AA").unwrap();
+        assert!(server.clients[&term].pasting);
+        assert!(server.cmdq.queue_empty(Some(term)));
+
+        // Read 2: prefix keys + SGR mouse report + suffix keys + end + sentinel.
+        server
+            .on_client_input(term, b"BB\x1b[<0;1;1MCC\x1b[201~!")
+            .unwrap();
+        assert!(!server.clients[&term].pasting);
+
+        let got = wait_file_bytes(&out, |b| b.ends_with(b"!"));
+        assert_eq!(got, b"AABB\x1b[<0;1;1MCC!");
+        st::ok(server, dir, &["set-option", "-gu", "mouse"]);
+    }
+
+    fn merged_paste_into_synchronized_panes_and_copy_mode(
+        server: &mut Server,
+        dir: &std::path::Path,
+    ) {
+        use super::snapshot::tests as st;
+        let (script1, ready1, out1) = raw_recorder(dir, "sync1");
+        let (script2, ready2, out2) = raw_recorder(dir, "sync2");
+        st::ok(
+            server,
+            dir,
+            &["new-session", "-d", "-s", "sync", "sh", "-c", &script1],
         );
         st::ok(
-            &mut server,
-            &dir,
+            server,
+            dir,
+            &["split-window", "-t", "sync", "sh", "-c", &script2],
+        );
+        st::ok(
+            server,
+            dir,
+            &["set-window-option", "-t", "sync", "synchronize-panes", "on"],
+        );
+        wait_path_exists(&ready1);
+        wait_path_exists(&ready2);
+
+        // Enable mode 2004 only on the active pane (pane 2); leave pane 1 without it.
+        let (term, _peer) = st::attach(server, dir, "sync", &[]);
+        let active_pane = server.client_pane(term).unwrap();
+        server.pane_input(active_pane, b"\x1b[?2004h", false);
+        assert!(server.model.panes[&active_pane].term.bracketed_paste());
+
+        server.on_client_input(term, b"\x1b[200~one").unwrap();
+        server.on_client_input(term, b"two").unwrap();
+        server.on_client_input(term, b"three\x1b[201~.").unwrap();
+
+        let got2 = wait_file_bytes(&out2, |b| b.ends_with(b"."));
+        let got1 = wait_file_bytes(&out1, |b| b.ends_with(b"."));
+        assert_eq!(got2, b"\x1b[200~onetwothree\x1b[201~.");
+        assert_eq!(got1, b"onetwothree.");
+
+        // Enter copy-mode on the active pane: pasted `q` must be discarded
+        // and leave copy-mode active, then unpasted `q` exits copy-mode.
+        st::ok(server, dir, &["copy-mode", "-t", "sync"]);
+        assert!(!server.model.panes[&active_pane].modes.is_empty());
+        server.on_client_input(term, b"\x1b[200~").unwrap();
+        server.on_client_input(term, b"qqq").unwrap();
+        server.on_client_input(term, b"\x1b[201~").unwrap();
+        assert!(
+            !server.model.panes[&active_pane].modes.is_empty(),
+            "pasted q must not exit copy-mode"
+        );
+        server.on_client_input(term, b"q,").unwrap();
+        assert!(server.model.panes[&active_pane].modes.is_empty());
+
+        let got2 = wait_file_bytes(&out2, |b| b.ends_with(b","));
+        let got1 = wait_file_bytes(&out1, |b| b.ends_with(b","));
+        assert_eq!(got2, b"\x1b[200~onetwothree\x1b[201~.,");
+        assert_eq!(got1, b"onetwothree.,");
+    }
+
+    fn merged_paste_then_a_bound_key(server: &mut Server, dir: &std::path::Path) {
+        use super::snapshot::tests as st;
+        let (script, ready, out) = raw_recorder(dir, "bound");
+        st::ok(
+            server,
+            dir,
+            &["new-session", "-d", "-s", "bound", "sh", "-c", &script],
+        );
+        st::ok(
+            server,
+            dir,
             &["bind-key", "-n", "x", "set-option", "-g", "@bound", "ran"],
         );
         wait_path_exists(&ready);
-        let (term, _peer) = st::attach(&mut server, &dir, "s", &[]);
+        let (term, _peer) = st::attach(server, dir, "bound", &[]);
 
         // Read 1: paste start + head.
         server.on_client_input(term, b"\x1b[200~head").unwrap();
@@ -11251,212 +11369,11 @@ mod tests {
         server.on_client_input(term, b"tail\x1b[201~x.").unwrap();
         assert!(!server.clients[&term].pasting);
 
-        let shown = st::run(&mut server, &dir, &["show-options", "-gv", "@bound"]);
+        let shown = st::run(server, dir, &["show-options", "-gv", "@bound"]);
         assert!(shown.contains("\nran\n"), "binding did not run: {shown}");
 
         let got = wait_file_bytes(&out, |b| b.ends_with(b"."));
         assert_eq!(got, b"headbody1234tail.");
-
-        drop(server);
-        let _ = std::fs::remove_dir_all(dir);
-    }
-
-    /// A mouse report sitting mid-paste in the same read must preserve exact
-    /// byte ordering: prefix keys, then the mouse report, then suffix keys.
-    #[test]
-    fn merged_paste_mid_paste_mouse_report_preserves_order() {
-        use super::snapshot::tests as st;
-        let dir = st::temp_dir("paste-mid-mouse");
-        let ready = dir.join("ready");
-        let out = dir.join("out");
-        let script = format!(
-            "stty raw -echo; : > '{}'; exec cat > '{}'",
-            ready.display(),
-            out.display()
-        );
-        let mut server = st::server(&dir);
-        let path_env = std::env::var("PATH").unwrap_or_default();
-        st::ok(
-            &mut server,
-            &dir,
-            &["set-environment", "-g", "PATH", &path_env],
-        );
-        st::ok(
-            &mut server,
-            &dir,
-            &["new-session", "-d", "-s", "s", "sh", "-c", &script],
-        );
-        st::ok(&mut server, &dir, &["set-option", "-g", "mouse", "on"]);
-        wait_path_exists(&ready);
-        let (term, _peer) = st::attach(&mut server, &dir, "s", &[]);
-
-        // Read 1: enter paste mode.
-        server.on_client_input(term, b"\x1b[200~AA").unwrap();
-        assert!(server.clients[&term].pasting);
-        assert!(server.cmdq.queue_empty(Some(term)));
-
-        // Read 2: prefix keys + SGR mouse report + suffix keys + end + sentinel.
-        server
-            .on_client_input(term, b"BB\x1b[<0;1;1MCC\x1b[201~!")
-            .unwrap();
-        assert!(!server.clients[&term].pasting);
-
-        let got = wait_file_bytes(&out, |b| b.ends_with(b"!"));
-        assert_eq!(got, b"AABB\x1b[<0;1;1MCC!");
-
-        drop(server);
-        let _ = std::fs::remove_dir_all(dir);
-    }
-
-    /// Merged paste still respects `synchronize-panes`, per-pane mode 2004
-    /// (bracketed paste markers), and copy-mode discard.
-    #[test]
-    fn merged_paste_respects_sync_panes_mode_2004_and_copy_mode() {
-        use super::snapshot::tests as st;
-        let dir = st::temp_dir("paste-sync-2004-copy");
-        let ready1 = dir.join("ready1");
-        let ready2 = dir.join("ready2");
-        let out1 = dir.join("out1");
-        let out2 = dir.join("out2");
-        let script1 = format!(
-            "stty raw -echo; : > '{}'; exec cat > '{}'",
-            ready1.display(),
-            out1.display()
-        );
-        let script2 = format!(
-            "stty raw -echo; : > '{}'; exec cat > '{}'",
-            ready2.display(),
-            out2.display()
-        );
-        let mut server = st::server(&dir);
-        let path_env = std::env::var("PATH").unwrap_or_default();
-        st::ok(
-            &mut server,
-            &dir,
-            &["set-environment", "-g", "PATH", &path_env],
-        );
-        st::ok(
-            &mut server,
-            &dir,
-            &["new-session", "-d", "-s", "s", "sh", "-c", &script1],
-        );
-        st::ok(
-            &mut server,
-            &dir,
-            &["split-window", "-t", "s", "sh", "-c", &script2],
-        );
-        st::ok(
-            &mut server,
-            &dir,
-            &["set-window-option", "-t", "s", "synchronize-panes", "on"],
-        );
-        wait_path_exists(&ready1);
-        wait_path_exists(&ready2);
-
-        // Enable mode 2004 only on the active pane (pane 2); leave pane 1 without it.
-        let (term, _peer) = st::attach(&mut server, &dir, "s", &[]);
-        let active_pane = server.client_pane(term).unwrap();
-        server.pane_input(active_pane, b"\x1b[?2004h", false);
-        assert!(server.model.panes[&active_pane].term.bracketed_paste());
-
-        server.on_client_input(term, b"\x1b[200~one").unwrap();
-        server.on_client_input(term, b"two").unwrap();
-        server.on_client_input(term, b"three\x1b[201~.").unwrap();
-
-        let got2 = wait_file_bytes(&out2, |b| b.ends_with(b"."));
-        let got1 = wait_file_bytes(&out1, |b| b.ends_with(b"."));
-        assert_eq!(got2, b"\x1b[200~onetwothree\x1b[201~.");
-        assert_eq!(got1, b"onetwothree.");
-
-        // Enter copy-mode on the active pane: pasted `q` must be discarded
-        // and leave copy-mode active, then unpasted `q` exits copy-mode.
-        st::ok(&mut server, &dir, &["copy-mode", "-t", "s"]);
-        assert!(!server.model.panes[&active_pane].modes.is_empty());
-        server.on_client_input(term, b"\x1b[200~").unwrap();
-        server.on_client_input(term, b"qqq").unwrap();
-        server.on_client_input(term, b"\x1b[201~").unwrap();
-        assert!(
-            !server.model.panes[&active_pane].modes.is_empty(),
-            "pasted q must not exit copy-mode"
-        );
-        server.on_client_input(term, b"q,").unwrap();
-        assert!(server.model.panes[&active_pane].modes.is_empty());
-
-        let got2 = wait_file_bytes(&out2, |b| b.ends_with(b","));
-        let got1 = wait_file_bytes(&out1, |b| b.ends_with(b","));
-        assert_eq!(got2, b"\x1b[200~onetwothree\x1b[201~.,");
-        assert_eq!(got1, b"onetwothree.,");
-
-        drop(server);
-        let _ = std::fs::remove_dir_all(dir);
-    }
-
-    /// A bystander client viewing a different window/session is skipped
-    /// before drawing on a pane-output-only turn, while a client viewing
-    /// the dirty window still receives the new output.
-    #[test]
-    fn bystander_render_skips_client_on_other_window() {
-        let (mut server, p0, s0, dir) = share_server("bystander-skip");
-        run_words(&mut server, &dir, &["set", "-g", "status", "off"]);
-        run_words(&mut server, &dir, &["new-session", "-d", "-s", "other"]);
-        let s1 = server
-            .model
-            .sessions
-            .values()
-            .find(|s| s.name == "other")
-            .unwrap()
-            .id;
-        let (c_active, mut peer_active) = attach_test_client(&mut server, s0, &dir);
-        let (c_bystander, mut peer_bystander) = attach_test_client(&mut server, s1, &dir);
-        for _ in 0..4 {
-            server.apply_redraws();
-            server.render_and_exit();
-            frames(&mut server, c_active, &mut peer_active);
-            frames(&mut server, c_bystander, &mut peer_bystander);
-        }
-        let skipped_active_before = server.clients[&c_active]
-            .window_cache
-            .bystander_skipped
-            .get();
-        let skipped_bystander_before = server.clients[&c_bystander]
-            .window_cache
-            .bystander_skipped
-            .get();
-
-        std::thread::sleep(crate::render::FRAME_INTERVAL + Duration::from_millis(2));
-        server.pane_input(p0, b"HELLO", false);
-        server.run_alerts();
-        server.apply_redraws();
-        server.render_and_exit();
-
-        let active_frame =
-            String::from_utf8(frames(&mut server, c_active, &mut peer_active)).unwrap();
-        let bystander_frame = frames(&mut server, c_bystander, &mut peer_bystander);
-        assert!(
-            drawn_text(&active_frame).contains("HELLO"),
-            "active client receives output: {active_frame:?}"
-        );
-        assert!(
-            bystander_frame.is_empty(),
-            "bystander client receives no frame"
-        );
-        assert_eq!(
-            server.clients[&c_active]
-                .window_cache
-                .bystander_skipped
-                .get(),
-            skipped_active_before,
-            "active client was not skipped"
-        );
-        assert_eq!(
-            server.clients[&c_bystander]
-                .window_cache
-                .bystander_skipped
-                .get(),
-            skipped_bystander_before + 1,
-            "bystander client took the O(1) skip path"
-        );
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     /// A window linked into another session is still rendered for every

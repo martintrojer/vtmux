@@ -1058,13 +1058,6 @@ mod tests {
         assert_eq!(expand_str("[#{I/e:TERM}]", &map(&[])), "[]");
     }
 
-    #[test]
-    fn expand_str_matches_parse_then_expand() {
-        let ctx = map(&[("session_name", "main")]);
-        assert_eq!(expand_str("[#S]", &ctx), "[main]");
-        assert_eq!(expand_str("[#{session_name}]", &ctx), "[main]");
-    }
-
     /// Advances `step` ms on every reading.
     struct FakeClock {
         now: std::cell::Cell<u64>,

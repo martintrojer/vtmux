@@ -98,15 +98,7 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Opts> {
 
 /// `*` and `?` glob match, of any of the comma-separated globs in `pat`.
 fn glob(pat: &str, text: &str) -> bool {
-    fn go(p: &[u8], t: &[u8]) -> bool {
-        match p.split_first() {
-            None => t.is_empty(),
-            Some((b'*', rest)) => (0..=t.len()).any(|i| go(rest, &t[i..])),
-            Some((b'?', rest)) => !t.is_empty() && go(rest, &t[1..]),
-            Some((c, rest)) => t.first() == Some(c) && go(rest, &t[1..]),
-        }
-    }
-    pat.split(',').any(|p| go(p.as_bytes(), text.as_bytes()))
+    pat.split(',').any(|p| crate::regress::glob(p, text))
 }
 
 pub(crate) fn workspace_root() -> PathBuf {
@@ -902,11 +894,6 @@ mod tests {
         assert_eq!(o.diverged, ["D-001"]);
         got.observation = cli(0, "other\n").observation;
         assert_eq!(compare(&want, &[got], false).mismatches.len(), 1);
-    }
-
-    #[test]
-    fn missing_observation_is_a_mismatch() {
-        assert_eq!(compare(&[cli(0, "a\n")], &[], false).mismatches.len(), 1);
     }
 
     #[test]

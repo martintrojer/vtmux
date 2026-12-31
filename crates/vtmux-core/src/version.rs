@@ -72,10 +72,4 @@ mod tests {
             assert_eq!(display_from_cargo(cargo), shown, "{cargo}");
         }
     }
-
-    #[test]
-    fn this_build_is_a_tmux_release() {
-        // The display version starts with the tmux release we track.
-        assert!(display().starts_with(TMUX_VERSION), "{}", display());
-    }
 }

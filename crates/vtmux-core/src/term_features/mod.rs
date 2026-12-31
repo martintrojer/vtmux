@@ -1283,7 +1283,8 @@ mod selection_tests {
     }
 
     /// `Spb` comes with the `progressbar` feature (tty-features.c:373-375)
-    /// or an override, and goes with `Spb@`.
+    /// or an override, and goes with `Spb@`. The `ghostty` terminal (its
+    /// XTVERSION reply) has the feature (tty-features.c:648-659).
     #[test]
     fn set_progress_bar_is_spb_with_two_numbers() {
         let open = |features: &[&str], overrides: &[&str]| {
@@ -1318,16 +1319,13 @@ mod selection_tests {
         assert_eq!(overridden.set_progress_bar(2, 30).unwrap(), b"<30|2%>");
         let removed = open(&["xterm*:progressbar"], &["xterm*:Spb@"]);
         assert!(removed.set_progress_bar(1, 50).is_none());
-    }
-
-    /// The `ghostty` terminal (its XTVERSION reply) has the feature
-    /// (tty-features.c:648-659).
-    #[test]
-    fn ghostty_gets_the_progress_bar() {
-        let mut term = Term::open("xterm-ghostty", &[], None, &[], &[]).unwrap();
-        assert!(term.set_progress_bar(1, 1).is_none());
-        term.extended_device_attributes("ghostty 1.2.3");
-        assert_eq!(term.set_progress_bar(1, 1).unwrap(), b"\x1b]9;4;1;1\x1b\\");
+        let mut ghostty = Term::open("xterm-ghostty", &[], None, &[], &[]).unwrap();
+        assert!(ghostty.set_progress_bar(1, 1).is_none());
+        ghostty.extended_device_attributes("ghostty 1.2.3");
+        assert_eq!(
+            ghostty.set_progress_bar(1, 1).unwrap(),
+            b"\x1b]9;4;1;1\x1b\\"
+        );
     }
 }
 

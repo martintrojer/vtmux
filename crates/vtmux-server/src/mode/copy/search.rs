@@ -2400,6 +2400,9 @@ mod tests {
     #[test]
     fn counting_from_text_agrees_with_counting_cells() {
         let (t, fast_lines) = mixed(12);
+        // Every plain, coloured and accented line out of view (the pane
+        // shows the last six).
+        let floor = fast_lines * 12 - 6;
         let mut taken = 0;
         for (command, pattern) in [
             ("search-backward-text", "some"),
@@ -2414,6 +2417,7 @@ mod tests {
             ("search-backward-text", "\u{e9}t"),
             ("search-backward-text", "\u{4e2d}"),
             ("search-backward-text", "\u{4e2d}\u{6587} wide"),
+            ("search-backward-text", "caf\u{e9} au"),
             ("search-backward-text", "\t"),
             ("search-backward-text", "tab\there"),
             ("search-forward-text", "\u{e9} au"),
@@ -2443,10 +2447,14 @@ mod tests {
             assert_eq!(got_at, want_at, "{command} {pattern}: where it jumped");
             assert!(want.is_some_and(|(c, more)| c >= 0 && !more), "{want:?}");
             taken = taken.max(n);
+            // Each of these takes them all from the text.
+            if command == "search-backward-text"
+                && ["\u{e9}", "\u{4e2d}", "caf\u{e9} au", "\t"].contains(&pattern)
+            {
+                assert!(n >= floor, "{pattern:?}: {n} lines from text");
+            }
         }
-        // Every plain, coloured and accented line out of view was counted
-        // from its text (the pane shows the last six).
-        assert!(taken >= fast_lines * 12 - 6, "{taken}");
+        assert!(taken >= floor, "{taken}");
     }
 
     /// Random styled lines on a pane `cols` wide, most of them characters
@@ -2630,17 +2638,11 @@ mod tests {
     /// A plain pattern with a character past ASCII (task
     /// `low_history_bytes_width_search_nonascii`: over 100000 ASCII lines it
     /// counted nothing after the 200 ms, where tmux counts in 0.12 s): the
-    /// ASCII lines are counted none from their text and passed by the jump
-    /// without being read, and the lines it can match are still found.
+    /// jump passes the ASCII lines without reading them, and the lines it can
+    /// match are still found. (`counting_from_text_agrees_with_counting_cells`
+    /// has the count.)
     #[test]
     fn a_pattern_past_ascii_skips_ascii_lines_unread() {
-        let (t, fast_lines) = mixed(12);
-        for pattern in ["\u{e9}", "\u{4e2d}", "caf\u{e9} au", "\t"] {
-            let (want, _, _) = count(&t, "search-backward-text", pattern, true);
-            let (got, n, _) = count(&t, "search-backward-text", pattern, false);
-            assert_eq!(got, want, "{pattern:?}");
-            assert!(n >= fast_lines * 12 - 6, "{pattern:?}: {n} lines from text");
-        }
         let mut t = PaneTerm::new(40, 4, 1000);
         for i in 0..500 {
             let line = if i == 123 {
@@ -3887,12 +3889,12 @@ mod tests {
     fn long_wrapped_fallbacks_match_per_row_reference() {
         let env = test_env(true, true);
 
-        // 1. Regex fallback: 20 cols x 120 wrapped rows = 2,400 cells > SEARCH_MAX_LINE.
+        // 1. Regex fallback: 20 cols x 101 wrapped rows = 2,020 cells > SEARCH_MAX_LINE.
         let mut t_re = PaneTerm::new(20, 4, 300);
-        let mut long_re = "a".repeat(20 * 119);
+        let mut long_re = "a".repeat(20 * 101);
         long_re.replace_range(5..8, "xbb");
         long_re.replace_range(1200..1204, "xccc");
-        long_re.replace_range(2350..2354, "xddd");
+        long_re.replace_range(2010..2014, "xddd");
         t_re.feed(long_re.as_bytes());
         t_re.feed(b"\r\n");
         for (cmd, pat) in [
@@ -3904,12 +3906,12 @@ mod tests {
             assert_matches_per_row_reference(&t_re, &env, &[], cmd, pat, "long regex fallback");
         }
 
-        // 2. Non-plain literal fallback: 10 cols x 270 wrapped rows with wide
+        // 2. Non-plain literal fallback: 10 cols x 260 wrapped rows with wide
         //    chars & tabs (> SEARCH_NON_PLAIN_BATCH_ROWS = 256).
         let mut t_np = PaneTerm::new(10, 4, 400);
         let mut long_np = String::new();
-        for i in 0..270 {
-            if i == 10 || i == 260 {
+        for i in 0..260 {
+            if i == 10 || i == 250 {
                 long_np.push_str("\u{4e2d}aa\tbb");
             } else {
                 long_np.push_str("cccccccc\u{4e2d}");

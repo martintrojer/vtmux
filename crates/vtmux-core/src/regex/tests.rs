@@ -128,10 +128,13 @@ fn regex_long_texts_match_like_glibc() {
     }
 }
 
-/// 100k-character texts: each search must finish in well under a second
-/// even in a debug build (no work cap applies to these patterns).
+/// 100k-character texts, which no work cap bounds for these patterns: a
+/// search takes a few milliseconds in a debug build, and one that starts
+/// over at each character would take minutes. The limit lies between, far
+/// from both, so a loaded host does not reach it.
 #[test]
 fn regex_without_backreferences_is_linear() {
+    const LIMIT: std::time::Duration = std::time::Duration::from_secs(1);
     let digits = "1".repeat(100_000);
     let pairs = "x".repeat(50_000) + "," + &"y".repeat(50_000);
     let cases: [(&str, String, Option<Captures>); 5] = [
@@ -163,16 +166,10 @@ fn regex_without_backreferences_is_linear() {
         let found = regex.find(&text).unwrap().map(|m| m.captures);
         let elapsed = started.elapsed();
         assert_eq!(found, expected, "{pattern}");
-        assert!(
-            elapsed < std::time::Duration::from_secs(1),
-            "{pattern}: {elapsed:?}"
-        );
+        assert!(elapsed < LIMIT, "{pattern}: {elapsed:?}");
         let started = std::time::Instant::now();
         assert_eq!(regex.is_match(&text), Ok(expected.is_some()), "{pattern}");
-        assert!(
-            started.elapsed() < std::time::Duration::from_secs(1),
-            "{pattern}"
-        );
+        assert!(started.elapsed() < LIMIT, "{pattern}");
     }
 }
 
