@@ -7,7 +7,7 @@ use vtmux_core::cmd::{Args, CmdError};
 use vtmux_core::error::EdgeError;
 
 use super::Item;
-use super::detach_client::target_client;
+use super::command_prompt::target_client;
 use crate::server::Server;
 use crate::target::Found;
 
@@ -22,7 +22,7 @@ pub fn exec(
         "lock-server" => server.lock_server(),
         "lock-session" => server.lock_session(found.session.ok_or(EdgeError::NoCurrentTarget)?),
         _ => {
-            let tc = target_client(server, item, args)?;
+            let tc = target_client(server, item, args.value('t'))?;
             server.lock_client(tc);
         }
     }

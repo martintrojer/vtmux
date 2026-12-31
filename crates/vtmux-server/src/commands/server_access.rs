@@ -15,12 +15,7 @@ fn error(message: String) -> CmdError {
     EdgeError::Message(message).into()
 }
 
-pub fn exec(
-    server: &mut Server,
-    item: &mut Item,
-    args: &Args,
-    _found: Found,
-) -> Result<(), CmdError> {
+pub fn exec(server: &mut Server, item: &mut Item, args: &Args) -> Result<(), CmdError> {
     if args.flag('l') {
         list(server, item);
         return Ok(());

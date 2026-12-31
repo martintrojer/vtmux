@@ -11,7 +11,7 @@
 //! guard closes (control.c `control_notify_write`, `control_write_guard`).
 
 use std::collections::BTreeMap;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 use vtmux_core::cmd::{self, ParseOpts};
 use vtmux_core::ids::{PaneId, SessionId, WindowId};
@@ -322,12 +322,6 @@ fn escape_output(mut line: Vec<u8>, data: &[u8]) -> Vec<u8> {
     line
 }
 
-fn now_epoch() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(0))
-}
-
 impl Server {
     /// The control clients, in client order.
     fn control_ids(&self) -> Vec<ClientId> {
@@ -574,7 +568,7 @@ impl Server {
         self.cmd_number = self.cmd_number.wrapping_add(1);
         let flags = item.control?;
         let g = Guard {
-            time: now_epoch(),
+            time: crate::model::now_epoch(),
             number: self.cmd_number,
             flags,
         };
@@ -820,9 +814,7 @@ impl Server {
         // none of the others.
         if self.shutdown {
             for id in self.control_ids() {
-                if let Some(cs) = self.control_mut(id) {
-                    cs.exit.get_or_insert(Exit::Shutdown);
-                }
+                self.control_mark_shutdown(id);
             }
         }
         for id in self.control_ids() {

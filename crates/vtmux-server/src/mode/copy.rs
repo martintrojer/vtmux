@@ -1,8 +1,6 @@
 //! Copy mode (window-copy.c): a scrollable view of a pane's history and
 //! screen with its own cursor and selection, over a copy of the pane's grid
 //! taken on entry ([`Grid`]).
-//!
-//! Drawing line numbers is not here yet.
 
 mod search;
 
@@ -1853,7 +1851,7 @@ impl CopyMode {
         }
         // window-copy.c:5939-5946: the selection is clear of the line
         // numbers' gutter and its columns are where the text is drawn.
-        let clipx = self.line_number_width(env).min(self.sx - 1);
+        let clipx = self.number_width(env.line_numbers).min(self.sx - 1);
         let (sx, ex) = if self.line_numbers_active(env.line_numbers) {
             (self.cursor_offset(env, sx), self.cursor_offset(env, ex))
         } else {
@@ -2140,12 +2138,8 @@ impl CopyMode {
 
     // --- the mouse --------------------------------------------------------
 
-    /// `window_copy_line_number_width`: the columns line numbers take.
-    fn line_number_width(&self, env: &Env) -> usize {
-        self.number_width(env.line_numbers)
-    }
-
-    /// [`Self::line_number_width`] under `copy-mode-line-numbers` `option`.
+    /// `window_copy_line_number_width`: the columns line numbers take under
+    /// `copy-mode-line-numbers` `option`.
     fn number_width(&self, option: i64) -> usize {
         if !self.line_numbers_active(option) {
             return 0;
@@ -2162,7 +2156,7 @@ impl CopyMode {
     /// `window_copy_cursor_unoffset`: screen column `vx` as a column of the
     /// text, past the line numbers.
     fn cursor_unoffset(&self, env: &Env, vx: usize) -> usize {
-        let width = self.line_number_width(env);
+        let width = self.number_width(env.line_numbers);
         if width == 0 {
             return vx;
         }
@@ -2176,7 +2170,7 @@ impl CopyMode {
 
     /// `window_copy_cursor_offset`: text column `cx` on screen.
     fn cursor_offset(&self, env: &Env, cx: usize) -> usize {
-        self.offset_by(self.line_number_width(env), cx)
+        self.offset_by(self.number_width(env.line_numbers), cx)
     }
 
     /// [`Self::cursor_offset`] past a gutter `width` columns wide.
@@ -3986,7 +3980,6 @@ mod selection_tests {
         }
     }
 
-    /// A rectangle takes the same columns of every line.
     /// `window_copy_write_line`: the gutter of relative numbers, the text
     /// after it, the selection in screen columns clear of the gutter and
     /// the cursor past it.
@@ -4111,6 +4104,7 @@ mod selection_tests {
         );
     }
 
+    /// A rectangle takes the same columns of every line.
     #[test]
     fn rectangle_copies_columns() {
         let e = env(true);

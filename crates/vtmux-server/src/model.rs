@@ -86,8 +86,6 @@ impl Session {
     }
 }
 
-/// A zoomed window: the full layout is kept aside while the zoomed pane
-/// fills the window (`w->saved_layout_root`, window.c `window_zoom`).
 /// `PANE_LINES_NONE`: the `none` choice of `pane-border-lines`.
 pub const LINES_NONE: i64 = 6;
 
@@ -100,6 +98,8 @@ pub fn cell_pixels((x, y): (u32, u32)) -> (u32, u32) {
     (if x == 0 { 16 } else { x }, if y == 0 { 32 } else { y })
 }
 
+/// A zoomed window: the full layout is kept aside while the zoomed pane
+/// fills the window (`w->saved_layout_root`, window.c `window_zoom`).
 #[derive(Debug)]
 pub struct Zoom {
     pub pane: PaneId,
@@ -466,13 +466,13 @@ pub struct Model {
     /// output is frozen under a message; cleared once every client drew
     /// (server-client.c:1929-1940).
     pub(crate) redraw_panes: std::collections::BTreeSet<PaneId>,
-    /// The server's own info and environment, which a drawing made inside
-    /// the model (`display-panes-format`) expands formats with. Set by
-    /// the server; `#{current_file}` is empty there.
     /// The cell each pane has while `rotate-window` is still giving the
     /// panes theirs (`wp->layout_cell`, which the layout's leaves do not
     /// say yet); `pane_unzoomed_*` read it.
     pub(crate) moving_cells: Option<BTreeMap<PaneId, Path>>,
+    /// The server's own info and environment, which a drawing made inside
+    /// the model (`display-panes-format`) expands formats with. Set by
+    /// the server; `#{current_file}` is empty there.
     pub(crate) format_base:
         Option<std::rc::Rc<(crate::format_ctx::ServerInfo, crate::environ::Environ)>>,
     /// Events fired since the sinks last heard ([`crate::events`]).
@@ -750,6 +750,15 @@ impl Model {
             Some(m) => m.key_mode(),
             None => pane.term.key_mode(),
         })
+    }
+
+    /// An option as seen from `tree`, as unformatted text; empty when unset.
+    #[must_use]
+    pub(crate) fn option_text(&self, tree: TreeId, name: &str) -> String {
+        self.options
+            .get(tree, name)
+            .map(|e| e.value.to_text(e.def, None, false))
+            .unwrap_or_default()
     }
 
     /// A number-valued option as seen from `tree`.

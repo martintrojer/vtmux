@@ -102,8 +102,31 @@ struct Answer {
     exit: Option<i32>,
 }
 
-/// The loop's upgrade turn at `at`, again while a dry run runs (at most
-/// 20 s).
+/// An 80x24 xterm on the tty `name`.
+fn xterm(name: impl Into<String>) -> vtmux_core::protocol::TtyInfo {
+    vtmux_core::protocol::TtyInfo {
+        name: name.into(),
+        term: "xterm-256color".into(),
+        cols: 80,
+        rows: 24,
+        features: Vec::new(),
+    }
+}
+
+/// The frame a client sends for typed `bytes`.
+fn input(bytes: &[u8]) -> Vec<u8> {
+    use vtmux_core::protocol::{ClientMsg, encode};
+    encode(&ClientMsg::Input(bytes.to_vec())).unwrap()
+}
+
+/// The snapshot's record of client `id`.
+fn client_of(s: &snap::Snapshot, id: ClientId) -> &snap::Client {
+    s.clients
+        .iter()
+        .find(|c| usize::try_from(c.id) == Ok(id.0))
+        .unwrap()
+}
+
 /// Runs upgrade turns and the command queue until an exec has been
 /// recorded, or 20 s: a fixed number of rounds was too few on a loaded CI
 /// runner (the key binding, the dry run and the exec each take a round).
@@ -116,6 +139,8 @@ fn until_exec(server: &mut Server) {
     }
 }
 
+/// The loop's upgrade turn at `at`, again while a dry run runs (at most
+/// 20 s).
 fn turns(server: &mut Server, at: Instant) {
     let end = Instant::now() + std::time::Duration::from_secs(20);
     loop {
@@ -619,14 +644,7 @@ fn keys_given_back_stay_ahead_of_bytes_the_decoder_holds() {
     until_exec(&mut server);
     let exec = execs().pop().expect("the upgrade was not refused");
     let s = snap::decode(&exec.bytes).unwrap();
-    let client = s
-        .clients
-        .iter()
-        .find(|c| usize::try_from(c.id) == Ok(term.0))
-        .unwrap();
-    let input = |b: &[u8]| {
-        vtmux_core::protocol::encode(&vtmux_core::protocol::ClientMsg::Input(b.to_vec())).unwrap()
-    };
+    let client = client_of(&s, term);
     // A frame for each key, decoded again as that key (`GivenBack`).
     assert_eq!(
         client.inbuf,
@@ -652,14 +670,8 @@ fn a_lone_held_escape_is_carried_across_the_exec() {
     until_exec(&mut server);
     let exec = execs().pop().expect("the upgrade was not refused");
     let s = snap::decode(&exec.bytes).unwrap();
-    let client = s
-        .clients
-        .iter()
-        .find(|c| usize::try_from(c.id) == Ok(term.0))
-        .unwrap();
-    let input =
-        vtmux_core::protocol::encode(&vtmux_core::protocol::ClientMsg::Input(b"\x1b".to_vec()))
-            .unwrap();
+    let client = client_of(&s, term);
+    let input = input(b"\x1b");
     assert_eq!(client.inbuf, input);
     drop(server);
     std::fs::remove_dir_all(dir).unwrap();
@@ -1000,13 +1012,7 @@ fn attach_as(
     let mut h = st::hello(
         &["attach-session", "-t", session],
         dir,
-        Some(vtmux_core::protocol::TtyInfo {
-            name: tty.into(),
-            term: "xterm-256color".into(),
-            cols: 80,
-            rows: 24,
-            features: Vec::new(),
-        }),
+        Some(xterm(tty)),
         ControlMode::None,
     );
     h.ext.follows_upgrade = follows;
@@ -1182,13 +1188,7 @@ fn only_a_client_that_knows_it_is_told_to_keep_its_terminal_raw() {
     let mut h = st::hello(
         &["attach-session", "-t", "a"],
         &dir,
-        Some(vtmux_core::protocol::TtyInfo {
-            name: "/dev/n".into(),
-            term: "xterm-256color".into(),
-            cols: 80,
-            rows: 24,
-            features: Vec::new(),
-        }),
+        Some(xterm("/dev/n")),
         ControlMode::None,
     );
     h.ext.follows_upgrade = true;
@@ -1287,18 +1287,7 @@ fn a_re_attach_rebinds_the_record_and_fires_nothing() {
     server.redraw_client(f);
     server.render_clients();
 
-    let mut h = st::hello(
-        &[],
-        &dir,
-        Some(vtmux_core::protocol::TtyInfo {
-            name: "/dev/f".into(),
-            term: "xterm-256color".into(),
-            cols: 80,
-            rows: 24,
-            features: Vec::new(),
-        }),
-        ControlMode::None,
-    );
+    let mut h = st::hello(&[], &dir, Some(xterm("/dev/f")), ControlMode::None);
     h.ext.follows_upgrade = true;
     h.ext.reattach = Some(token.clone());
     let (new, mut peer) = st::connect(&mut server, h.clone());
@@ -1383,18 +1372,7 @@ fn a_re_attach_without_a_cell_size_asks_the_terminal() {
         let token = notices(&mut server, f, &mut f_peer).pop().unwrap().1;
         drop(f_peer);
         gone(&mut server, f);
-        let mut h = st::hello(
-            &[],
-            &dir,
-            Some(vtmux_core::protocol::TtyInfo {
-                name: tty,
-                term: "xterm-256color".into(),
-                cols: 80,
-                rows: 24,
-                features: Vec::new(),
-            }),
-            ControlMode::None,
-        );
+        let mut h = st::hello(&[], &dir, Some(xterm(tty)), ControlMode::None);
         h.ext.follows_upgrade = true;
         h.ext.reattach = Some(token);
         h.ext.pixels = pixels;
@@ -1601,18 +1579,7 @@ fn the_answer_waits_for_the_clients_re_attaching_and_names_the_lost() {
     // f comes back: the answer goes, naming o and g.
     drop(f_peer);
     gone(&mut new, f);
-    let mut h = st::hello(
-        &[],
-        &dir,
-        Some(vtmux_core::protocol::TtyInfo {
-            name: "/dev/f".into(),
-            term: "xterm-256color".into(),
-            cols: 80,
-            rows: 24,
-            features: Vec::new(),
-        }),
-        ControlMode::None,
-    );
+    let mut h = st::hello(&[], &dir, Some(xterm("/dev/f")), ControlMode::None);
     h.ext.follows_upgrade = true;
     h.ext.reattach = Some(token);
     let (_new_f, _new_f_peer) = st::connect(&mut new, h);
@@ -1649,18 +1616,7 @@ fn a_re_attach_is_as_the_access_list_says_now() {
     let token = notices(&mut server, f, &mut f_peer).pop().unwrap().1;
     drop(f_peer);
     gone(&mut server, f);
-    let mut h = st::hello(
-        &[],
-        &dir,
-        Some(vtmux_core::protocol::TtyInfo {
-            name: "/dev/f".into(),
-            term: "xterm-256color".into(),
-            cols: 80,
-            rows: 24,
-            features: Vec::new(),
-        }),
-        ControlMode::None,
-    );
+    let mut h = st::hello(&[], &dir, Some(xterm("/dev/f")), ControlMode::None);
     h.ext.follows_upgrade = true;
     h.ext.reattach = Some(token);
 
@@ -2012,18 +1968,7 @@ fn a_re_attach_drops_the_notifications_queued_for_its_old_connection() {
             !queued.passthrough.is_empty() && !queued.notifications.is_empty(),
             "rebuilt {rebuilt}: queued"
         );
-        let mut h = st::hello(
-            &[],
-            &dir,
-            Some(vtmux_core::protocol::TtyInfo {
-                name: "/dev/f".into(),
-                term: "xterm-256color".into(),
-                cols: 80,
-                rows: 24,
-                features: Vec::new(),
-            }),
-            ControlMode::None,
-        );
+        let mut h = st::hello(&[], &dir, Some(xterm("/dev/f")), ControlMode::None);
         h.ext.follows_upgrade = true;
         h.ext.reattach = Some(token);
         let (_, mut peer) = st::connect(new, h);

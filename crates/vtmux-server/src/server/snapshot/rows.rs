@@ -4,90 +4,7 @@
 use vtmux_snapshot as snap;
 use vtmux_vt as vt;
 
-fn colour_out(c: vt::Color) -> snap::Color {
-    match c {
-        vt::Color::Default => snap::Color::Default,
-        vt::Color::Palette(n) => snap::Color::Palette(n),
-        vt::Color::Palette256(n) => snap::Color::Palette256(n),
-        vt::Color::Rgb(r, g, b) => snap::Color::Rgb(r, g, b),
-    }
-}
-
-fn colour_in(c: snap::Color) -> vt::Color {
-    match c {
-        snap::Color::Default => vt::Color::Default,
-        snap::Color::Palette(n) => vt::Color::Palette(n),
-        snap::Color::Palette256(n) => vt::Color::Palette256(n),
-        snap::Color::Rgb(r, g, b) => vt::Color::Rgb(r, g, b),
-    }
-}
-
-const ATTRS: [u16; 8] = [
-    snap::row::attr::BOLD,
-    snap::row::attr::FAINT,
-    snap::row::attr::ITALIC,
-    snap::row::attr::BLINK,
-    snap::row::attr::INVERSE,
-    snap::row::attr::INVISIBLE,
-    snap::row::attr::STRIKETHROUGH,
-    snap::row::attr::OVERLINE,
-];
-
-fn style_out(s: &vt::Style) -> snap::Style {
-    let on = [
-        s.bold,
-        s.faint,
-        s.italic,
-        s.blink,
-        s.inverse,
-        s.invisible,
-        s.strikethrough,
-        s.overline,
-    ];
-    snap::Style {
-        fg: colour_out(s.fg),
-        bg: colour_out(s.bg),
-        underline_color: colour_out(s.underline_color),
-        attrs: ATTRS
-            .iter()
-            .zip(on)
-            .filter(|(_, on)| *on)
-            .fold(0, |a, (bit, _)| a | bit),
-        underline: match s.underline {
-            vt::Underline::None => snap::Underline::None,
-            vt::Underline::Single => snap::Underline::Single,
-            vt::Underline::Double => snap::Underline::Double,
-            vt::Underline::Curly => snap::Underline::Curly,
-            vt::Underline::Dotted => snap::Underline::Dotted,
-            vt::Underline::Dashed => snap::Underline::Dashed,
-        },
-    }
-}
-
-fn style_in(s: &snap::Style) -> vt::Style {
-    let has = |bit: u16| s.attrs & bit != 0;
-    vt::Style {
-        fg: colour_in(s.fg),
-        bg: colour_in(s.bg),
-        underline_color: colour_in(s.underline_color),
-        bold: has(snap::row::attr::BOLD),
-        faint: has(snap::row::attr::FAINT),
-        italic: has(snap::row::attr::ITALIC),
-        blink: has(snap::row::attr::BLINK),
-        inverse: has(snap::row::attr::INVERSE),
-        invisible: has(snap::row::attr::INVISIBLE),
-        strikethrough: has(snap::row::attr::STRIKETHROUGH),
-        overline: has(snap::row::attr::OVERLINE),
-        underline: match s.underline {
-            snap::Underline::None => vt::Underline::None,
-            snap::Underline::Single => vt::Underline::Single,
-            snap::Underline::Double => vt::Underline::Double,
-            snap::Underline::Curly => vt::Underline::Curly,
-            snap::Underline::Dotted => vt::Underline::Dotted,
-            snap::Underline::Dashed => vt::Underline::Dashed,
-        },
-    }
-}
+use crate::snapshot_term::{vt_style_in, vt_style_out};
 
 /// A row of used cells as the snapshot's row; `link(x)` is the hyperlink
 /// of a linked cell (`None`: linked, but the URI is not known).
@@ -141,7 +58,7 @@ pub fn row_out(row: &vt::Row, link: impl Fn(usize) -> Option<String>) -> snap::R
         out.cells.push(snap::Cell {
             codepoint,
             wide,
-            style: style_out(&c.style),
+            style: vt_style_out(&c.style),
             flags: if c.acs { snap::row::cell_flag::ACS } else { 0 },
             link,
             semantic: snap::Semantic::Output,
@@ -197,7 +114,7 @@ pub fn row_in(
             vt::Cell {
                 text: text.into(),
                 width,
-                style: style_in(&c.style),
+                style: vt_style_in(&c.style),
                 acs: c.flags & snap::row::cell_flag::ACS != 0,
                 link: linked,
                 tab,

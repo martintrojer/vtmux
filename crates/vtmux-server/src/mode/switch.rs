@@ -414,14 +414,13 @@ impl Server {
     /// `window_switch_key` for a key the prompt did not use up.
     /// `key` is already through [`remap`].
     pub(crate) fn switch_key(&mut self, p: PaneId, c: Option<ClientId>, key: Key) {
-        let c_ = |b: u8| Key::ascii(b);
-        if key == c_(b'\r') {
+        if key == Key::ascii(b'\r') {
             if self.switch_run(p, c) {
                 self.reset_mode(p);
             }
             return;
         }
-        if [c_(0x1b), c_(b'[').ctrl(), c_(b'c').ctrl(), c_(b'g').ctrl()].contains(&key) {
+        if takes_first(key) {
             self.reset_mode(p);
             return;
         }

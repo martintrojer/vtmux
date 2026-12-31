@@ -239,9 +239,9 @@ fn inner(lines: BoxLines, sx: u16, sy: u16) -> (u16, u16) {
     }
 }
 
-/// `style_parse` of `-s`/`-S` over `base`, keeping only the colours
-/// (popup.c:107-133).
-fn colours_over(base: &mut CellStyle, extra: Option<&str>) {
+/// `style_parse` of `-s`/`-S`/`-H` over `base`, keeping only the colours
+/// (popup.c:107-133, menu.c:179-216).
+pub(crate) fn colours_over(base: &mut CellStyle, extra: Option<&str>) {
     let Some(extra) = extra else { return };
     let default = CellStyle::default();
     let mut sy = Style::new(&default);
@@ -452,10 +452,8 @@ impl Server {
         {
             let _ = rustix::process::kill_process(pid, rustix::process::Signal::TERM);
         }
-        if popup.pid.is_some() {
-            // Reaped by reap_children; nobody waits for it any more.
-            self.orphans.extend(popup.pid);
-        }
+        // Reaped by reap_children; nobody waits for it any more.
+        self.orphans.extend(popup.pid);
         if let Some(step) = popup.step {
             let status = popup.status;
             let caller = popup.caller;

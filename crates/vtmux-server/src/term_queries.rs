@@ -187,7 +187,7 @@ pub(crate) fn default_colours(
     let rgb = |c: Option<Rgb>| c.map_or(Colour::Default, |(r, g, b)| Colour::Rgb(r, g, b));
     let style = |name: &str| {
         let mut cell = (rgb(fg), rgb(bg));
-        let text = option_text(model, TreeId::Pane(p), name);
+        let text = model.option_text(TreeId::Pane(p), name);
         let text = if text.contains("#{") {
             vtmux_core::format::expand_str_nojobs(&text, ctx)
         } else {
@@ -219,14 +219,6 @@ pub(crate) fn default_colours(
     let on = style("window-active-style");
     let pick = |a: Colour, n: Colour| if a == Colour::Default { n } else { a };
     (pick(on.0, normal.0), pick(on.1, normal.1))
-}
-
-fn option_text(model: &Model, tree: TreeId, name: &str) -> String {
-    model
-        .options
-        .get(tree, name)
-        .map(|e| e.value.to_text(e.def, None, false))
-        .unwrap_or_default()
 }
 
 /// `COLOUR_DEFAULT`: 8 or 9.
@@ -365,7 +357,7 @@ impl Server {
     /// A colour option as `style_apply` reads it into a cell's foreground,
     /// forced to RGB (`colour_force_rgb`): `None` for none or the default.
     pub(crate) fn colour_option(&self, tree: TreeId, name: &str) -> Option<Rgb> {
-        let text = option_text(&self.model, tree, name);
+        let text = self.model.option_text(tree, name);
         if text.is_empty() {
             return None;
         }

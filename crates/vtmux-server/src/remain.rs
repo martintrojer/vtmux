@@ -99,10 +99,7 @@ impl Server {
     pub(crate) fn draw_dead_line(&mut self, p: PaneId) -> bool {
         let template = self
             .model
-            .options
-            .get(TreeId::Pane(p), "remain-on-exit-format")
-            .map(|e| e.value.to_text(e.def, None, false))
-            .unwrap_or_default();
+            .option_text(TreeId::Pane(p), "remain-on-exit-format");
         let Some(window) = self.model.panes.get(&p).map(|x| x.window) else {
             return false;
         };

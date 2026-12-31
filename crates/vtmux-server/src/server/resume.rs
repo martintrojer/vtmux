@@ -69,12 +69,6 @@ fn hook() -> Option<String> {
     None
 }
 
-/// What this binary reads beyond [`snap::KNOWN_FEATURES`]: history pages
-/// in its own Ghostty form (decision 23).
-fn features() -> snap::Features {
-    crate::snapshot_term::reader_features()
-}
-
 /// A stream decoded and checked as [`Server::from_snapshot`] would check
 /// it.
 #[cfg(test)]
@@ -100,7 +94,7 @@ fn check(s: &snap::Snapshot) -> Result<snap::PagesChecked<'_>, String> {
 /// A stream decoded, its records not yet checked (their pages among
 /// them): what the last resort and the descriptor table are read from.
 fn decode_unchecked(bytes: &[u8]) -> Result<snap::Snapshot, String> {
-    snap::decode_for(bytes, &features()).map_err(|e| e.to_string())
+    snap::decode_for(bytes, &crate::snapshot_term::reader_features()).map_err(|e| e.to_string())
 }
 
 /// The dry run (sequence step 4): the snapshot in inherited descriptor
@@ -377,13 +371,7 @@ fn last_resorts(
         Err(e) => e,
     };
     without_terminals(s);
-    let bare = super::snapshot::validate_pages(s)
-        .and_then(|pages| {
-            super::snapshot::validate_records(s, pages)?;
-            Ok(pages)
-        })
-        .map_err(|e| e.to_string())
-        .and_then(|pages| guarded(|| restore(s, kept, false, None, Some(pages))));
+    let bare = check(s).and_then(|pages| guarded(|| restore(s, kept, false, None, Some(pages))));
     match bare {
         Ok(server) => Ok((server, Rebuilt::Bare(salvage_failed))),
         Err(e) => Err(format!(

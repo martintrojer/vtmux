@@ -511,7 +511,11 @@ impl Server {
 
     /// The payload `events_fire_client` and its friends start from.
     pub(crate) fn client_event(&self, name: &str, c: ClientId) -> Event {
-        let fs = self.client_found(c);
+        self.client_event_at(name, c, self.client_found(c))
+    }
+
+    /// The client's payload with `fs` as its target.
+    fn client_event_at(&self, name: &str, c: ClientId, fs: Found) -> Event {
         let mut ev = Event::new(name)
             .target(fs)
             .client("client", c, self.client_name(c));
@@ -542,22 +546,7 @@ impl Server {
             || self.client_found(c),
             |s| Found::from_session(&self.model, s),
         );
-        let mut ev = Event::new(name)
-            .target(fs)
-            .client("client", c, self.client_name(c));
-        if let Some(s) = fs.session {
-            ev = ev.session(&self.model, "session", s);
-        }
-        if let Some(w) = fs.window {
-            ev = ev.window(&self.model, "window", w);
-        }
-        if let Some(i) = fs.index {
-            ev = ev.int("window_index", i);
-        }
-        if let Some(p) = fs.pane {
-            ev = ev.pane("pane", p);
-        }
-        ev
+        self.client_event_at(name, c, fs)
     }
 
     /// `server_client_fire_session_changed` (server-client.c:395-419).

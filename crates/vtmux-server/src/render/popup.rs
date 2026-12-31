@@ -12,6 +12,7 @@ use vtmux_core::styled;
 use vtmux_vt::{Cell, Color, Snapshot};
 
 use super::compose::{Clear, Theme, clear_overlay_edges, draw_line_by, fit_overlay_row};
+use super::core_colour;
 
 /// `popup-border-lines` (options-table.c:81-83, `enum box_lines`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -109,7 +110,7 @@ pub fn draw(p: &PopupDraw<'_>, theme: &Theme, clear: Clear, screen: &mut Snapsho
             width: 1,
             ..Cell::default()
         });
-        let raw = grid_colour(c.style.bg);
+        let raw = core_colour(c.style.bg);
         if c.style.fg == Color::Default {
             c.style.fg = fg;
         }
@@ -287,18 +288,6 @@ fn used_width(content: &Snapshot, y: usize) -> usize {
             })
         })
         .map_or(0, |x| usize::from(x) + 1)
-}
-
-/// A terminal colour as the grid stores it, for comparing with style
-/// colours.
-fn grid_colour(c: Color) -> Colour {
-    match c {
-        Color::Default => Colour::Default,
-        Color::Palette(n @ 0..=7) => Colour::Ansi(n),
-        Color::Palette(n @ 8..=15) => Colour::Bright(n - 8),
-        Color::Palette(n) | Color::Palette256(n) => Colour::Palette(n),
-        Color::Rgb(r, g, b) => Colour::Rgb(r, g, b),
-    }
 }
 
 #[cfg(test)]

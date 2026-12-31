@@ -531,8 +531,6 @@ fn a_line_flag_a_row_lacks_crosses_a_snapshot() {
     }
 }
 
-/// The alternate screen up over primary history, the frozen copy and
-/// marks with it, a sync hold, links with bytes that aren't UTF-8.
 /// What main added to a pane's state after the spike: REP's last print
 /// (also with the REP half-parsed) and a narrowed alternate screen's
 /// cells-used counts past its width.
@@ -622,6 +620,8 @@ fn drawn_link_ids_cross_a_snapshot() {
     }
 }
 
+/// The alternate screen up over primary history, the frozen copy and
+/// marks with it, a sync hold, links with bytes that aren't UTF-8.
 #[test]
 fn alternate_screen_sync_hold_and_raw_links() {
     let mut bytes = Vec::new();
