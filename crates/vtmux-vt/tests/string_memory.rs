@@ -15,6 +15,21 @@
 
 use vtmux_vt::PaneTerm;
 
+/// Turn transparent huge pages off for this process. Where the host maps
+/// them everywhere (`/sys/kernel/mm/transparent_hugepage/enabled` at
+/// `always`), memory is resident 2 MiB at a time, so the costs below count
+/// pages no pane wrote: 4 panes came to 21 MiB against the 20 MiB limit.
+fn small_pages() {
+    const PR_SET_THP_DISABLE: i32 = 41;
+    unsafe extern "C" {
+        fn prctl(option: i32, ...) -> i32;
+    }
+    // SAFETY: prctl(2) with PR_SET_THP_DISABLE takes a flag and three
+    // zeros, and only sets a flag on this process's address space.
+    let rc = unsafe { prctl(PR_SET_THP_DISABLE, 1usize, 0usize, 0usize, 0usize) };
+    assert_eq!(rc, 0, "prctl(PR_SET_THP_DISABLE)");
+}
+
 fn rss_kib() -> usize {
     let statm = std::fs::read_to_string("/proc/self/statm").expect("statm");
     let pages: usize = statm
@@ -51,6 +66,7 @@ fn cost(panes: usize, lead: &[u8], mib: usize) -> usize {
 /// once for the title being read.
 #[test]
 fn an_unfinished_string_costs_what_tmux_holds_of_it() {
+    small_pages();
     // The OSC Ghostty collects first: this is the one that was unbounded.
     for (what, lead) in [
         ("OSC 52", &b"\x1b]52;c;"[..]),
