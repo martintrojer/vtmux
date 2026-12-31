@@ -547,20 +547,6 @@ impl Attrs {
     }
 }
 
-#[inline]
-fn same_attrs(a: &Cell, b: &Cell) -> bool {
-    let (x, y) = (&a.style, &b.style);
-    x.attrs == y.attrs
-        && x.fg == y.fg
-        && x.bg == y.bg
-        && x.underline_color == y.underline_color
-        && x.underline == y.underline
-        && a.flags == b.flags
-        && a.link == b.link
-        && a.semantic == b.semantic
-        && a.tab == b.tab
-}
-
 fn text_of(c: &Cell) -> u64 {
     (u64::from(c.codepoint) << 2) | (c.wide as u64)
 }
@@ -789,6 +775,7 @@ impl Row {
         let mut j = 0;
         while j < n {
             let first = &cells[j];
+            let attrs = Attrs::of(first);
             let (count, uniform) = if uniform_at(j) {
                 let mut end = j + UNIFORM_MIN;
                 while end < n && cells[end] == *first {
@@ -799,12 +786,11 @@ impl Row {
                 // Literal until the attributes change or a uniform span
                 // begins.
                 let mut end = j + 1;
-                while end < n && same_attrs(&cells[end], first) && !uniform_at(end) {
+                while end < n && Attrs::of(&cells[end]) == attrs && !uniform_at(end) {
                     end += 1;
                 }
                 (end - j, false)
             };
-            let attrs = Attrs::of(first);
             let same_attrs = prev == Some(attrs);
             put_varint(
                 out,
@@ -1041,7 +1027,7 @@ impl Value for Hyperlink {
 }
 
 /// A page's content hash (BLAKE3 of its rows' encoding, before
-/// compression): the chunk name on disk.
+/// compression): its name.
 pub type Hash = [u8; 32];
 
 /// Largest uncompressed page a decoder accepts.
@@ -1211,8 +1197,8 @@ impl HistoryPage {
     /// Call `f` with each row in order, reusing one [`Row`]. Checks the
     /// page's sizes and limits ([`MAX_PAGE_CELLS`] too), but not its hash:
     /// decoding checked that, against the stream's hash for an inline page
-    /// and against the page's own for a chunk ([`HistoryPage::each_row_verified`] does
-    /// both).
+    /// and against the page's own without one ([`HistoryPage::each_row_verified`]
+    /// does both).
     pub fn each_row(&self, f: impl FnMut(&Row)) -> Result<(), Error> {
         self.rows_of(&self.inflate()?, f)
     }
@@ -1300,8 +1286,9 @@ impl Value for HistoryPage {
 }
 
 impl HistoryPage {
-    /// The page as a record; without `data` when `inline` is false (a
-    /// manifest names its pages, the chunks hold them).
+    /// The page as a record; without `data` when `inline` is false, as the
+    /// `vtmux-persist` manifests of 3.8-beta3 and before wrote it (only tests
+    /// do now).
     pub(crate) fn put_with(&self, out: &mut Vec<u8>, inline: bool) {
         use crate::wire::one;
         one::put(out, 1, &self.rows);

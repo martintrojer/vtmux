@@ -817,13 +817,6 @@ pub fn upload(id: u32, px: &Pixels) -> Vec<u8> {
             let _ = write!(out, "\x1b_Gm={more},q=2;{c}\x1b\\");
         }
     }
-    if chunks.is_empty() {
-        let _ = write!(
-            out,
-            "\x1b_Ga=t,f={f},s={},v={},o=z,i={id},q=2;\x1b\\",
-            px.width, px.height
-        );
-    }
     out.into_bytes()
 }
 

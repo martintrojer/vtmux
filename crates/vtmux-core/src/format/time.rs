@@ -6,7 +6,7 @@
 //! The C locale only, and `t/f` output too long for tmux's 512-byte buffer is empty
 //! (compat/DIVERGENCES.md D-004).
 
-use super::{Eval, Format, num};
+use super::{Eval, Format};
 use crate::time::Tm;
 
 /// One `t` modifier as written: its flags argument and its second argument (the
@@ -148,7 +148,7 @@ impl Eval<'_> {
         // (format.c:4666), so `#{t:TS}` never sees an environment variable.
         let t = self.ctx.time(name).or_else(|| {
             let v = self.ctx.get_without_environ(name)?;
-            num::strtonum(&v, 0, i64::MAX)
+            crate::cmd::strtonum(&v, 0, i64::MAX).ok()
         })?;
         if t <= 0 {
             return None;

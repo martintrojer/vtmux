@@ -19,7 +19,8 @@
 
 use std::fmt;
 
-use crate::colour::{Colour, strtonum};
+use crate::cmd::strtonum;
+use crate::colour::Colour;
 
 /// Cell attributes (`GRID_ATTR_*` in tmux). A set; the bit values are private.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -269,7 +270,7 @@ fn strip_prefix_ci<'a>(tok: &'a str, prefix: &str) -> Option<&'a str> {
 }
 
 fn u32_in(s: &str, max: u32) -> Option<u32> {
-    u32::try_from(strtonum(s, 0, i64::from(max))?).ok()
+    u32::try_from(strtonum(s, 0, i64::from(max)).ok()?).ok()
 }
 
 /// A `strtonum(.., 0, UINT_MAX)` stored in an `int`.
@@ -1046,17 +1047,5 @@ mod tests {
             st.range,
             Some(RangeKind::User("0123456789abcde".to_owned()))
         );
-    }
-
-    #[test]
-    fn strtonum_is_the_c_one() {
-        assert_eq!(strtonum("42", 0, 100), Some(42));
-        assert_eq!(strtonum(" 42", 0, 100), Some(42));
-        assert_eq!(strtonum("+7", 0, 100), Some(7));
-        assert_eq!(strtonum("-0", 0, 100), Some(0));
-        assert_eq!(strtonum("101", 0, 100), None);
-        assert_eq!(strtonum("4x", 0, 100), None);
-        assert_eq!(strtonum("", 0, 100), None);
-        assert_eq!(strtonum("99999999999999999999999", 0, 100), None);
     }
 }

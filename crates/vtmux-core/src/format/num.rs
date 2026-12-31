@@ -1,42 +1,10 @@
 //! C number handling for the `e` expression modifier and the numeric arguments of the
-//! other modifiers: `strtonum`, `strtod` (C locale), `(long long)` casts and
+//! other modifiers: `strtod` (C locale), `(long long)` casts and
 //! `printf("%.*f")`, as the reference tmux 3.8 on x86-64 glibc does them.
 
 /// `isspace` in the C locale.
 fn is_space(c: u8) -> bool {
     matches!(c, b' ' | b'\t' | b'\n' | 0x0b | 0x0c | b'\r')
-}
-
-/// tmux's `strtonum` (compat/strtonum.c): base-10 `strtoll` of the whole string, within
-/// `min..=max`. `None` is any of its errors (invalid, too small, too large).
-pub(super) fn strtonum(s: &str, min: i64, max: i64) -> Option<i64> {
-    let b = s.as_bytes();
-    let mut i = 0;
-    while b.get(i).is_some_and(|&c| is_space(c)) {
-        i += 1;
-    }
-    let neg = match b.get(i) {
-        Some(b'-') => {
-            i += 1;
-            true
-        }
-        Some(b'+') => {
-            i += 1;
-            false
-        }
-        _ => false,
-    };
-    let digits = &b[i..];
-    if digits.is_empty() || !digits.iter().all(u8::is_ascii_digit) {
-        return None;
-    }
-    let mut v: i128 = 0;
-    for &d in digits {
-        v = (v * 10 + i128::from(d - b'0')).min(i128::from(i64::MAX) + 2);
-    }
-    let v = if neg { -v } else { v };
-    let v = i64::try_from(v).ok()?;
-    (min..=max).contains(&v).then_some(v)
 }
 
 fn starts_with_ci(b: &[u8], word: &str) -> bool {
@@ -238,7 +206,7 @@ pub(super) fn expression(args: &[String], left: &str, right: &str) -> Option<Str
     let mut prec: i32 = if use_fp { 2 } else { 0 };
     if let Some(p) = args.get(2) {
         // A negative precision reaches printf as such, which means "default".
-        prec = i32::try_from(strtonum(p, -100, 100)?).ok()?;
+        prec = i32::try_from(crate::cmd::strtonum(p, -100, 100).ok()?).ok()?;
     }
     let operand = |s: &str| {
         let (v, used) = strtod(s);
@@ -287,17 +255,6 @@ mod tests {
     fn hex_float_zero_with_huge_exponent() {
         let (v, _) = hex_float(b"0x0p2000").unwrap();
         assert_eq!(v, 0.0);
-    }
-
-    #[test]
-    fn strtonum_follows_strtoll() {
-        assert_eq!(strtonum("42", 0, 100), Some(42));
-        assert_eq!(strtonum(" +7", 0, 100), Some(7));
-        assert_eq!(strtonum("-3", -10, 10), Some(-3));
-        assert_eq!(strtonum("101", 0, 100), None);
-        assert_eq!(strtonum("", 0, 100), None);
-        assert_eq!(strtonum("5x", 0, 100), None);
-        assert_eq!(strtonum("99999999999999999999", 0, i64::MAX), None);
     }
 
     #[test]

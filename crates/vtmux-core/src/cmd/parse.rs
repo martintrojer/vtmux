@@ -149,12 +149,14 @@ pub type PrintGroup<'p> = &'p mut dyn FnMut(Group<'_>);
 
 /// One command as the grammar reads it, before it is looked up (`struct
 /// cmd_parse_command`).
+#[derive(Clone)]
 struct RawCommand {
     /// The lexer's line when the command was reduced.
     line: u32,
     args: Vec<RawArg>,
 }
 
+#[derive(Clone)]
 enum RawArg {
     Str(String),
     /// `{ ... }`, not built yet.
@@ -380,7 +382,7 @@ fn build_command(
             let Some(last) = expanded.last_mut() else {
                 return Ok(Vec::new());
             };
-            last.args.extend(cmd.args[1..].iter().map(clone_raw));
+            last.args.extend_from_slice(&cmd.args[1..]);
             return build_commands(&expanded, false, b);
         }
     }
@@ -413,21 +415,6 @@ fn build_command(
         group: 0,
         verbose: b.verbose,
     }])
-}
-
-fn clone_raw(arg: &RawArg) -> RawArg {
-    match arg {
-        RawArg::Str(s) => RawArg::Str(s.clone()),
-        RawArg::Block(b) => RawArg::Block(
-            b.iter()
-                .map(|c| RawCommand {
-                    line: c.line,
-                    args: c.args.iter().map(clone_raw).collect(),
-                })
-                .collect(),
-        ),
-        RawArg::Built(l) => RawArg::Built(l.clone()),
-    }
 }
 
 // ---------------------------------------------------------------------
@@ -1798,6 +1785,10 @@ mod tests {
         assert_eq!(a.number('x', 1, 10000), Ok(80));
         assert_eq!(a.number('y', 1, 10000), Err(NumError::TooLarge));
         assert_eq!(a.number('s', 1, 2), Err(NumError::Missing));
+        assert_eq!(strtonum("+7", 0, 100), Ok(7));
+        assert_eq!(strtonum("-0", 0, 100), Ok(0));
+        assert_eq!(strtonum("-3", -10, 10), Ok(-3));
+        assert_eq!(strtonum("101", 0, 100), Err(NumError::TooLarge));
         assert_eq!(strtonum("0", 1, 5), Err(NumError::TooSmall));
         assert_eq!(strtonum("-", 1, 5), Err(NumError::Invalid));
         assert_eq!(strtonum("7x", 1, 9), Err(NumError::Invalid));

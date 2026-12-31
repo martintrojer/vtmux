@@ -7,6 +7,7 @@ use super::{
     ClientQuery, CmpOp, EnvScope, Eval, Format, LOOP_LIMIT, Node, Post, Reexpand, SearchFlags,
     Value, VarMods, colour, is_true, num, parse,
 };
+use crate::cmd::strtonum;
 use std::fmt::Write as _;
 
 /// `FORMAT_MAX_WIDTH`, `FORMAT_MAX_REPEAT` and `FORMAT_MAX_REPEAT_SIZE` (format.c:89-95).
@@ -135,7 +136,7 @@ impl Eval<'_> {
     /// An argument read with `strtonum(-10000, 10000)`; an error is 0 (format.c:6083).
     fn number(&mut self, arg: &Format, depth: usize) -> i64 {
         let s = self.expand(arg, depth);
-        num::strtonum(&s, -MAX_WIDTH, MAX_WIDTH).unwrap_or(0)
+        strtonum(&s, -MAX_WIDTH, MAX_WIDTH).unwrap_or(0)
     }
 
     /// `format_find`'s post-processing of a found variable (format.c:4691-4740).
@@ -199,7 +200,10 @@ impl Eval<'_> {
             Value::Literal(s) => s.clone(),
             Value::Char(body) => {
                 let new = self.expand(body, inner);
-                match num::strtonum(&new, 32, 126).and_then(|c| u8::try_from(c).ok()) {
+                match strtonum(&new, 32, 126)
+                    .ok()
+                    .and_then(|c| u8::try_from(c).ok())
+                {
                     Some(c) => String::from(char::from(c)),
                     None => String::new(),
                 }
@@ -323,7 +327,7 @@ impl Eval<'_> {
             Value::Cycle { count, frames } => {
                 let count = count.as_ref().map_or(1, |c| {
                     let c = self.expand(c, inner);
-                    num::strtonum(&c, 1, 100).unwrap_or(1)
+                    strtonum(&c, 1, 100).unwrap_or(1)
                 });
                 self.cycle(frames, count.unsigned_abs())
             }
@@ -342,7 +346,10 @@ impl Eval<'_> {
             Value::Repeat { left, right } => {
                 let left = self.expand(left, inner);
                 let right = self.expand(right, inner);
-                match num::strtonum(&right, 1, MAX_REPEAT).and_then(|n| usize::try_from(n).ok()) {
+                match strtonum(&right, 1, MAX_REPEAT)
+                    .ok()
+                    .and_then(|n| usize::try_from(n).ok())
+                {
                     Some(n) if left.is_empty() || n <= MAX_REPEAT_SIZE / left.len() => {
                         left.repeat(n)
                     }

@@ -198,7 +198,7 @@ impl<L> Cell<L> {
         }
     }
 
-    /// Leaves in the tiled layout, depth-first.
+    /// How many leaves there are; floating ones count only `with_floating`.
     #[must_use]
     pub fn count_cells(&self, with_floating: bool) -> usize {
         match self {

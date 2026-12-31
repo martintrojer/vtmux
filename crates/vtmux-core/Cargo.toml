@@ -11,7 +11,7 @@ description = "tmux 3.8a's semantics in pure Rust for vtmux: commands, formats, 
 keywords = ["tmux", "terminal", "multiplexer", "vtmux"]
 categories = ["command-line-utilities"]
 # What builds the crate: no tests, fixtures, examples or oracle traces.
-include = ["/src/**/*.rs", "/src/keys/defaults.in", "/src/keys/widths.in", "/src/options/table.in", "/LICENSE"]
+include = ["/src/**/*.rs", "/src/keys/defaults.in", "/src/options/table.in", "/LICENSE"]
 
 [dependencies]
 rustix = { version = "1", default-features = false, features = ["std", "process", "time"] }

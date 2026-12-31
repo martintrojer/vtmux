@@ -354,9 +354,6 @@ fn options_env_defaults_match_reference() {
     }
 }
 
-/// No pending format modifiers: `s/.../.../` is evaluated by `fmt_regex`.
-const PENDING_FORMAT_MODIFIERS: &[&str] = &[];
-
 /// The owner's two configs (shell commands and `source-file` removed),
 /// applied in order, then every server, session and window option listed.
 fn owner_config(file: &str, conf: &str, expected: &str) {
@@ -366,25 +363,8 @@ fn owner_config(file: &str, conf: &str, expected: &str) {
         sim.argv(&["show", flags]);
     }
     let got = sim.take();
-    let name_of = |l: &str| l.split([' ', '[']).next().unwrap_or_default().to_owned();
-    let pending = |l: &&str| PENDING_FORMAT_MODIFIERS.contains(&name_of(l).as_str());
-    let keep = |s: &str| {
-        s.lines()
-            .filter(|l| !pending(l))
-            .collect::<Vec<_>>()
-            .join("\n")
-    };
-    assert_eq!(keep(&got), keep(expected), "{file}");
-    for name in PENDING_FORMAT_MODIFIERS {
-        let mine: Vec<&str> = got.lines().filter(|l| name_of(l) == *name).collect();
-        let theirs: Vec<&str> = expected.lines().filter(|l| name_of(l) == *name).collect();
-        if !theirs.is_empty() {
-            assert_ne!(
-                mine, theirs,
-                "{name} now matches: remove it from the pending list"
-            );
-        }
-    }
+    let lines = |s: &str| s.lines().collect::<Vec<_>>().join("\n");
+    assert_eq!(lines(&got), lines(expected), "{file}");
 }
 
 #[test]

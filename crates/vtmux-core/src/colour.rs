@@ -11,6 +11,7 @@
 //! tmux packs a colour into one `int` with flag bits; the core does not: the
 //! variants below are what the flags mean.
 
+use crate::cmd::strtonum;
 use std::fmt;
 
 pub mod tty;
@@ -76,24 +77,6 @@ impl fmt::Display for BadColour {
 
 impl std::error::Error for BadColour {}
 
-/// C's `strtonum(3)` as tmux's compat copy has it: `strtoll` in base 10
-/// (leading white space and one sign allowed, nothing after the digits), then a
-/// range check. `None` is any of invalid, too small, too large.
-pub(crate) fn strtonum(s: &str, min: i64, max: i64) -> Option<i64> {
-    let t = s.trim_start_matches([' ', '\t', '\n', '\x0b', '\x0c', '\r']);
-    let (neg, digits) = match t.as_bytes().first()? {
-        b'-' => (true, &t[1..]),
-        b'+' => (false, &t[1..]),
-        _ => (false, t),
-    };
-    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
-        return None;
-    }
-    let magnitude: i128 = digits.parse().ok()?;
-    let n = i64::try_from(if neg { -magnitude } else { magnitude }).ok()?;
-    (min..=max).contains(&n).then_some(n)
-}
-
 fn starts_with_ci(s: &str, prefix: &str) -> bool {
     s.len() >= prefix.len() && s.as_bytes()[..prefix.len()].eq_ignore_ascii_case(prefix.as_bytes())
 }
@@ -112,7 +95,7 @@ impl Colour {
         }
         for prefix in ["colour", "color"] {
             if starts_with_ci(s, prefix) {
-                let n = strtonum(&s[prefix.len()..], 0, 255)?;
+                let n = strtonum(&s[prefix.len()..], 0, 255).ok()?;
                 return u8::try_from(n).ok().map(Self::Palette);
             }
         }
@@ -247,7 +230,7 @@ fn by_name(name: &str) -> Option<Colour> {
         if name.len() == 4 {
             return Some(Colour::Rgb(0xbe, 0xbe, 0xbe));
         }
-        let level = strtonum(&name[4..], 0, 100)?;
+        let level = strtonum(&name[4..], 0, 100).ok()?;
         // `round(2.55 * c)` for c in 0..=100, which is 0..=255.
         let level = u8::try_from(level).ok()?;
         #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss)]

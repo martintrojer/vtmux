@@ -75,10 +75,11 @@ impl OptionsStore {
         prepare_table_scalar(self, tree, def, Some(text.to_owned()), false, host)
     }
 
-    /// `window_customize_set_option_value` and its prompt callback: `text`
-    /// set on the option `name` holds in `tree` (found by `options_get`,
-    /// so an inherited entry is the one changed), one array item when it
-    /// is an array (`key`, or the first free index).
+    /// `window_customize_set_option_value` and its prompt callback: the
+    /// option `name` (looked up from `tree` as `options_get` does) set to
+    /// `text`. A scalar or user option is set in `tree` itself; an array
+    /// item (`key`, or the first free index) in the tree that holds the
+    /// array.
     ///
     /// # Errors
     /// The value does not parse; nothing changed then.
@@ -305,10 +306,10 @@ mod tests {
         );
     }
 
-    /// The prompt sets the tree that holds the option: an inherited value
-    /// is changed where it lives; a bad value changes nothing.
+    /// The prompt sets a scalar in the tree it was given, even when the
+    /// value there was inherited; a bad value changes nothing.
     #[test]
-    fn prompt_sets_the_holder() {
+    fn prompt_sets_the_given_tree() {
         let mut s = OptionsStore::new(&Defaults::default());
         let sess = SessionId(1);
         s.add_session(sess);

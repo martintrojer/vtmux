@@ -110,13 +110,6 @@ fn a_restored_panes_provenance_round_trips_and_requires_nothing() {
     let back = decode(&encode(&s)).unwrap();
     assert_eq!(back, s);
     assert_eq!(back.meta.requires, Vec::<String>::new());
-    let golden = decode(&std::fs::read(golden(1)).unwrap()).unwrap();
-    assert!(
-        golden
-            .panes
-            .iter()
-            .all(|p| p.restored_from.is_none() && p.restart_from.is_none())
-    );
 }
 
 /// `Meta::requester`, added within v1, round-trips in both forms; a
@@ -130,8 +123,6 @@ fn the_upgrade_requester_round_trips() {
         assert_eq!(back.meta.requester, Some(requester));
         assert_eq!(back.meta.binary, s.meta.binary);
     }
-    let golden = decode(&std::fs::read(golden(1)).unwrap()).unwrap();
-    assert_eq!(golden.meta.requester, None);
 }
 
 /// A pane's auto-hide scrollbar state, added within v1 under
@@ -145,12 +136,6 @@ fn an_auto_hide_scrollbar_round_trips() {
     s.panes[0].scrollbar_hide_in_ms = Some(600);
     let back = decode(&encode(&s)).unwrap();
     assert_eq!(back, s);
-    let golden = decode(&std::fs::read(golden(1)).unwrap()).unwrap();
-    assert!(
-        golden.panes.iter().all(|p| !p.scrollbar_visible
-            && !p.scrollbar_hover
-            && p.scrollbar_hide_in_ms.is_none())
-    );
 }
 
 /// A mode 2048 grant (D31), added within v1 under
@@ -164,14 +149,6 @@ fn a_mode_2048_grant_round_trips_under_its_feature() {
     let back = decode(&encode(&s)).unwrap();
     assert_eq!(back, s);
     assert!(Features::default().understands(INBAND_RESIZE_FEATURE));
-    let golden = decode(&std::fs::read(golden(1)).unwrap()).unwrap();
-    assert!(
-        golden
-            .panes
-            .iter()
-            .filter_map(|p| p.term.as_ref())
-            .all(|t| !t.inband_resize)
-    );
 }
 
 /// A kitty graphics grant (D33), added within v1 under
@@ -186,13 +163,6 @@ fn a_graphics_grant_round_trips_under_its_feature() {
     s.panes[0].term.as_mut().unwrap().graphics_alternate = true;
     assert_eq!(decode(&encode(&s)).unwrap(), s);
     assert!(Features::default().understands(GRAPHICS_GRANT_FEATURE));
-    let golden = decode(&std::fs::read(golden(1)).unwrap()).unwrap();
-    assert!(golden.panes.iter().all(|p| {
-        p.graphics_owner_primary.is_none()
-            && p.term
-                .as_ref()
-                .is_none_or(|t| !t.graphics_primary && !t.graphics_alternate)
-    }));
 }
 
 /// A pane's output generation and OSC 133 command state, added within v1
@@ -210,14 +180,6 @@ fn a_panes_shell_commands_round_trip() {
     s.panes[1].command_start_time = Some(1_790_000_200);
     s.panes[1].command_running = true;
     assert_eq!(decode(&encode(&s)).unwrap(), s);
-    let golden = decode(&std::fs::read(golden(1)).unwrap()).unwrap();
-    assert!(golden.panes.iter().all(|p| p.output_generation == 0
-        && p.last_output_time.is_none()
-        && p.last_prompt_time.is_none()
-        && p.command_start_time.is_none()
-        && p.command_end_time.is_none()
-        && !p.command_running
-        && p.command_status.is_none()));
 }
 
 /// The process groups holding a pane's kitty keyboard grants (D29), added
@@ -231,13 +193,6 @@ fn a_panes_kitty_owners_round_trip() {
     s.panes[0].kitty_owner_alternate = Some(4343);
     s.panes[1].kitty_owner_alternate = Some(7);
     assert_eq!(decode(&encode(&s)).unwrap(), s);
-    let golden = decode(&std::fs::read(golden(1)).unwrap()).unwrap();
-    assert!(
-        golden
-            .panes
-            .iter()
-            .all(|p| p.kitty_owner_primary.is_none() && p.kitty_owner_alternate.is_none())
-    );
     assert_eq!(s.meta.requires, Vec::<String>::new());
 }
 
@@ -262,8 +217,6 @@ fn a_clients_terminal_queries_round_trip() {
     assert_eq!(decode(&encode(&s)).unwrap(), s);
     s.meta.requires = vec![TERM_QUERIES_FEATURE.into()];
     assert_eq!(decode(&encode(&s)).unwrap(), s);
-    let golden = decode(&std::fs::read(golden(1)).unwrap()).unwrap();
-    assert!(golden.clients.iter().all(|c| c.queries.is_none()));
 }
 
 /// The title a client's terminal shows, added within v1, round-trips,
@@ -276,8 +229,6 @@ fn a_clients_terminal_title_round_trips() {
     assert_eq!(decode(&encode(&s)).unwrap(), s);
     s.meta.requires = vec![TERMINAL_TITLE_FEATURE.into()];
     assert_eq!(decode(&encode(&s)).unwrap(), s);
-    let golden = decode(&std::fs::read(golden(1)).unwrap()).unwrap();
-    assert!(golden.clients.iter().all(|c| c.terminal_title.is_none()));
 }
 
 /// A client's panned view, added within v1, round-trips; the golden
@@ -291,8 +242,6 @@ fn a_clients_pan_round_trips() {
         oy: 6,
     });
     assert_eq!(decode(&encode(&s)).unwrap(), s);
-    let golden = decode(&std::fs::read(golden(1)).unwrap()).unwrap();
-    assert!(golden.clients.iter().all(|c| c.pan.is_none()));
 }
 
 /// A client's view, added within v1, round-trips; the golden stream has
@@ -308,8 +257,6 @@ fn a_clients_view_round_trips() {
         bigger: true,
     });
     assert_eq!(decode(&encode(&s)).unwrap(), s);
-    let golden = decode(&std::fs::read(golden(1)).unwrap()).unwrap();
-    assert!(golden.clients.iter().all(|c| c.view.is_none()));
 }
 
 /// A working directory whose name is not UTF-8 goes as its bytes too,
@@ -323,10 +270,6 @@ fn a_path_that_is_not_utf8_round_trips() {
     s.panes[0].cwd_bytes.clone_from(&bytes);
     s.clients[0].cwd_bytes.clone_from(&bytes);
     assert_eq!(decode(&encode(&s)).unwrap(), s);
-    let golden = decode(&std::fs::read(golden(1)).unwrap()).unwrap();
-    assert!(golden.sessions.iter().all(|x| x.cwd_bytes.is_none()));
-    assert!(golden.panes.iter().all(|x| x.cwd_bytes.is_none()));
-    assert!(golden.clients.iter().all(|x| x.cwd_bytes.is_none()));
 }
 
 /// A pane's and a popup's input their PTY has not taken yet round-trip;
@@ -337,15 +280,6 @@ fn input_not_yet_written_round_trips() {
     s.panes[0].input_queued = b"a paste not read yet".to_vec();
     s.clients[0].popup.as_mut().unwrap().input_queued = b"keys".to_vec();
     assert_eq!(decode(&encode(&s)).unwrap(), s);
-    let golden = decode(&std::fs::read(golden(1)).unwrap()).unwrap();
-    assert!(golden.panes.iter().all(|p| p.input_queued.is_empty()));
-    assert!(
-        golden
-            .clients
-            .iter()
-            .filter_map(|c| c.popup.as_ref())
-            .all(|p| p.input_queued.is_empty())
-    );
 }
 
 /// The start of a frame a client sent round-trips; the golden stream
@@ -355,8 +289,6 @@ fn a_frame_read_in_part_round_trips() {
     let mut s = sample();
     s.clients[0].inbuf = b"\x03\x00\x00".to_vec();
     assert_eq!(decode(&encode(&s)).unwrap(), s);
-    let golden = decode(&std::fs::read(golden(1)).unwrap()).unwrap();
-    assert!(golden.clients.iter().all(|c| c.inbuf.is_empty()));
 }
 
 #[test]
@@ -367,11 +299,6 @@ fn given_back_input_round_trips() {
     s.clients[0].given_back_held = 1;
     s.clients[0].held_ago_ms = 12;
     assert_eq!(decode(&encode(&s)).unwrap(), s);
-    let golden = decode(&std::fs::read(golden(1)).unwrap()).unwrap();
-    assert!(golden.clients.iter().all(|c| !c.pasting
-        && c.given_back_keys == 0
-        && c.given_back_held == 0
-        && c.held_ago_ms == 0));
 }
 
 #[test]
@@ -379,8 +306,6 @@ fn a_client_that_keeps_its_terminal_raw_round_trips() {
     let mut s = sample();
     s.clients[0].keeps_raw = true;
     assert_eq!(decode(&encode(&s)).unwrap(), s);
-    let golden = decode(&std::fs::read(golden(1)).unwrap()).unwrap();
-    assert!(golden.clients.iter().all(|c| !c.keeps_raw));
 }
 
 #[test]
@@ -388,8 +313,6 @@ fn a_stopped_client_round_trips() {
     let mut s = sample();
     s.clients[0].stopped = true;
     assert_eq!(decode(&encode(&s)).unwrap(), s);
-    let golden = decode(&std::fs::read(golden(1)).unwrap()).unwrap();
-    assert!(golden.clients.iter().all(|c| !c.stopped));
 }
 
 #[test]
@@ -646,7 +569,6 @@ fn damaged_bodies_with_a_matching_hash_fail_without_panicking() {
 /// none.
 #[test]
 fn kept_line_flags_round_trip_and_require_nothing() {
-    let plain = sample();
     let mut s = sample();
     let kept = KeptLineFlags {
         extended: true,
@@ -675,25 +597,6 @@ fn kept_line_flags_round_trip_and_require_nothing() {
     assert_eq!(back, s);
     let t = back.panes[0].term.as_ref().unwrap();
     assert_eq!(t.primary.history[0].decode_rows().unwrap()[1], row);
-
-    // Without the kept flags the stream is the sample's.
-    let mut cleared = back;
-    let term = cleared.panes[0].term.as_mut().unwrap();
-    for r in &mut term.primary.rows {
-        r.kept = KeptLineFlags::default();
-    }
-    term.primary
-        .history
-        .clone_from(&plain.panes[0].term.as_ref().unwrap().primary.history);
-    term.alt_entry.as_mut().unwrap().saved[0].kept = KeptLineFlags::default();
-    term.sync.as_mut().unwrap().rows[0].kept = KeptLineFlags::default();
-    if let PaneMode::Copy(c) = &mut cleared.panes[0].modes[0] {
-        c.rows[0].kept = KeptLineFlags::default();
-    }
-    assert_eq!(encode(&cleared), encode(&plain));
-
-    let golden = decode(&std::fs::read(golden(1)).unwrap()).unwrap();
-    assert!(golden.pages().iter().all(|p| p.kept.is_empty()));
 }
 
 /// Rows lacking line flags their cells say ([`Row::lacks`], added within
@@ -702,7 +605,6 @@ fn kept_line_flags_round_trip_and_require_nothing() {
 /// reader before them skips, giving the rows the flags their cells say.
 #[test]
 fn lacked_line_flags_round_trip_and_require_nothing() {
-    let plain = sample();
     let mut s = sample();
     let lacks = KeptLineFlags {
         extended: true,
@@ -725,15 +627,6 @@ fn lacked_line_flags_round_trip_and_require_nothing() {
     let page = &t.primary.history[0];
     let without = HistoryPage::from_rows(&[sample_row(), sample_row()], true);
     assert_eq!((&page.data, page.hash), (&without.data, without.hash));
-
-    // Without them the stream is the sample's.
-    let mut cleared = back;
-    let term = cleared.panes[0].term.as_mut().unwrap();
-    term.primary.rows[1].lacks = KeptLineFlags::default();
-    term.primary
-        .history
-        .clone_from(&plain.panes[0].term.as_ref().unwrap().primary.history);
-    assert_eq!(encode(&cleared), encode(&plain));
 }
 
 /// The cells rows keep past the width ([`Row::past`], added within v1
@@ -742,7 +635,6 @@ fn lacked_line_flags_round_trip_and_require_nothing() {
 /// and keeps no cells past the width, as its own build did.
 #[test]
 fn cells_past_the_width_round_trip_and_require_nothing() {
-    let plain = sample();
     let mut s = sample();
     let past = vec![
         Color::Palette(1),
@@ -768,15 +660,6 @@ fn cells_past_the_width_round_trip_and_require_nothing() {
     let page = &t.primary.history[0];
     let without = HistoryPage::from_rows(&[sample_row(), sample_row()], true);
     assert_eq!((&page.data, page.hash), (&without.data, without.hash));
-
-    // Without them the stream is the sample's.
-    let mut cleared = back;
-    let term = cleared.panes[0].term.as_mut().unwrap();
-    term.primary.rows[1].past.clear();
-    term.primary
-        .history
-        .clone_from(&plain.panes[0].term.as_ref().unwrap().primary.history);
-    assert_eq!(encode(&cleared), encode(&plain));
 
     // Cells for a row the run doesn't have, or of no colour, are refused.
     let cx = crate::wire::Ctx::new(1);
@@ -996,7 +879,9 @@ fn meaning(s: &Snapshot) -> Snapshot {
 /// Golden v1: written from [`sample`] when v1 was current. When the format
 /// moves on, freeze today's `sample` as `sample_v1` (as it decodes under
 /// the new version) and keep this test on it; never edit `v1.snap`. Pages
-/// compare by name, so another LZ4 encoder can't fail it.
+/// compare by name, so another LZ4 encoder can't fail it. This is also what
+/// pins that a field added within v1 reads as the sample's default from a
+/// stream without it.
 #[test]
 fn golden_v1_decodes() {
     let bytes = std::fs::read(golden(1)).expect("tests/golden/v1.snap");
@@ -1052,13 +937,6 @@ fn window_cell_pixels_round_trip_and_default_to_zero() {
         (back.windows[0].cell_pixels, back.windows[0].pending_pixels),
         ((10, 20), (8, 16))
     );
-    let golden = decode(&std::fs::read(golden(1)).unwrap()).unwrap();
-    assert!(
-        golden
-            .windows
-            .iter()
-            .all(|w| w.cell_pixels == (0, 0) && w.pending_pixels == (0, 0))
-    );
 }
 
 /// A session's control characters came within v1: they round trip, and a
@@ -1070,8 +948,6 @@ fn session_control_chars_round_trip_and_default_to_none() {
     s.sessions[0].control_chars = Some(vec![3, 28, 127, 21]);
     let back = decode(&encode(&s)).unwrap();
     assert_eq!(back.sessions[0].control_chars, Some(vec![3, 28, 127, 21]));
-    let golden = decode(&std::fs::read(golden(1)).unwrap()).unwrap();
-    assert!(golden.sessions.iter().all(|x| x.control_chars.is_none()));
 }
 
 /// `Server::start_binary` came within v1, so the golden sample leaves it
@@ -1086,8 +962,6 @@ fn the_start_binary_round_trips_and_defaults_to_empty() {
         decode(&encode(&s)).unwrap().server.start_binary,
         "/home/u/bin/tmux"
     );
-    let golden = decode(&std::fs::read(golden(1)).unwrap()).unwrap();
-    assert_eq!(golden.server.start_binary, "");
 }
 
 /// `Server::persist_hold` came within v1, like `start_binary`: it round
@@ -1102,8 +976,6 @@ fn the_persist_hold_round_trips_and_defaults_to_free() {
         decode(&encode(&s)).unwrap().server.persist_hold,
         PERSIST_HOLD_WHILE_THERE
     );
-    let golden = decode(&std::fs::read(golden(1)).unwrap()).unwrap();
-    assert_eq!(golden.server.persist_hold, 0);
 }
 
 /// `Server::link_number` came within v1: it round trips, and a stream
@@ -1113,8 +985,6 @@ fn the_link_number_round_trips_and_defaults_to_none() {
     let mut s = sample();
     s.server.link_number = 77;
     assert_eq!(decode(&encode(&s)).unwrap().server.link_number, 77);
-    let golden = decode(&std::fs::read(golden(1)).unwrap()).unwrap();
-    assert_eq!(golden.server.link_number, 0);
 }
 
 /// A selection's `clipx` (the line numbers' gutter) came within v1: it
@@ -1143,8 +1013,6 @@ fn the_selection_clip_round_trips_and_defaults_to_none() {
         }
     }
     assert_eq!(clipx(&decode(&encode(&s)).unwrap()), [4]);
-    let golden = decode(&std::fs::read(golden(1)).unwrap()).unwrap();
-    assert_eq!(clipx(&golden), [0]);
 }
 
 #[test]

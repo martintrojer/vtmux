@@ -10,7 +10,9 @@
 #[path = "state/harness.rs"]
 mod harness;
 
-use harness::{Fuzz, PROBE, exported, exported_flat, flat_text, fuzz_seeds, observe, unescape};
+use harness::{
+    Fuzz, PROBE, exported, exported_flat, flat_text, fuzz_seeds, observe, oracle_programs,
+};
 use vtmux_vt::{
     CaptureOpts, CompressedPages, Compression, LineRef, PageState, PaneTerm, StateError, capture,
 };
@@ -479,6 +481,10 @@ fn foreign_blobs_are_refused() {
             changed = true;
         }
     }
+    // Ghostty reclaims compressed pages' memory on Linux and macOS; elsewhere
+    // there may be no blob to refuse.
+    let reclaims = cfg!(any(target_os = "linux", target_os = "macos"));
+    assert!(changed || !reclaims, "no blob to refuse");
     if changed {
         assert_eq!(
             PaneTerm::import_state(&state).err(),
@@ -568,17 +574,8 @@ fn fuzzed_escape_sequences_round_trip() {
 /// the end, the pane's history compressed, as blobs too.
 #[test]
 fn oracle_pane_programs_round_trip() {
-    let text = include_str!("state/oracle_programs.txt");
-    let mut lines = text.lines().filter(|l| !l.starts_with('#'));
     let mut programs = 0;
-    while let (Some(name), Some(size), Some(bytes)) = (lines.next(), lines.next(), lines.next()) {
-        let name = name.strip_prefix("name=").expect("name line");
-        let (cols, rows) = size
-            .strip_prefix("size=")
-            .and_then(|s| s.split_once('x'))
-            .expect("size line");
-        let (cols, rows): (u16, u16) = (cols.parse().unwrap(), rows.parse().unwrap());
-        let bytes = unescape(bytes.strip_prefix("bytes=").expect("bytes line"));
+    for (name, cols, rows, bytes) in oracle_programs() {
         programs += 1;
         for k in 1..=4 {
             let cut = bytes.len() * k / 4;

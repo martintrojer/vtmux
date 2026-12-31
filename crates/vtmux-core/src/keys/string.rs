@@ -8,7 +8,7 @@ use super::code::{
     BUILD_MODIFIERS, CTRL, CURSOR, IMPLIED_META, KEYPAD, Key, LITERAL, LOCATIONS, MASK_FLAGS,
     MASK_KEY, META, NUSER, SENT, SHIFT, ty,
 };
-use super::width::char_width;
+use crate::width::reference_width;
 
 /// `KEYC_MAKE_MOUSE_KEY` (tmux.h:273).
 const fn mouse(kind: u64, button: u64, location: u64) -> u64 {
@@ -83,34 +83,7 @@ static TABLE: LazyLock<Vec<(String, u64)>> = LazyLock::new(|| {
             } else {
                 format!("{prefix}{button}")
             };
-            // KEYC_MOUSE_STRING order: Border comes after Empty only in the
-            // enum; the strings list it after Empty too.
-            for suffix in [
-                "Pane",
-                "Status",
-                "StatusLeft",
-                "StatusRight",
-                "StatusDefault",
-                "ScrollbarUp",
-                "ScrollbarSlider",
-                "ScrollbarDown",
-                "Empty",
-                "Border",
-                "Control0",
-                "Control1",
-                "Control2",
-                "Control3",
-                "Control4",
-                "Control5",
-                "Control6",
-                "Control7",
-                "Control8",
-                "Control9",
-            ] {
-                let location = LOCATIONS
-                    .iter()
-                    .position(|l| *l == suffix)
-                    .expect("known location") as u64;
+            for (location, suffix) in (0..).zip(LOCATIONS) {
                 t.push((format!("{name}{suffix}"), mouse(kind, button, location)));
             }
         }
@@ -198,7 +171,7 @@ fn sscanf_unsigned(s: &str, base: u32) -> Option<u32> {
 /// `keys`).
 fn utf8_char(c: char) -> u64 {
     let cp = u32::from(c);
-    let width = if c.is_ascii() { 1 } else { char_width(cp) };
+    let width = if c.is_ascii() { 1 } else { reference_width(c) };
     let size = u32::try_from(c.len_utf8()).expect("at most four bytes");
     let data = if size <= 3 {
         let mut buf = [0u8; 4];
