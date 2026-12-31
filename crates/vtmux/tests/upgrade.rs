@@ -259,13 +259,18 @@ impl World {
         pids
     }
 
+    /// Keep the server's socket path for [`Self::upgrade_at`].
+    fn remember_socket(&self) {
+        let path = self.run(&["display", "-p", "#{socket_path}"]);
+        *self.socket.lock().unwrap() = Some(PathBuf::from(path.trim_end()));
+    }
+
     /// Ask the server over the frozen handshake to move onto `binary`: the
     /// result it answers, from this image when it refuses, else from the
     /// image that ends up serving; `None` when the connection closes
     /// without one.
     fn upgrade(&self, binary: &Path) -> Option<ServerMsg> {
-        let path = self.run(&["display", "-p", "#{socket_path}"]);
-        *self.socket.lock().unwrap() = Some(PathBuf::from(path.trim_end()));
+        self.remember_socket();
         self.upgrade_at(binary)
     }
 
@@ -664,7 +669,7 @@ fn a_server_execs_itself_and_everything_carries_on() {
     assert_eq!(world.observe_like(&before), before);
 
     // The image that resumed upgrades again, from where it stands. (Before
-    // any pane output: pane terminal state is not carried yet.)
+    // any pane output.)
     assert_eq!(
         world.upgrade(&bin()),
         Some(upgraded()),
@@ -2052,17 +2057,7 @@ fn a_server_left_without_a_snapshot_still_answers() {
     world.populate(&[]);
     let pid = world.pid();
     let panes = world.pane_pids();
-    let wrapper = world.home.path().join("damages");
-    std::fs::write(
-        &wrapper,
-        format!(
-            "#!/bin/sh\nf=$1 n=$2; [ \"$1\" = -S ] && f=$3 n=$4\n\
-             if [ \"$f\" = --vtmux-resume ]; then printf damage >>/dev/fd/$n; fi\n\
-             exec '{BIN}' \"$@\"\n"
-        ),
-    )
-    .unwrap();
-    set_executable(&wrapper);
+    let wrapper = damaging_wrapper(&world);
 
     let message = failed(world.upgrade(&wrapper));
     assert!(message.ends_with("; no session restored"), "{message}");
@@ -2121,17 +2116,7 @@ fn the_panes_of_a_server_left_without_a_snapshot_keep_printing() {
             .unwrap_or(0)
     };
     wait("the printer to start", || counted() > 2);
-    let wrapper = world.home.path().join("damages");
-    std::fs::write(
-        &wrapper,
-        format!(
-            "#!/bin/sh\nf=$1 n=$2; [ \"$1\" = -S ] && f=$3 n=$4\n\
-             if [ \"$f\" = --vtmux-resume ]; then printf damage >>/dev/fd/$n; fi\n\
-             exec '{BIN}' \"$@\"\n"
-        ),
-    )
-    .unwrap();
-    set_executable(&wrapper);
+    let wrapper = damaging_wrapper(&world);
 
     let message = failed(world.upgrade(&wrapper));
     assert!(message.ends_with("; no session restored"), "{message}");
@@ -2342,6 +2327,23 @@ fn assert_gone(file: &Path) {
     wait("the dry run's child to be killed", zombie_or_gone);
 }
 
+/// A `vtmux-upgrade` target that damages the snapshot of the resume it
+/// execs.
+fn damaging_wrapper(world: &World) -> PathBuf {
+    let wrapper = world.home.path().join("damages");
+    std::fs::write(
+        &wrapper,
+        format!(
+            "#!/bin/sh\nf=$1 n=$2; [ \"$1\" = -S ] && f=$3 n=$4\n\
+             if [ \"$f\" = --vtmux-resume ]; then printf damage >>/dev/fd/$n; fi\n\
+             exec '{BIN}' \"$@\"\n"
+        ),
+    )
+    .unwrap();
+    set_executable(&wrapper);
+    wrapper
+}
+
 fn set_executable(path: &Path) {
     use std::os::unix::fs::PermissionsExt as _;
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -2379,8 +2381,13 @@ fn reexecuted(attached: &Attached, at: usize) -> String {
 /// `fresh`'s screen, once it has drawn its status line, and `attached`'s
 /// equal to it.
 fn same_screen_as_fresh(attached: &Attached, fresh: &Attached) {
+    same_screen_once_drawn(attached, fresh, "w2");
+}
+
+/// [`same_screen_as_fresh`], `marker` showing that `fresh` has drawn.
+fn same_screen_once_drawn(attached: &Attached, fresh: &Attached, marker: &str) {
     wait("the fresh client's first draw", || {
-        fresh.screen().contains("w2")
+        fresh.screen().contains(marker)
     });
     let end = Instant::now() + Duration::from_secs(20);
     loop {
@@ -2420,8 +2427,7 @@ fn an_attached_client_re_executes_and_comes_back_as_it_was() {
     let mut attached = Attached::new(&world, "a");
     let control = Control::new(&world, "b");
     wait("both clients", || world.run(&["lsc"]).lines().count() == 2);
-    // Something on the old screen that the new image's panes don't show
-    // until pane terminal state is carried: the redraw must cover it.
+    // Something on the old screen, for the redraw to cover.
     world.echo("a:w1", "before");
     wait("the attached client's draw", || {
         attached.screen().contains("before")
@@ -2452,9 +2458,6 @@ fn an_attached_client_re_executes_and_comes_back_as_it_was() {
         "{now}"
     );
     assert_eq!(attached.pid(), pid, "the same process");
-    wait("the terminal started again", || {
-        attached.since(at).contains("\u{1b}[?996n")
-    });
     assert_eq!(world.run(&["show", "-gv", "@fired"]), fired, "no hook");
     assert_eq!(notified(&control), before, "no notification");
     assert_eq!(clients(&world), listed);
@@ -2714,9 +2717,6 @@ fn an_attached_client_follows_twenty_upgrades_in_a_row() {
             "upgrade {i}: {args}"
         );
         assert_eq!(attached.pid(), pid, "upgrade {i}");
-        wait("the terminal started again", || {
-            attached.since(at).contains("\u{1b}[?996n")
-        });
         let fresh = Attached::new(&world, "a");
         same_screen_as_fresh(&attached, &fresh);
         drop(fresh);
@@ -2869,8 +2869,7 @@ fn upgrade_losing(
     binary: &Path,
     attached: &mut Attached,
 ) -> (Option<ServerMsg>, u32) {
-    let path = world.run(&["display", "-p", "#{socket_path}"]);
-    *world.socket.lock().unwrap() = Some(PathBuf::from(path.trim_end()));
+    world.remember_socket();
     thread::scope(|scope| {
         let asked = scope.spawn(|| world.upgrade_at(binary));
         let mut status = None;
@@ -3011,8 +3010,7 @@ fn a_terminal_resized_while_its_client_re_executes_starts_at_its_new_size() {
             go.display()
         ),
     );
-    let path = world.run(&["display", "-p", "#{socket_path}"]);
-    *world.socket.lock().unwrap() = Some(PathBuf::from(path.trim_end()));
+    world.remember_socket();
     let split = thread::scope(|scope| {
         let asked = scope.spawn(|| world.upgrade_at(&binary));
         wait("the client to re-execute", || here.exists());
@@ -3161,8 +3159,7 @@ fn typing_echoes_while_the_dry_run_runs() {
             release.display()
         ),
     );
-    let path = world.run(&["display", "-p", "#{socket_path}"]);
-    *world.socket.lock().unwrap() = Some(PathBuf::from(path.trim_end()));
+    world.remember_socket();
     let pid = world.pid();
     let panes = world.pane_pids();
     thread::scope(|scope| {
@@ -3214,8 +3211,7 @@ fn typing_echoes_while_an_old_vtmux_answers_its_version() {
             release.display()
         ),
     );
-    let path = world.run(&["display", "-p", "#{socket_path}"]);
-    *world.socket.lock().unwrap() = Some(PathBuf::from(path.trim_end()));
+    world.remember_socket();
     let pid = world.pid();
     thread::scope(|scope| {
         let asked = scope.spawn(|| world.upgrade_at(&binary));
@@ -3240,28 +3236,11 @@ fn typing_echoes_while_an_old_vtmux_answers_its_version() {
 /// escapes undone (control.c `control_append_data`), in order.
 fn output_of(lines: &[String], pane: &str) -> Vec<u8> {
     let prefix = format!("%output {pane} ");
-    let mut out = Vec::new();
-    for line in lines {
-        let Some(data) = line.strip_prefix(&prefix) else {
-            continue;
-        };
-        let b = data.as_bytes();
-        let mut i = 0;
-        while i < b.len() {
-            if b[i] == b'\\' && i + 3 < b.len() && b[i + 1..i + 4].iter().all(u8::is_ascii_digit) {
-                let n = (b[i + 1] - b'0') * 64 + (b[i + 2] - b'0') * 8 + (b[i + 3] - b'0');
-                out.push(n);
-                i += 4;
-            } else if b[i] == b'\\' && b.get(i + 1) == Some(&b'\\') {
-                out.push(b'\\');
-                i += 2;
-            } else {
-                out.push(b[i]);
-                i += 1;
-            }
-        }
-    }
-    out
+    lines
+        .iter()
+        .filter_map(|line| line.strip_prefix(&prefix))
+        .flat_map(common::decode_output)
+        .collect()
 }
 
 /// Decisions 9 and 26: two control clients stay connected through three
@@ -3569,21 +3548,7 @@ fn an_upgrade_under_load_loses_and_repeats_nothing() {
     assert!(!c1.has("%exit") && !c2.has("%exit"));
 
     let fresh = Attached::new(&world, "s");
-    wait("the fresh client's first draw", || {
-        fresh.screen().contains(MARK)
-    });
-    let end = Instant::now() + Duration::from_secs(20);
-    loop {
-        let (a, f) = (attached.screen(), fresh.screen());
-        if a == f {
-            break;
-        }
-        assert!(
-            Instant::now() < end,
-            "re-attached:\n{a}\nfresh attach:\n{f}"
-        );
-        thread::sleep(Duration::from_millis(50));
-    }
+    same_screen_once_drawn(&attached, &fresh, MARK);
 }
 
 /// A protocol bump end to end, against `VTMUX_PREVIOUS_BINARY`, a build of

@@ -1,12 +1,12 @@
-//! Test teardown shared by `cli`, `attach` and `control`: a test world must
-//! not leave a server behind, whether the test passed, failed or panicked.
+//! Test teardown shared by `cli`, `attach`, `control`, `foreign`, `resurrect`
+//! and `upgrade`: a test world must not leave a server behind, whether the test passed, failed or panicked.
 //!
 //! `kill-server` is not enough on its own: if the server is wedged, or the
 //! client call fails, the daemonized server (setsid) outlives the test and
 //! keeps its PTYs, which exhausts the host's PTY pool for every other run.
 //! So a world records the server pid first and `reap` verifies the death.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
@@ -278,6 +278,38 @@ pub fn skip(why: &str) {
             .and_then(|mut f| f.write_all(line.as_bytes()))
             .unwrap_or_else(|e| panic!("VTMUX_TEST_SKIPS {}: {e}", Path::new(&list).display()));
     }
+}
+
+/// [`reference()`], which must exist.
+#[allow(dead_code, reason = "not every test binary that includes this uses it")]
+pub fn required_reference() -> PathBuf {
+    let bin = reference();
+    assert!(
+        bin.exists(),
+        "reference tmux missing: {} (run `cargo xtask ref-tmux`)",
+        bin.display()
+    );
+    bin
+}
+
+/// A control mode `%output` payload with its `\ooo` escapes back to bytes
+/// (control.c `control_append_data`).
+#[allow(dead_code, reason = "not every test binary that includes this uses it")]
+pub fn decode_output(payload: &str) -> Vec<u8> {
+    let b = payload.as_bytes();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'\\' && i + 4 <= b.len() && b[i + 1..i + 4].iter().all(u8::is_ascii_digit) {
+            let s = std::str::from_utf8(&b[i + 1..i + 4]).unwrap();
+            out.push(u8::from_str_radix(s, 8).unwrap());
+            i += 4;
+        } else {
+            out.push(b[i]);
+            i += 1;
+        }
+    }
+    out
 }
 
 /// How long a wait for a state lasts: it only ends a hang.

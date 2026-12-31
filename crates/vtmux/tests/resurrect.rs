@@ -41,13 +41,10 @@ fn plugins() -> Option<PathBuf> {
 }
 
 fn bins() -> Vec<PathBuf> {
-    let reference = common::reference();
-    assert!(
-        reference.exists(),
-        "reference tmux missing: {}",
-        reference.display()
-    );
-    vec![PathBuf::from(env!("CARGO_BIN_EXE_vtmux")), reference]
+    vec![
+        PathBuf::from(env!("CARGO_BIN_EXE_vtmux")),
+        common::required_reference(),
+    ]
 }
 
 /// Whether vim is installed where the panes look (`/usr/bin:/bin`); the

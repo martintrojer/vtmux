@@ -8,6 +8,7 @@
 //! explicit `-L`, `-f /dev/null`, pane commands pinned to `cat -`. Every
 //! server is killed when its test ends.
 
+mod common;
 mod socket_env;
 
 #[test]
@@ -20,6 +21,8 @@ use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
+
+use common::wait;
 
 use vtmux_core::protocol::{self, ClientMsg, ServerMsg};
 
@@ -160,18 +163,6 @@ fn a_running_job_refuses_the_upgrade() {
     assert_eq!((out.as_str(), code), ("", 1));
     let want = format!("still running after 3 s: job '{job}'");
     assert!(err.starts_with(&want) && err.ends_with('\n'), "{err}");
-}
-
-/// Waits for `done`, up to 20 s.
-fn wait(what: &str, mut done: impl FnMut() -> bool) {
-    let end = std::time::Instant::now() + Duration::from_secs(20);
-    while !done() {
-        assert!(
-            std::time::Instant::now() < end,
-            "timed out waiting for {what}"
-        );
-        std::thread::sleep(Duration::from_millis(20));
-    }
 }
 
 /// `vtmux-upgrade` while the server is told to exit (`kill-server` or

@@ -26,18 +26,11 @@ use std::time::{Duration, Instant};
 
 const WAIT: Duration = Duration::from_secs(5);
 
-fn reference() -> PathBuf {
-    let bin = common::reference();
-    assert!(
-        bin.exists(),
-        "reference tmux missing: {} (run `cargo xtask ref-tmux`)",
-        bin.display()
-    );
-    bin
-}
-
 fn bins() -> [PathBuf; 2] {
-    [PathBuf::from(env!("CARGO_BIN_EXE_vtmux")), reference()]
+    [
+        PathBuf::from(env!("CARGO_BIN_EXE_vtmux")),
+        common::required_reference(),
+    ]
 }
 
 struct World {
@@ -179,7 +172,7 @@ impl Control {
         String::from_utf8_lossy(&self.out.lock().unwrap()).into_owned()
     }
 
-    /// Poll the stream (max 5 s) until `pred` holds.
+    /// Poll the stream (at most [`common::HANG`]) until `pred` holds.
     fn wait(&self, what: &str, pred: impl Fn(&str) -> bool) {
         common::wait_for(what, || self.text(), |t| pred(t));
     }
@@ -231,30 +224,12 @@ fn normalise_guards(stream: &str) -> Vec<String> {
         .collect()
 }
 
-/// `\ooo` escapes back to bytes (control.c `control_append_data`).
-fn decode_output(payload: &str) -> Vec<u8> {
-    let b = payload.as_bytes();
-    let mut out = Vec::new();
-    let mut i = 0;
-    while i < b.len() {
-        if b[i] == b'\\' && i + 4 <= b.len() && b[i + 1..i + 4].iter().all(u8::is_ascii_digit) {
-            let s = std::str::from_utf8(&b[i + 1..i + 4]).unwrap();
-            out.push(u8::from_str_radix(s, 8).unwrap());
-            i += 4;
-        } else {
-            out.push(b[i]);
-            i += 1;
-        }
-    }
-    out
-}
-
 /// Every `%output %0` payload, decoded and concatenated.
 fn pane_output(stream: &str) -> Vec<u8> {
     stream
         .lines()
         .filter_map(|l| l.strip_prefix("%output %0 "))
-        .flat_map(decode_output)
+        .flat_map(common::decode_output)
         .collect()
 }
 
@@ -636,7 +611,7 @@ impl Cc {
         self.master.write_all(keys.as_bytes()).unwrap();
     }
 
-    /// Poll the screen stream (max 5 s) until `pred` holds.
+    /// Poll the screen stream (at most [`common::HANG`]) until `pred` holds.
     fn wait(&self, what: &str, pred: impl Fn(&str) -> bool) {
         common::wait_for(what, || self.text(), |t| pred(t));
     }
@@ -781,7 +756,7 @@ fn control_control_wait_exit_ends_with_the_st() {
 
 #[test]
 fn decode_reverses_octal_escapes() {
-    assert_eq!(decode_output("a\\134b\\015\\012"), b"a\\b\r\n");
+    assert_eq!(common::decode_output("a\\134b\\015\\012"), b"a\\b\r\n");
     assert_eq!(
         normalise_guards("%begin 9 313 0\n%end 9 313 0\n%begin 9 320 1\nx"),
         ["%begin <T> #1 0", "%end <T> #1 0", "%begin <T> #2 1", "x"]
