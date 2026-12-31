@@ -1035,7 +1035,10 @@ fn split_entry(item: &str) -> Option<(String, &str)> {
 /// remain. Conditionals, variables and arithmetic are not evaluated.
 fn ms_is_valid(template: &str) -> bool {
     let bytes = template.as_bytes();
-    let mut stack: Vec<u8> = Vec::new();
+    // The parameter pushed last, which is all ncurses tracks
+    // (`_nc_tparm_analyze`'s `lastpop`): `%s` and `%l` mark it a string,
+    // `%d` ends it.
+    let mut last: Option<u8> = None;
     let mut as_string = [false; 3];
     let mut output = false;
     let mut i = 0;
@@ -1052,14 +1055,19 @@ fn ms_is_valid(template: &str) -> bool {
                 if !(1..=2).contains(&n) {
                     return false;
                 }
-                stack.push(n);
+                last = Some(n);
                 i += 1;
             }
             Some(b @ (b's' | b'l')) => {
-                if let Some(n) = stack.pop() {
+                if let Some(n) = last {
                     as_string[usize::from(n)] = true;
                 }
                 output |= *b == b's';
+            }
+            // Prints a number, 0 when there is none (`npop`).
+            Some(b'd') => {
+                last = None;
+                output = true;
             }
             Some(b'%') => output = true,
             _ => {}
@@ -1284,6 +1292,26 @@ mod selection_tests {
         let term = open("%p1%l%d;%p2%s");
         assert_eq!(term.set_selection("cp", b"x").unwrap(), b"2;eA==");
         assert_eq!(expand_ss("[%p1%l%s|%p2%d|%s%l%d]", "c", "x"), b"[|0|0]");
+    }
+
+    /// `%d` is output: an `Ms` that prints only its parameters' lengths
+    /// is kept, as `tiparm_s` gives "21" for "cc" and "?". Lengths never
+    /// printed are none.
+    #[test]
+    fn an_ms_of_printed_lengths_is_valid() {
+        let open = |ms: &str| {
+            let over = format!("xterm*:Ms={ms}");
+            Term::open("xterm-256color", &[], None, &[], &[over]).unwrap()
+        };
+        let term = open("%p1%l%d%p2%l%d");
+        assert_eq!(term.set_selection("cc", b"x").unwrap(), b"24");
+        assert_eq!(expand_ss("%p1%l%d%p2%l%d", "cc", "?"), b"21");
+        assert!(open("%p1%l%p2%l").set_selection("cc", b"x").is_none());
+        // A number printed is still no string parameter.
+        assert!(!ms_is_valid("%p1%d%p2%d"));
+        assert!(!ms_is_valid("%p1%d%l%p2%l"));
+        // Two pushed at once: only the last is seen used (ncurses: NULL).
+        assert!(!ms_is_valid("%p1%p2%l%l%d"));
     }
 
     /// Reference PTY probe: `setb -w hello-off` -> `\e]52;;aGVsbG8tb2Zm\a`.

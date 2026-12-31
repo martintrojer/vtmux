@@ -10,7 +10,7 @@
 //! the kitty graphics protocol gives them
 //! (<https://sw.kovidgoyal.net/kitty/graphics-protocol/>).
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap};
 use std::fmt::Write as _;
 
 use libghostty_vt::Terminal;
@@ -652,7 +652,12 @@ impl PlacedImages {
                 );
             }
             term.vt_write(delete.as_bytes());
-            let unnamed: HashSet<Placed> = placed(term)?.1.into_iter().collect();
+            // Counted: one of Ghostty's can equal one of the program's in
+            // all it lists, and only as many as are left are Ghostty's.
+            let mut unnamed: HashMap<Placed, usize> = HashMap::new();
+            for p in placed(term)?.1 {
+                *unnamed.entry(p).or_default() += 1;
+            }
             let mut delete = String::new();
             for id in images {
                 let _ = write!(delete, "\x1b_Ga=d,d=i,i={id},q=2\x1b\\");
@@ -662,7 +667,11 @@ impl PlacedImages {
                 return None;
             }
             lifted.extend(all.into_iter().map(|p| {
-                let named = p.placement != 0 && !unnamed.contains(&p);
+                let left = unnamed.get_mut(&p).filter(|n| **n > 0);
+                let named = p.placement != 0 && left.is_none();
+                if let Some(n) = left {
+                    *n -= 1;
+                }
                 (p, named)
             }));
         }
@@ -1517,6 +1526,45 @@ mod tests {
         assert!(t.graphics_image(1).is_some());
         t.feed(b"\x1bc");
         assert_eq!(t.graphics_storage(false).0, 0);
+    }
+
+    /// Ghostty's own id 1 and the program's `p=1`, of one image at one
+    /// cell with the same keys, differ in nothing Ghostty lists: each comes
+    /// back as what it was, so `p=1` still names one of them.
+    #[test]
+    fn clear_history_h_tells_a_named_placement_from_its_unnamed_twin() {
+        for named_first in [false, true] {
+            let mut t = term_with(true);
+            t.feed(format!("{LINK}\x1b_Ga=t,f=24,s=1,v=1,i=1;{RED}\x1b\\").as_bytes());
+            // Ghostty's id 0, elsewhere, so that the twin's is 1.
+            t.feed(b"\x1b_Ga=p,i=1,C=1\x1b\\\x1b[3;4H");
+            let mut twins = ["\x1b_Ga=p,i=1,C=1\x1b\\", "\x1b_Ga=p,i=1,p=1,C=1\x1b\\"];
+            if named_first {
+                twins.reverse();
+            }
+            t.feed(twins.concat().as_bytes());
+            let at = |t: &PaneTerm| placements(t).iter().map(|p| p.at).collect::<Vec<_>>();
+            let twin = Some((3, 2));
+            let ids: Vec<_> = placements(&t)
+                .iter()
+                .filter(|p| p.at == twin)
+                .map(|p| p.placement)
+                .collect();
+            assert_eq!(ids, [1, 1]);
+            let before = at(&t);
+            assert_eq!(before, [Some((2, 0)), twin, twin]);
+
+            // Twice: what the first put back is told apart again.
+            for _ in 0..2 {
+                clear_with_links(&mut t);
+                assert_eq!(at(&t), before);
+                t.feed(LINK.as_bytes());
+            }
+            t.feed(b"\x1b_Ga=d,d=i,i=1,p=1\x1b\\");
+            assert_eq!(at(&t), before[..2], "p=1 alone is deleted");
+            t.feed(b"\x1b_Ga=d,d=i,i=1,p=1\x1b\\");
+            assert_eq!(at(&t), before[..2], "the twin has no id to delete");
+        }
     }
 
     /// Both screens keep their images and placements, whichever is up; a
