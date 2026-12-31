@@ -619,7 +619,6 @@ impl PaneTerm {
     /// [`Self::new`], or `None` if libghostty can't allocate the terminal
     /// (a size from untrusted input, such as a snapshot).
     #[must_use]
-    #[allow(clippy::too_many_lines)] // one registration per Ghostty effect
     pub fn try_new(cols: u16, rows: u16, history_lines: usize) -> Option<Self> {
         let (cols, rows) = (cols.max(1), rows.max(1));
         let mut term = Terminal::new(TerminalOptions {
@@ -628,7 +627,18 @@ impl PaneTerm {
             max_scrollback: if history_lines == 0 { 0 } else { usize::MAX },
         })
         .ok()?;
+        // tmux implements no Kitty graphics, so keep their state (and
+        // memory) out until a screen is granted (D33). This only fails when
+        // the feature is compiled out, which is the outcome we want anyway.
+        let _ = term.set_kitty_image_storage_limit(0);
+        Self::over(term, cols, history_lines)
+    }
 
+    /// A new pane over `term`, `cols` wide: one just made, or another
+    /// pane's, whose callbacks this pane's replace and whose image storage
+    /// is left as it is.
+    #[allow(clippy::too_many_lines)] // one registration per Ghostty effect
+    fn over(mut term: Terminal<'static, 'static>, cols: u16, history_lines: usize) -> Option<Self> {
         let replies: Rc<RefCell<Vec<Reply>>> = Rc::new(RefCell::new(Vec::new()));
         let sink = Rc::clone(&replies);
         let theme_sink = Rc::clone(&replies);
@@ -705,10 +715,6 @@ impl PaneTerm {
             .and_then(|t| t.on_xtversion(|_| Some("tmux 3.8a")));
         registered.ok()?;
 
-        // tmux implements neither Kitty graphics nor the Glyph Protocol, so
-        // keep their state (and memory) out. Both calls only fail when the
-        // feature is compiled out, which is the outcome we want anyway.
-        let _ = term.set_kitty_image_storage_limit(0);
         // D33: images arrive only as data in the escape (`t=d`). File,
         // temporary-file and shared-memory media are refused for every
         // pane (Ghostty answers `EINVAL: unsupported medium`, `LoadingImage
@@ -718,6 +724,8 @@ impl PaneTerm {
         let _ = term.set_kitty_image_from_file_allowed(false);
         let _ = term.set_kitty_image_temp_dir(None);
         let _ = term.set_kitty_image_from_shared_mem_allowed(false);
+        // tmux has no Glyph Protocol either; as for the images' limit, a
+        // failure means it is compiled out.
         let _ = term.set_glyph_protocol_enabled(false);
         keep_clustering(&mut term);
         // Modes 47, 1047 and 1049 as tmux switches screens, the primary
@@ -789,6 +797,12 @@ impl PaneTerm {
         // (Ghostty's default would keep 65 MiB of one with no end).
         pane.bound_graphics_command();
         Some(pane)
+    }
+
+    /// The pane's Ghostty terminal alone. Everything else goes, the pins
+    /// into its pages (`marks`, `alt_entry`, `pin`) with it.
+    fn into_terminal(self) -> Terminal<'static, 'static> {
+        self.term.value
     }
 
     /// Give Ghostty the line limit: one page more than tmux's history can

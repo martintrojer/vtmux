@@ -300,8 +300,11 @@ pub fn parse_x11(s: &str) -> Option<(u8, u8, u8)> {
     if let Some(rest) = s.strip_prefix('#')
         && (len == 7 || len == 13)
     {
+        // By `get`: the length is in bytes, so a cut may fall inside a
+        // character that is no hex digit anyway.
         let n = rest.len() / 3;
-        return triple([&rest[..n], &rest[n..2 * n], &rest[2 * n..]], n);
+        let parts = [rest.get(..n)?, rest.get(n..2 * n)?, rest.get(2 * n..)?];
+        return triple(parts, n);
     }
     let ints: Vec<&str> = s.split(',').collect();
     if let [r, g, b] = ints[..]
@@ -934,6 +937,25 @@ mod tests {
             "#12",
             "nope",
             "rgb:gg/00/00",
+        ] {
+            assert_eq!(parse_x11(bad), None, "{bad}");
+        }
+    }
+
+    /// The forms go by length in bytes: a character of several bytes may
+    /// lie across the cut between two channels, which is no colour.
+    #[test]
+    fn x11_replies_with_wide_characters_are_no_colour() {
+        for bad in [
+            "#1é234",
+            "#123é4",
+            "#é1234",
+            "#€€",
+            "#123é4567890",
+            "#1234567é890",
+            "rgb:1é/34/5",
+            "é,1,2",
+            "é",
         ] {
             assert_eq!(parse_x11(bad), None, "{bad}");
         }

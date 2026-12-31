@@ -174,6 +174,10 @@ impl Palette {
         self.names = names;
     }
 
+    pub(crate) fn name_check(&self) -> NameCheck {
+        self.names
+    }
+
     /// RIS and `OSC 104` with no argument: `colour_palette_clear`.
     pub(crate) fn clear(&mut self) {
         self.entries = None;
@@ -453,17 +457,32 @@ fn int_triple(p: &[u8]) -> Option<[u32; 3]> {
 }
 
 /// `sscanf` `%lf`: the longest prefix that is a decimal float, after white
-/// space.
+/// space: an optional sign, digits with at most one `.` among or around
+/// them, and an exponent if it has digits. Read once, front to back: a
+/// pane's OSC may be as long as `input-buffer-size`.
 fn scan_f64(s: &[u8]) -> Option<(f64, &[u8])> {
     let at = s.iter().take_while(|b| c_space(**b)).count();
     let body = &s[at..];
-    let ok = |n: usize| {
-        body[..n]
-            .iter()
-            .all(|b| b.is_ascii_digit() || b".+-eE".contains(b))
-            && std::str::from_utf8(&body[..n]).is_ok_and(|t| t.parse::<f64>().is_ok())
-    };
-    let n = (1..=body.len()).rev().find(|&n| ok(n))?;
+    let sign = |i: usize| usize::from(matches!(body.get(i), Some(b'+' | b'-')));
+    let digits = |i: usize| body[i..].iter().take_while(|b| b.is_ascii_digit()).count();
+    let whole = sign(0);
+    let mut mantissa = digits(whole);
+    let mut n = whole + mantissa;
+    if body.get(n) == Some(&b'.') {
+        let fraction = digits(n + 1);
+        mantissa += fraction;
+        n += 1 + fraction;
+    }
+    if mantissa == 0 {
+        return None;
+    }
+    if matches!(body.get(n), Some(b'e' | b'E')) {
+        let from = n + 1 + sign(n + 1);
+        let exponent = digits(from);
+        if exponent > 0 {
+            n = from + exponent;
+        }
+    }
     let v = std::str::from_utf8(&body[..n]).ok()?.parse().ok()?;
     Some((v, &body[n..]))
 }
@@ -607,6 +626,69 @@ mod tests {
                 String::from_utf8_lossy(form)
             );
         }
+    }
+
+    /// The scan takes what trying every prefix, longest first, takes, for
+    /// every string of up to six of the bytes it tells apart.
+    #[test]
+    fn a_float_is_the_longest_prefix_that_parses() {
+        fn by_prefix(s: &[u8]) -> Option<(f64, &[u8])> {
+            let body = &s[s.iter().take_while(|b| c_space(**b)).count()..];
+            (1..=body.len()).rev().find_map(|n| {
+                let float = |b: &u8| b.is_ascii_digit() || b".+-eE".contains(b);
+                let text = body[..n].iter().all(float).then_some(&body[..n])?;
+                let v = std::str::from_utf8(text).ok()?.parse().ok()?;
+                Some((v, &body[n..]))
+            })
+        }
+        const BYTES: &[u8] = b"07.+-eE/ ";
+        let mut level = vec![Vec::new()];
+        for _ in 0..=6 {
+            let mut next = Vec::new();
+            for s in &level {
+                let bits = |r: Option<(f64, &[u8])>| r.map(|(v, r)| (v.to_bits(), r.len()));
+                assert_eq!(
+                    bits(scan_f64(s)),
+                    bits(by_prefix(s)),
+                    "{}",
+                    String::from_utf8_lossy(s)
+                );
+                if s.len() < 6 {
+                    next.extend(BYTES.iter().map(|&b| [&s[..], &[b]].concat()));
+                }
+            }
+            level = next;
+        }
+        for s in [
+            &b"inf"[..],
+            b"nan",
+            b"infinity",
+            b"0x1p3",
+            b"\xff",
+            b"1\xff",
+        ] {
+            let rest = |r: Option<(f64, &[u8])>| r.map(|(_, r)| r.len());
+            assert_eq!(rest(scan_f64(s)), rest(by_prefix(s)));
+        }
+    }
+
+    /// A colour as long as `input-buffer-size` allows is refused in one
+    /// pass: every prefix was tried, seconds of the server for one OSC.
+    #[test]
+    fn a_long_malformed_cmyk_is_refused_quickly() {
+        const LEN: usize = 256 * 1024;
+        let mut p = palette();
+        let start = std::time::Instant::now();
+        for form in ["cmyk:", "cmy:"] {
+            for tail in ["x", "e", ".", "-", "/"] {
+                let number = "1".repeat(LEN / 2);
+                let payload = format!("10;{form}{number}{}", tail.repeat(LEN / 2));
+                assert!(!osc(&mut p, payload.as_bytes()), "{form} {tail}");
+            }
+        }
+        // Milliseconds in a debug build; the old scan took minutes.
+        let took = start.elapsed();
+        assert!(took < std::time::Duration::from_secs(5), "{took:?}");
     }
 
     #[test]
