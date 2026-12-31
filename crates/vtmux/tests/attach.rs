@@ -3479,7 +3479,7 @@ fn alternate_flush(
         "w=0; trap 'w=$((w+1))' WINCH; printf '{before}P '; \
          while [ $w -lt 2 ]; do \
          if [ $w -eq 1 ] && [ -z \"$a\" ]; then a=1; printf 'S1 '; fi; sleep 0.01; done; \
-         while [ ! -e go ]; do :; done; n=$w; printf '{seq}'; \
+         while [ ! -e go ]; do :; done; n=$w; printf '{seq}'; : >sent; \
          while [ $w -eq $n ] && [ ! -e stop ]; do :; done; \
          s=$w; : >answered; \
          if [ $n -ne 2 ]; then printf 'VOID.'; \
@@ -3520,7 +3520,15 @@ fn alternate_flush(
     thread::sleep(go_delay);
     let late = resized.0.elapsed() > GO_WITHIN;
     std::fs::write(dir.path().join("go"), b"").unwrap();
-    thread::sleep(STOP_AT.saturating_sub(resized.0.elapsed()));
+    common::wait("the script sent the sequence", || {
+        dir.path().join("sent").exists()
+    });
+    let stop_wait = if late {
+        Duration::from_millis(50)
+    } else {
+        STOP_AT.saturating_sub(resized.0.elapsed())
+    };
+    thread::sleep(stop_wait);
     std::fs::write(dir.path().join("stop"), b"").unwrap();
     let mut answer = String::new();
     common::wait("the script's answer", || {

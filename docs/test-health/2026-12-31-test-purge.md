@@ -8,7 +8,7 @@
 - **The base moved.** BEFORE is 65e28327. This branch starts at 8cf99740, which has 23 more tests (#41).
 - **The host was shared** in both sets (Mac16,6, 16 cores, load 10-26 BEFORE, 14-22 AFTER), so small differences are noise.
 - **CI times are estimates** from job and stage medians. The new matrix has not run on GitHub.
-- **The slow gate was not run whole.** Run: lint, `cargo test --workspace`, a type-check for x86_64 Linux, one regress script and four oracle scenarios. Not run: the full regress and replays, and `ghostty-zig`. No production code changed.
+- **The slow gate was not run whole.** Run: lint, `cargo test --workspace`, a type-check for x86_64 Linux, one regress script and four oracle scenarios. Not run: the full regress and replays, and `ghostty-zig`. No published-crate production code changed (only `#[cfg(debug_assertions)]` test hooks and `xtask`'s `--only` glob helper).
 
 ## Tests
 
