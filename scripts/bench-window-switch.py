@@ -8,6 +8,9 @@ From C-b n to the last pane row of the other window, one client, one pane per
 window: "sparse" has 10 characters on each line, "full" fills them. --rss is the
 server with 11 such windows, 1.5 s after the last switch. Linux and macOS.
 
+A size is the window's (and its pane's), not the client's: 300x80 is a client
+PTY of 300x81, one row of it the status line.
+
 Servers for every binary run side by side and are measured in interleaved
 batches, so host load hits each alike. Private TMUX_TMPDIR, $TMUX unset, every
 server killed at the end."""
@@ -82,6 +85,7 @@ class Server:
         return s * 1000
     def rss(self): return int(subprocess.run(["ps", "-o", "rss=", "-p", str(self.pid)], capture_output=True, text=True).stdout)
 print("load", os.getloadavg())
+print("sizes: window/pane; the client PTY has 1 more row, the status line")
 if RSS:
     cols, rows = map(int, RSS.split("x"))
     for name, b in bins:

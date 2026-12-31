@@ -320,6 +320,18 @@ impl Compositor {
         tags: Vec<u64>,
         frame: &[u8],
     ) -> Vec<u8> {
+        self.take_shown_used(shown, tags, Vec::new(), frame)
+    }
+
+    /// [`Self::take_shown`] of rows whose used columns are known
+    /// ([`super::used_cols`]).
+    pub(crate) fn take_shown_used(
+        &mut self,
+        shown: Option<Rc<Snapshot>>,
+        tags: Vec<u64>,
+        used: Vec<u16>,
+        frame: &[u8],
+    ) -> Vec<u8> {
         // An empty frame changes nothing: the terminal shows it already.
         if frame.is_empty() {
             return Vec::new();
@@ -327,9 +339,11 @@ impl Compositor {
         self.forced.clear();
         let before = std::mem::replace(&mut self.last, shown);
         let before_tags = std::mem::replace(&mut self.last_tags, tags);
+        let before_used = std::mem::replace(&mut self.last_used, used);
         if let Some(before) = before.filter(|b| Rc::strong_count(b) == 1) {
             self.spare = Some(before);
             self.spare_tags = before_tags;
+            self.spare_used = before_used;
         }
         self.sent = Some(std::time::Instant::now());
         frame.to_vec()
@@ -338,13 +352,27 @@ impl Compositor {
     /// [`Self::frame_tagged`] of `screen` when [`Self::writes_as`] said it
     /// writes `frame`: the same state afterwards, without encoding it.
     pub fn take_frame(&mut self, screen: Snapshot, tags: Vec<u64>, frame: &[u8]) -> Vec<u8> {
+        self.take_frame_used(screen, tags, Vec::new(), frame)
+    }
+
+    /// [`Self::take_frame`] of rows whose used columns are known
+    /// ([`super::used_cols`]).
+    pub(crate) fn take_frame_used(
+        &mut self,
+        screen: Snapshot,
+        tags: Vec<u64>,
+        used: Vec<u16>,
+        frame: &[u8],
+    ) -> Vec<u8> {
         if frame.is_empty() {
             self.recycle(screen, tags);
+            self.spare_used = used;
             return Vec::new();
         }
         self.forced.clear();
         self.spare = self.last.replace(Rc::new(screen));
         self.spare_tags = std::mem::replace(&mut self.last_tags, tags);
+        self.spare_used = std::mem::replace(&mut self.last_used, used);
         self.sent = Some(std::time::Instant::now());
         frame.to_vec()
     }

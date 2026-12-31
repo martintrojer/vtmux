@@ -6,9 +6,9 @@ Host: Apple M4 Max (16 cores), macOS 27.3.1, shared with other builds: load 26-3
 
 ## Before and after
 
-`python3 scripts/bench-window-switch.py --rounds 4 --n 10 base=<7b1cfd06> new=<branch> tmux=<tmux 3.8a>`, twice. Median ms from `C-b n` to the last pane row of the other window (240 switches a cell with no gap, 40 with 30 ms between them):
+`python3 scripts/bench-window-switch.py --rounds 4 --n 10 base=<7b1cfd06> new=<branch> tmux=<tmux 3.8a>`, twice. Median ms from `C-b n` to the last pane row of the other window (240 switches a cell with no gap, 40 with 30 ms between them). A size here is the window's, and its one pane's: `300x80` is a client PTY of 300x81, one row of it the status line.
 
-| client | lines | gap | base | new | tmux 3.8a |
+| window | lines | gap | base | new | tmux 3.8a |
 |---|---|---|---|---|---|
 | 100x50 | sparse | 0 ms | 0.42, 0.50 | 0.17, 0.22 | 0.34, 0.40 |
 | 100x50 | sparse | 30 ms | 0.68, 0.62 | 0.44, 0.39 | 0.53, 0.52 |
@@ -36,8 +36,8 @@ Median microseconds per switch at 300x80, each step timed alone in one process (
 
 - **Read.** A row's cells come from Ghostty in one call instead of about seven a cell, and are decoded from their bits as a capture's are; the blank end of a row is not read cell by cell.
 - **Scene.** Its rows are marked in runs and looked over once, and it keeps each row's spans, which composing looked for twice per cell.
-- **Compose.** The rows composed for the last window are composed into again. A row's tag holds how many columns it uses.
-- **Copy, diff.** Tagged rows are copied and compared up to where either row ends. A cell of one ASCII character skips the checks for characters a terminal may draw at another width.
+- **Compose.** The rows composed for the last window are composed into again. Each row keeps how many columns it uses, beside its tag.
+- **Copy, diff.** Composed rows are copied and compared up to where either row ends. A cell of one ASCII character skips the checks for characters a terminal may draw at another width.
 
 Tried and left out: comparing styles as packed integers instead of field by field was 2.6 against 3.0 ns a cell.
 

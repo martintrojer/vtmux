@@ -339,6 +339,36 @@ fn span_key(cell: &SceneCell, x: u16) -> Option<(bool, PaneId, i64)> {
     }
 }
 
+/// The spans of a scene row of these cells ([`Scene::spans`]).
+pub(super) fn spans_of(row: &[SceneCell]) -> Vec<(u16, u16)> {
+    let mut spans = SpanRuns::default();
+    for (x, cell) in (0..).zip(row) {
+        spans.push(x, cell);
+    }
+    spans.spans
+}
+
+/// A row's spans, from its cells left to right.
+#[derive(Default)]
+struct SpanRuns {
+    spans: Vec<(u16, u16)>,
+    /// The last cell's [`span_key`].
+    last: Option<(bool, PaneId, i64)>,
+}
+
+impl SpanRuns {
+    fn push(&mut self, x: u16, cell: &SceneCell) {
+        let key = span_key(cell, x);
+        if key.is_some() {
+            match self.spans.last_mut() {
+                Some((_, end)) if key == self.last => *end = x + 1,
+                _ => self.spans.push((x, x + 1)),
+            }
+        }
+        self.last = key;
+    }
+}
+
 fn int(n: u32) -> i32 {
     i32::try_from(n).unwrap_or(i32::MAX)
 }
@@ -400,17 +430,9 @@ impl Scene {
         }
         for row in scene.cells.chunks(usize::from(cols).max(1)) {
             let mut on: Vec<(PaneId, u32)> = Vec::new();
-            let mut spans: Vec<(u16, u16)> = Vec::new();
-            let mut last = None;
+            let mut spans = SpanRuns::default();
             for (x, cell) in (0..cols).zip(row) {
-                let key = span_key(cell, x);
-                if key.is_some() {
-                    match spans.last_mut() {
-                        Some((_, end)) if key == last => *end = x + 1,
-                        _ => spans.push((x, x + 1)),
-                    }
-                }
-                last = key;
+                spans.push(x, cell);
                 match cell {
                     SceneCell::Pane { pane, py, .. } => {
                         if on.last() != Some(&(*pane, *py)) {
@@ -424,7 +446,7 @@ impl Scene {
                 }
             }
             scene.row_panes.push(on);
-            scene.spans.push(spans);
+            scene.spans.push(spans.spans);
         }
         scene
     }
@@ -449,7 +471,8 @@ impl Scene {
     /// Row `y`'s `tty_draw_line` spans, left to right, as columns
     /// `start..end`: the runs of one pane's content or status line,
     /// contiguous in the pane (screen-redraw.c `redraw_build_spans`). The
-    /// cells between them are drawn one by one.
+    /// cells between them are drawn one by one. As [`Self::build`] made
+    /// them: [`spans_of`] has those of cells changed since.
     #[must_use]
     pub(super) fn spans(&self, y: u16) -> &[(u16, u16)] {
         self.spans.get(usize::from(y)).map_or(&[], Vec::as_slice)

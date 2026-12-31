@@ -4112,8 +4112,8 @@ impl Server {
         let Some(client) = self.clients.get_mut(&id) else {
             return Vec::new();
         };
-        let (mut screen, mut tags) = client.compositor.buffer(cols, rows, keep);
-        let window = (&mut screen, &mut tags[..], plain);
+        let (mut screen, mut tags, held_used) = client.compositor.buffer_used(cols, rows, keep);
+        let window = (&mut screen, &mut tags[..], &held_used[..], plain);
         self.draw_window(id, s, caps, window, (scene_y, area), held, drawing);
         let status_tags = plain.then_some(tags.as_mut_slice());
         self.draw_status(
@@ -4128,7 +4128,11 @@ impl Server {
         );
         // screen-redraw.c:1813: the overlay over everything else.
         self.draw_popup(id, caps, &mut screen, held_popup);
-        self.frame_shared(id, screen, tags, caps, turn)
+        let used = drawing.map_or_else(Vec::new, |d| {
+            let compose = d.shared.composition.compose.borrow();
+            compose.row_used(&tags, scene_y)
+        });
+        self.frame_shared(id, screen, (tags, used), caps, turn)
     }
 
     /// Client `id`'s plain frame taken from a client before it this turn
@@ -4185,24 +4189,27 @@ impl Server {
             assert_eq!(own, same.frame, "a frame taken is the client's own");
         }
         let leader = leader.clone_shown();
+        let used = composition.compose.borrow().row_used(&tags, y);
         #[cfg(test)]
         {
             let (draws, frames, taken) = client.window_cache.shared.get();
             client.window_cache.shared.set((draws, frames, taken + 1));
         }
         let client = self.clients.get_mut(&id).expect("client");
-        Some(client.compositor.take_shown(leader, tags, &same.frame))
+        let compositor = &mut client.compositor;
+        Some(compositor.take_shown_used(leader, tags, used, &same.frame))
     }
 
     /// Client `id`'s compositor's frame of `screen`: the bytes a client
     /// before it wrote this turn when its terminal showed the same and its
     /// new screen is the same ([`crate::render::Compositor::writes_as`]),
-    /// else its own, offered to the clients after it.
+    /// else its own, offered to the clients after it. `screen` comes with
+    /// its row tags and used columns ([`crate::render::used_cols`]).
     fn frame_shared(
         &mut self,
         id: ClientId,
         screen: vtmux_vt::Snapshot,
-        tags: Vec<u64>,
+        (tags, used): (Vec<u64>, Vec<u16>),
         caps: crate::render::Caps,
         turn: &mut crate::render::share::Turn,
     ) -> Vec<u8> {
@@ -4226,14 +4233,14 @@ impl Server {
                 let (draws, frames, taken) = client.window_cache.shared.get();
                 client.window_cache.shared.set((draws, frames + 1, taken));
             }
-            let frame = client.compositor.take_frame(screen, tags, frame);
+            let frame = client.compositor.take_frame_used(screen, tags, used, frame);
             #[cfg(debug_assertions)]
             assert_eq!(frame, own, "a shared frame is the client's own");
             return frame;
         }
         let compositor = &mut self.clients.get_mut(&id).expect("client").compositor;
         let forced = compositor.forced().to_vec();
-        let frame = compositor.frame_tagged(screen, tags, caps);
+        let frame = compositor.frame_tagged_used(screen, tags, used, caps);
         turn.publish_frame(id.0, caps, size, forced, &frame);
         frame
     }
@@ -4794,8 +4801,8 @@ impl Server {
     /// Client `id`'s window `drawing` in rows `y..y + rows` of `screen`,
     /// with the active pane's cursor. `held` is what the terminal shows in
     /// those rows while pane output is frozen: pane content cells keep it.
-    /// `screen` comes with its row tags
-    /// ([`crate::render::Compositor::buffer`]) and whether the frame is
+    /// `screen` comes with its row tags and used columns
+    /// ([`crate::render::Compositor::buffer_used`]) and whether the frame is
     /// plain (nothing drawn over the window), in which case its window rows
     /// still hold an earlier frame's and only the changed ones are copied.
     #[expect(clippy::too_many_arguments, reason = "the redraw's inputs")]
@@ -4804,7 +4811,7 @@ impl Server {
         id: ClientId,
         s: SessionId,
         caps: crate::render::Caps,
-        (screen, tags, plain): (&mut vtmux_vt::Snapshot, &mut [u64], bool),
+        (screen, tags, used, plain): (&mut vtmux_vt::Snapshot, &mut [u64], &[u16], bool),
         (y, rows): (u16, u16),
         held: Option<&[vtmux_vt::Cell]>,
         drawing: Option<&WindowDrawing>,
@@ -4824,7 +4831,7 @@ impl Server {
             composition
                 .compose
                 .borrow()
-                .copy_rows(screen, y, rows, tags);
+                .copy_rows_used(screen, y, rows, tags, used);
             (screen.cursor, screen.cursor_visible) = cursor;
             return;
         }

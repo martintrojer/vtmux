@@ -301,14 +301,18 @@ fn fill(base: &CellStyle, f: &styled::Cell) -> styled::Cell {
     }
 }
 
-/// Draw `scene` into the top `scene.rows` rows of `screen`.
+/// Draw `scene` into the top `scene.rows` rows of `screen`, as its cells
+/// are now: they may have changed since it was built.
 pub fn compose(scene: &Scene, d: &Draw, theme: &Theme, screen: &mut Snapshot) {
     let cols = usize::from(screen.cols);
     // The last row drawn left the terminal cursor past its last column.
     let mut ended_written = false;
     for (y, row) in (0..scene.rows.min(screen.rows)).zip(screen.cells.chunks_mut(cols.max(1))) {
         let mut used = row.len();
-        ended_written = compose_row(scene, d, theme, row, &mut used, y, ended_written);
+        let at = usize::from(y) * usize::from(scene.cols);
+        let spans = super::scene::spans_of(&scene.cells[at..][..usize::from(scene.cols)]);
+        let line = (row, &mut used);
+        ended_written = compose_row(scene, &spans, d, theme, line, y, ended_written);
     }
 }
 
@@ -316,7 +320,8 @@ pub fn compose(scene: &Scene, d: &Draw, theme: &Theme, screen: &mut Snapshot) {
 /// inputs are unchanged: the same scene, styles and theme, and the same
 /// content rows of the panes on them ([`PaneDraw::stamps`]). A key's echo
 /// then composes one row, not the window. Returns whether any row was
-/// composed again; [`ComposeCache::copy_to`] draws the result.
+/// composed again; [`ComposeCache::copy_to`] draws the result. `scene` is
+/// as [`Scene::build`] made it.
 pub fn compose_cached(
     cache: &mut ComposeCache,
     scene: &Rc<Scene>,
@@ -338,7 +343,7 @@ pub fn compose_cached(
             row.sig = None;
             if row.cells.len() != usize::from(cols) {
                 row.cells.resize(usize::from(cols), Cell::default());
-                row.tag = 0;
+                row.used = cols;
             }
         }
         cache.scene = Some(Rc::clone(scene));
@@ -364,21 +369,24 @@ pub fn compose_cached(
                 above: false,
                 ended: false,
                 tag: 0,
+                used: cols,
                 cells: vec![Cell::default(); usize::from(cols)],
             });
         }
         let row = &mut cache.rows[i];
         let above = ended_written;
-        let mut used = tag_used(row.tag, row.cells.len());
+        let mut used = usize::from(row.used);
         if scene.cols < cols {
             super::clear_cells(&mut row.cells[usize::from(scene.cols)..]);
             used = row.cells.len();
         }
-        ended_written = compose_row(scene, d, theme, &mut row.cells, &mut used, y, above);
+        let line = (&mut row.cells[..], &mut used);
+        ended_written = compose_row(scene, scene.spans(y), d, theme, line, y, above);
         row.sig = sig;
         row.above = above;
         row.ended = ended_written;
-        row.tag = tag_of(used);
+        row.tag = new_row_tag();
+        row.used = u16::try_from(used).unwrap_or(cols);
         changed = true;
     }
     if changed {
@@ -389,40 +397,15 @@ pub fn compose_cached(
 
 /// How many rows have been tagged: a tag is unique across every cache, so
 /// a screen row with one ([`ComposeCache::copy_rows`]) holds exactly the
-/// row that was given it.
+/// row that was given it. Counting up from 1, it reaches neither tag 0 nor
+/// [`BLANK_ROW`].
 static ROW_VERSION: AtomicU64 = AtomicU64::new(1);
 
-/// The low bits of a row tag: how many columns the row uses
-/// ([`tag_used`]). The rest is its [`ROW_VERSION`].
-const USED_BITS: u32 = 16;
-
-/// A new tag for a row whose cells from column `used` on are
-/// [`Cell::BLANK`]. A row carries its extent with its identity, so
-/// whoever copies or compares tagged rows can leave their blank ends
-/// alone: on a wide window they are most of it.
-fn tag_of(used: usize) -> u64 {
-    let used = u16::try_from(used).unwrap_or(u16::MAX);
-    ROW_VERSION.fetch_add(1, Ordering::Relaxed) << USED_BITS | u64::from(used)
-}
-
-/// The columns of a `cols` wide row tagged `tag` that may hold something
-/// else than [`Cell::BLANK`]: all of them for a row drawn some other way
-/// (tag 0) or left empty ([`BLANK_ROW`], whose cells are
-/// [`Cell::default`]).
-#[must_use]
-pub(super) fn tag_used(tag: u64, cols: usize) -> usize {
-    if tag == 0 {
-        return cols;
-    }
-    let used = tag & ((1 << USED_BITS) - 1);
-    usize::try_from(used).map_or(cols, |used| used.min(cols))
-}
-
-/// A tag no row has had yet, for a row drawn some other way that is tagged
-/// too (a status line, [`super::status`]).
+/// A tag no row has had yet, for a composed row or one drawn some other way
+/// that is tagged too (a status line, [`super::status`]).
 #[must_use]
 pub fn new_row_tag() -> u64 {
-    tag_of(usize::MAX)
+    ROW_VERSION.fetch_add(1, Ordering::Relaxed)
 }
 
 /// The tag of a screen row [`ComposeCache::copy_rows`] left blank; no
@@ -473,13 +456,41 @@ impl ComposeCache {
         }
     }
 
+    /// The used columns ([`super::used_cols`]) of a screen's rows tagged
+    /// `tags`, the composed rows from row `y` on: a row that does not hold
+    /// the composed one, by its tag, may use all of them.
+    pub(crate) fn row_used(&self, tags: &[u64], y: u16) -> Vec<u16> {
+        let mut used = vec![u16::MAX; tags.len()];
+        let lines = used.iter_mut().zip(tags).skip(usize::from(y));
+        for ((used, &tag), row) in lines.zip(&self.rows) {
+            if tag == row.tag {
+                *used = row.used;
+            }
+        }
+        used
+    }
+
     /// [`Self::copy_to`] straight into rows `y..y + rows` of `screen`,
     /// which still holds an earlier frame: `tags` has, per screen row, the
     /// tag of the row it holds (0 when unknown, [`BLANK_ROW`] when blank),
     /// and only rows whose tag differs are copied (or blanked, below the
-    /// composed rows), up to where both are blank. A frame where one pane
-    /// row changed copies one row, not the window.
+    /// composed rows). A frame where one pane row changed copies one row,
+    /// not the window.
     pub fn copy_rows(&self, screen: &mut Snapshot, y: u16, rows: u16, tags: &mut [u64]) {
+        self.copy_rows_used(screen, y, rows, tags, &[]);
+    }
+
+    /// [`Self::copy_rows`] into a screen whose rows' used columns are known
+    /// ([`super::used_cols`], `held` per screen row): a row is copied up to
+    /// where both are blank. [`Self::row_used`] has them afterwards.
+    pub(crate) fn copy_rows_used(
+        &self,
+        screen: &mut Snapshot,
+        y: u16,
+        rows: u16,
+        tags: &mut [u64],
+        held: &[u16],
+    ) {
         let cols = usize::from(screen.cols).max(1);
         let lines = screen.cells.chunks_mut(cols).zip(tags.iter_mut());
         for (i, (row, tag)) in lines
@@ -489,7 +500,8 @@ impl ComposeCache {
         {
             match self.rows.get(i) {
                 Some(cached) if *tag != cached.tag => {
-                    let used = tag_used(*tag, cols).max(tag_used(cached.tag, cols));
+                    let held = super::used_cols(held, usize::from(y) + i, cols);
+                    let used = held.max(usize::from(cached.used).min(cols));
                     row[..used].clone_from_slice(&cached.cells[..used]);
                     *tag = cached.tag;
                 }
@@ -510,9 +522,11 @@ struct CachedRow {
     /// The row above ended written (see [`compose`]'s `ended_written`).
     above: bool,
     ended: bool,
-    /// Unique per composition of the row, with the columns it uses
-    /// ([`tag_of`]); 0 before the first.
+    /// Unique per composition of the row ([`new_row_tag`]); 0 before the
+    /// first.
     tag: u64,
+    /// The cells from this column on are [`Cell::BLANK`].
+    used: u16,
     cells: Vec<Cell>,
 }
 
@@ -660,16 +674,16 @@ fn row_unchanged(scene: &Scene, d: &Draw, y: u16, sig: Option<&[RowInput]>) -> b
             .all(|(&(pane, py), was)| row_input(d, pane, py).as_ref() == Some(was))
 }
 
-/// Row `y` of [`compose`]; `above_ended_written` is what the row above
-/// returned. Returns whether this row ended written. The cells of `line`
-/// from `used` on are [`Cell::BLANK`], before and after: a blank end that
+/// Row `y` of [`compose`], whose spans are `spans` ([`Scene::spans`]);
+/// `above_ended_written` is what the row above returned. Returns whether
+/// this row ended written. The cells of `line` from `used` on are [`Cell::BLANK`], before and after: a blank end that
 /// stays one is not written.
 fn compose_row(
     scene: &Scene,
+    spans: &[(u16, u16)],
     d: &Draw,
     theme: &Theme,
-    line: &mut [Cell],
-    used: &mut usize,
+    (line, used): (&mut [Cell], &mut usize),
     y: u16,
     above_ended_written: bool,
 ) -> bool {
@@ -680,7 +694,6 @@ fn compose_row(
     let mut ended_written = false;
     {
         let width = scene.cols.min(line_cols);
-        let spans = scene.spans(y);
         let spans = spans
             .iter()
             .filter(|&&(x, _)| x < width)
@@ -1812,15 +1825,15 @@ mod tests {
                 cache.copy_to(&mut copied);
                 assert_eq!(copied, want, "composed, {what}");
 
-                let (mut screen, mut tags) = tagged.buffer(COLS, ROWS, 0..ROWS);
-                cache.copy_rows(&mut screen, 0, ROWS, &mut tags);
+                let (mut screen, mut tags, held) = tagged.buffer_used(COLS, ROWS, 0..ROWS);
+                cache.copy_rows_used(&mut screen, 0, ROWS, &mut tags, &held);
+                let used = cache.row_used(&tags, 0);
                 assert_eq!(screen, want, "copied, {what}");
                 let cols = usize::from(COLS);
-                skipped += tags
-                    .iter()
-                    .map(|&t| cols - tag_used(t, cols))
+                skipped += (0..usize::from(ROWS))
+                    .map(|y| cols - super::super::used_cols(&used, y, cols))
                     .sum::<usize>();
-                let frame = tagged.frame_tagged(screen, tags, caps);
+                let frame = tagged.frame_tagged_used(screen, tags, used, caps);
                 let reference = whole.frame(want, caps);
                 assert_eq!(
                     String::from_utf8_lossy(&frame),
@@ -1840,6 +1853,48 @@ mod tests {
                 "blank ends are left out"
             );
         }
+    }
+
+    /// A scene's cells are its callers' to change: [`compose`] draws them as
+    /// they are, not as they were built.
+    #[test]
+    fn compose_draws_the_cells_a_scene_has_now() {
+        let mut terms = [
+            vtmux_vt::PaneTerm::new(9, 4, 10),
+            vtmux_vt::PaneTerm::new(10, 4, 10),
+        ];
+        terms[0].feed(b"abc");
+        let mut draw = two_pane_draw(&terms);
+        draw.outside.text = "#".into();
+        let mut scene = Scene::build(&two_pane_view(), 20, 4);
+        scene.cells[1] = SceneCell::Outside;
+        let mut screen = super::super::blank(None, 20, 4);
+        compose(&scene, &draw, &Theme::default(), &mut screen);
+        let text: Vec<&str> = screen.cells[..3].iter().map(|c| c.text.as_str()).collect();
+        assert_eq!(text, ["a", "#", "c"]);
+    }
+
+    /// The tags [`ComposeCache::copy_rows`] is given are opaque: a row with
+    /// another one is copied whole, whatever the tag's bits.
+    #[test]
+    fn a_row_with_another_tag_is_copied_whole() {
+        let terms = [
+            vtmux_vt::PaneTerm::new(9, 4, 10),
+            vtmux_vt::PaneTerm::new(10, 4, 10),
+        ];
+        let theme = Theme::default();
+        let scene = Rc::new(Scene::build(&two_pane_view(), 20, 4));
+        let mut cache = ComposeCache::default();
+        compose_cached(&mut cache, &scene, &two_pane_draw(&terms), &theme, 20, 4);
+        let mut want = super::super::blank(None, 20, 4);
+        cache.copy_to(&mut want);
+        let mut screen = want.clone();
+        for cell in &mut screen.cells {
+            cell.text = "x".into();
+        }
+        let mut tags = [1 << 40, (1 << 40) + 1, 1 << 50, BLANK_ROW];
+        cache.copy_rows(&mut screen, 0, 4, &mut tags);
+        assert_eq!(screen, want);
     }
 
     /// The cache keeps the cells it composed into through a switch, and
