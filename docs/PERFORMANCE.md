@@ -107,6 +107,8 @@ tmux's cost is parsing, so it grows with panes; vtmux parses cheaper and pays pe
 | key echo p50 / p90, next to a `yes` flood | 1.40 / 1.79 ms | 0.32 / 0.39 ms | 0.23x |
 | `display -p` p50 / p90, a client flooding keys | 22.6 / 25.6 ms | 14.2 / 15.2 ms | 0.63x |
 | `new -d` | 9.8 ms | 7.4 ms | 0.76x |
+| switch windows at 300x80 (macOS), 10 characters a line | 0.48-0.49 ms | 0.35-0.40 ms | 0.7-0.8x |
+| switch windows at 300x80 (macOS), full lines | 1.15-1.37 ms | 1.58-1.86 ms | 1.4x **Worse** |
 | start with the owner's config until it answers | 102 ms | 101 ms | 0.99x |
 | a command while a script pipes commands into `-C` | 8.0-17.0 ms | 2.9-5.1 ms | 0.30-0.36x |
 

@@ -8262,7 +8262,11 @@ mod tests {
     /// -H`, which rebuilds the pane, keeps its counter.
     #[test]
     fn panes_number_links_from_the_counter_they_are_given() {
-        let link = |t: &PaneTerm, y| t.drawn_link((0, y)).unwrap().number();
+        let link = |t: &PaneTerm, y| {
+            let view = t.screen();
+            let cell = view.snapshot().cell(0, y).unwrap();
+            cell.link.as_ref().unwrap().number()
+        };
         let numbers = crate::LinkNumbers::default();
         let (mut a, mut b) = (PaneTerm::new(20, 3, 100), PaneTerm::new(20, 3, 100));
         a.number_links_from(&numbers);

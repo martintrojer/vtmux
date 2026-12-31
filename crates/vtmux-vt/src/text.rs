@@ -21,7 +21,7 @@ pub struct CellText(Repr);
 
 #[derive(Clone)]
 enum Repr {
-    /// `buf[..len]` is UTF-8.
+    /// `buf[..len]` is UTF-8, the rest zeros.
     Inline { len: u8, buf: [u8; INLINE] },
     /// Boxed twice so the type stays 16 bytes: longer text is rare.
     #[expect(
@@ -154,8 +154,15 @@ impl From<CellText> for String {
 }
 
 impl PartialEq for CellText {
+    /// Screens are compared cell by cell: text stored in place compares
+    /// as the fixed-size buffers it is (zeros past its end), not as
+    /// strings.
+    #[inline]
     fn eq(&self, other: &Self) -> bool {
-        self.as_str() == other.as_str()
+        match (&self.0, &other.0) {
+            (Repr::Inline { len: a, buf: x }, Repr::Inline { len: b, buf: y }) => a == b && x == y,
+            _ => self.as_str() == other.as_str(),
+        }
     }
 }
 

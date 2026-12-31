@@ -660,7 +660,8 @@ impl Compositor {
     /// [`cells_differ`]), `None` for a row that does not; every column of
     /// every row when the size changed, and of a row with forced cells.
     /// `None` when nothing differs, the cursor included. Rows tagged alike
-    /// in both are equal without a look (see `last_tags`).
+    /// in both are equal without a look (see `last_tags`), and so are the
+    /// ends of rows past what either uses ([`compose::tag_used`]).
     fn changed_rows(
         &self,
         screen: &Snapshot,
@@ -680,14 +681,17 @@ impl Compositor {
             .enumerate()
             .map(|(y, (new, shown))| {
                 let tag = tags.get(y).copied().unwrap_or(0);
-                if tag != 0 && self.last_tags.get(y) == Some(&tag) {
+                let shown_tag = self.last_tags.get(y).copied().unwrap_or(0);
+                if tag != 0 && shown_tag == tag {
                     return None;
                 }
+                let used = compose::tag_used(tag, width).max(compose::tag_used(shown_tag, width));
+                let (new, shown) = (&new[..used], &shown[..used]);
                 let differs = |(shown, new): (&vtmux_vt::Cell, &vtmux_vt::Cell)| {
                     cells_differ(shown, new, links)
                 };
                 let first = shown.iter().zip(new).position(differs)?;
-                let end = width - shown.iter().zip(new).rev().position(differs)?;
+                let end = used - shown.iter().zip(new).rev().position(differs)?;
                 let col = |i: usize| u16::try_from(i).unwrap_or(u16::MAX);
                 Some((col(first), col(end)))
             })
@@ -756,26 +760,22 @@ impl Compositor {
             // The cell after a lone regional indicator, written whatever
             // the last frame showed there.
             let mut after_regional = None;
+            let row = screen_row(&screen, y);
+            let shown = self.last.as_ref().filter(|_| same_size);
+            let shown = shown.map(|s| screen_row(s, y));
             while x < screen.cols {
                 if x >= end && after_regional.is_none_or(|a| a < x) {
                     break;
                 }
-                let cell = screen
-                    .cell(x, y)
-                    .expect("a screen of cols * rows cells (checked above)");
+                let cell = &row[usize::from(x)];
                 let changed_at = |cx: u16| {
-                    !same_size
+                    let i = usize::from(cx);
+                    shown.is_none_or(|s| cells_differ(&s[i], &row[i], caps.hyperlinks))
                         || is_forced(cx, y)
                         || after_regional == Some(cx)
-                        || match (
-                            self.last.as_ref().and_then(|s| s.cell(cx, y)),
-                            screen.cell(cx, y),
-                        ) {
-                            (Some(shown), Some(new)) => cells_differ(shown, new, caps.hyperlinks),
-                            _ => true,
-                        }
                 };
-                let regional = lone_regional(cell);
+                let glyph = ascii_glyph(cell);
+                let regional = glyph.is_none() && lone_regional(cell);
                 let changed =
                     changed_at(x) || (regional && x + 1 < screen.cols && changed_at(x + 1));
                 if !changed || cell.width == 0 {
@@ -785,6 +785,20 @@ impl Compositor {
                 // tty_cell: a terminal without `am` would scroll.
                 if caps.no_am && y + 1 == screen.rows && x + 1 == screen.cols {
                     break;
+                }
+                // Most of a screen: a character that joins nothing, is one
+                // column wide everywhere and is never erased.
+                if let Some(c) = glyph {
+                    if at != Some((x, y)) {
+                        let _ = write!(out, "\x1b[{};{}H", y + 1, x + 1);
+                    }
+                    if style.style != cell.style || style.link != cell.link {
+                        set_style(&mut out, &mut style, cell.style, cell.link.as_ref(), caps);
+                    }
+                    out.push(c);
+                    x += 1;
+                    at = (x < screen.cols).then_some((x, y));
+                    continue;
                 }
                 if regional {
                     let (next, force) =
@@ -892,6 +906,20 @@ impl Compositor {
         out.into_bytes()
     }
 }
+/// Row `y` of `screen`, which holds `cols * rows` cells.
+fn screen_row(screen: &Snapshot, y: u16) -> &[vtmux_vt::Cell] {
+    let cols = usize::from(screen.cols);
+    &screen.cells[usize::from(y) * cols..][..cols]
+}
+
+/// The character of a one-column cell of one printing ASCII character.
+fn ascii_glyph(cell: &vtmux_vt::Cell) -> Option<char> {
+    match cell.text.as_bytes() {
+        &[c @ b'!'..=b'~'] if cell.width == 1 => Some(char::from(c)),
+        _ => None,
+    }
+}
+
 /// Whether the terminal, which shows `shown`, must be written `new`. A
 /// terminal that is given no links (`links` false) shows none, so a cell
 /// that differs only in its link (a program printing the same linked text
@@ -1328,7 +1356,7 @@ mod tests {
         assert!(!frame.contains(&b'O'));
     }
 
-    fn test_caps() -> Caps {
+    pub(super) fn test_caps() -> Caps {
         Caps {
             rgb: false,
             palette_colours: 256,

@@ -1482,17 +1482,10 @@ impl PaneTerm {
         hyperlink_at(&self.term, y + retained - hsize, x)
     }
 
-    /// The link of the cell at `(x, y)` of the visible screen, which has
-    /// one, as the outer terminal is given it ([`crate::Link`]).
-    pub(crate) fn drawn_link(&self, (x, y): (usize, usize)) -> Option<Arc<crate::Link>> {
-        let gr = self
-            .term
-            .grid_ref(Point::Viewport(PointCoordinate {
-                x: u16::try_from(x).ok()?,
-                y: u32::try_from(y).ok()?,
-            }))
-            .ok()?;
-        let target = LinkTarget::read(&gr)?;
+    /// The link of the cell at `gr` of the visible screen, which has one,
+    /// as the outer terminal is given it ([`crate::Link`]).
+    pub(crate) fn drawn_link(&self, gr: &GridRef<'_>) -> Option<Arc<crate::Link>> {
+        let target = LinkTarget::read(gr)?;
         target.link(&self.links, self.alternate_on())
     }
 
@@ -1858,9 +1851,7 @@ fn read_cells_into(
         raw.truncate(raw.iter().rposition(|c| c.bits() != 0).map_or(0, |x| x + 1));
     }
     cells.reserve(raw.len());
-    // The last style looked up, by its id in the row's page: a run of
-    // cells of one style costs one lookup.
-    let mut last_style: Option<(u32, Style)> = None;
+    let mut lookup = RowStyles::new(styled);
     for (x, &cell) in raw.iter().enumerate() {
         let cell = CellBits(cell.bits());
         if cell.0 == 0 {
@@ -1878,37 +1869,13 @@ fn read_cells_into(
             CellWide::SpacerHead => Width::SpacerHead,
             CellWide::Narrow => Width::Narrow,
         };
-        // Most cells are unstyled: skip the style lookup for them.
-        let mut style = if styled && cell.has_styling() {
-            let id = cell.field(26, 16);
-            match last_style {
-                Some((last, style)) if last == id => style,
-                _ => {
-                    let style = gr.style().map(Style::from).unwrap_or_default();
-                    last_style = Some((id, style));
-                    style
-                }
-            }
-        } else {
-            Style::default()
-        };
+        let style = lookup.of(cell, || gr.clone());
         let tab = cell.tab();
         let text = match cell.content_tag() {
             // One codepoint: no grapheme buffer needed.
-            CellContentTag::Codepoint => char::from_u32(cell.codepoint())
-                .filter(|&c| c != '\0')
-                .map(CellText::from)
-                .unwrap_or_default(),
+            CellContentTag::Codepoint => cell.character(),
             CellContentTag::CodepointGrapheme => cell_text(&gr).into(),
-            CellContentTag::BgColorPalette => {
-                style.bg = Color::Palette(cell.palette()).in_form(cell.palette_256());
-                CellText::new()
-            }
-            CellContentTag::BgColorRgb => {
-                let (r, g, b) = cell.rgb();
-                style.bg = Color::Rgb(r, g, b);
-                CellText::new()
-            }
+            CellContentTag::BgColorPalette | CellContentTag::BgColorRgb => CellText::new(),
         };
         // A tab's first cell is a TAB cell: `\t` in a capture (grid.c
         // `grid_string_cells`), spaces everywhere else (`to_cell`).
@@ -2139,6 +2106,53 @@ fn cell_styles(
     }
 }
 
+/// The styles of a row's cells, read left to right.
+pub(crate) struct RowStyles {
+    /// Ghostty's per-row flag: without it no cell has a style to look up.
+    styled: bool,
+    /// The last style looked up, by its id in the row's page: a run of
+    /// cells of one style costs one lookup.
+    last: Option<(u32, Style)>,
+}
+
+impl RowStyles {
+    pub(crate) fn new(styled: bool) -> Self {
+        Self { styled, last: None }
+    }
+
+    /// The style of `cell`, which is at `gr` (asked for only to look a
+    /// style up). A cell erased with a background has no text and carries
+    /// the colour in its content.
+    #[inline]
+    pub(crate) fn of<'t>(&mut self, cell: CellBits, gr: impl FnOnce() -> GridRef<'t>) -> Style {
+        // Most cells are unstyled: skip the style lookup for them.
+        let mut style = if self.styled && cell.has_styling() {
+            let id = cell.field(26, 16);
+            match self.last {
+                Some((last, style)) if last == id => style,
+                _ => {
+                    let style = gr().style().map(Style::from).unwrap_or_default();
+                    self.last = Some((id, style));
+                    style
+                }
+            }
+        } else {
+            Style::default()
+        };
+        match cell.content_tag() {
+            CellContentTag::BgColorPalette => {
+                style.bg = Color::Palette(cell.palette()).in_form(cell.palette_256());
+            }
+            CellContentTag::BgColorRgb => {
+                let (r, g, b) = cell.rgb();
+                style.bg = Color::Rgb(r, g, b);
+            }
+            CellContentTag::Codepoint | CellContentTag::CodepointGrapheme => {}
+        }
+        style
+    }
+}
+
 /// A Ghostty cell read from its bits rather than a `ghostty_cell_get` call
 /// per field. `page.zig`'s `Cell` is a `packed struct(u64)`, fields from
 /// the least significant bit: `content_tag` (2 bits), `content` (24: a
@@ -2148,14 +2162,34 @@ fn cell_styles(
 /// is followed by its `palette_256` bit (patch 0010). The test
 /// `cell_bits_match_the_getters` holds it to the getters.
 #[derive(Clone, Copy)]
-struct CellBits(u64);
+pub(crate) struct CellBits(u64);
+
+impl From<libghostty_vt::screen::Cell> for CellBits {
+    fn from(cell: libghostty_vt::screen::Cell) -> Self {
+        Self(cell.bits())
+    }
+}
 
 impl CellBits {
+    /// A cell nothing wrote, or one that only OSC 133 marked: no text,
+    /// style, colour, link or tab, one column wide.
+    pub(crate) fn is_blank(self) -> bool {
+        self.0 & !SEMANTIC_BITS == 0
+    }
+
+    /// The text of a cell of one codepoint or none.
+    pub(crate) fn character(self) -> CellText {
+        char::from_u32(self.codepoint())
+            .filter(|&c| c != '\0')
+            .map(CellText::from)
+            .unwrap_or_default()
+    }
+
     fn field(self, shift: u32, bits: u32) -> u32 {
         u32::try_from((self.0 >> shift) & ((1 << bits) - 1)).expect("masked to 24 bits")
     }
 
-    fn content_tag(self) -> CellContentTag {
+    pub(crate) fn content_tag(self) -> CellContentTag {
         match self.field(0, 2) {
             0 => CellContentTag::Codepoint,
             1 => CellContentTag::CodepointGrapheme,
@@ -2193,7 +2227,7 @@ impl CellBits {
         self.field(26, 16) != 0
     }
 
-    fn wide(self) -> CellWide {
+    pub(crate) fn wide(self) -> CellWide {
         match self.field(42, 2) {
             0 => CellWide::Narrow,
             1 => CellWide::Wide,
@@ -2202,11 +2236,11 @@ impl CellBits {
         }
     }
 
-    fn is_protected(self) -> bool {
+    pub(crate) fn is_protected(self) -> bool {
         self.field(44, 1) != 0
     }
 
-    fn has_hyperlink(self) -> bool {
+    pub(crate) fn has_hyperlink(self) -> bool {
         self.field(45, 1) != 0
     }
 
@@ -2347,23 +2381,30 @@ fn hyperlink_at(term: &Terminal<'_, '_>, y: usize, x: usize) -> Option<String> {
 /// take the cell past `UTF8_SIZE` bytes is discarded, the base stays
 /// (`screen_write_combine`, screen-write.c:2922-2925).
 fn cell_text(gr: &GridRef<'_>) -> String {
-    let mut buf = vec!['\0'; 16];
-    let n = loop {
-        match gr.graphemes(&mut buf) {
-            Ok(n) => break n,
-            Err(Error::OutOfSpace { required }) if required > buf.len() => {
-                buf.resize(required, '\0');
-            }
-            Err(_) => return String::new(),
-        }
-    };
     let mut text = String::new();
-    for c in buf.iter().take(n) {
+    for c in cluster(gr) {
         if text.len() + c.len_utf8() <= UTF8_SIZE {
-            text.push(*c);
+            text.push(c);
         }
     }
     text
+}
+
+/// The grapheme cluster of the cell at `gr`, whole.
+pub(crate) fn cluster(gr: &GridRef<'_>) -> Vec<char> {
+    let mut buf = vec!['\0'; 16];
+    loop {
+        match gr.graphemes(&mut buf) {
+            Ok(n) => {
+                buf.truncate(n);
+                return buf;
+            }
+            Err(Error::OutOfSpace { required }) if required > buf.len() => {
+                buf.resize(required, '\0');
+            }
+            Err(_) => return Vec::new(),
+        }
+    }
 }
 
 /// What `grid_string_cells_code` compares between cells (its `lastgc`).

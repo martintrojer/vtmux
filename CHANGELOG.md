@@ -8,6 +8,10 @@ vtmux's version is the tmux release it is tested against: `3.8-rc1` is the first
 
 - **Distribution packaging (`packaging/`).** Added packaging definitions, render scripts, and `release.yml` automation for a personal Homebrew tap (`packaging/homebrew/`), Arch AUR (`vtmux-bin` and source `vtmux` in `packaging/aur/`), Debian/Ubuntu `.deb` packages and a GitHub Pages APT repository (`packaging/deb/`), Fedora Copr (`packaging/copr/`), and an upstream-ready `nixpkgs` expression (`packaging/nixpkgs/package.nix`). GitHub Releases now also build and attach `amd64` and `arm64` `.deb` packages alongside the tarballs.
 
+### Changed
+
+- Switching windows is faster, most of all on big, mostly blank ones: a mostly blank 300x80 window shows in 0.35-0.40 ms instead of 1.55 (tmux 0.48), a full one in about two thirds of the time it took (still 1.4x tmux's) (#12).
+
 ## 3.8a-1
 
 ### Added
