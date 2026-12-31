@@ -8,7 +8,7 @@
 pub const TMUX_VERSION: &str = "3.8a";
 
 /// The display version of this build (`vtmux -V` and `#{vtmux_version}`).
-pub const DISPLAY_VERSION: &str = "3.8a-1";
+pub const DISPLAY_VERSION: &str = "3.8a-2";
 
 /// The display version of this build.
 #[must_use]

@@ -4,13 +4,24 @@ vtmux's version is the tmux release it is tested against: `3.8-rc1` is the first
 
 ## Unreleased
 
+## 3.8a-2
+
 ### Added
 
-- **Distribution packaging (`packaging/`).** Added packaging definitions, render scripts, and `release.yml` automation for a personal Homebrew tap (`packaging/homebrew/`), Arch AUR (`vtmux-bin` and source `vtmux` in `packaging/aur/`), Debian/Ubuntu `.deb` packages and a GitHub Pages APT repository (`packaging/deb/`), Fedora Copr (`packaging/copr/`), and an upstream-ready `nixpkgs` expression (`packaging/nixpkgs/package.nix`). GitHub Releases now also build and attach `amd64` and `arm64` `.deb` packages alongside the tarballs.
+- **Distribution packaging (`packaging/`).** Added packaging definitions, render scripts, and `release.yml` automation for a personal Homebrew tap (`packaging/homebrew/`), Arch AUR (`vtmux-bin` and source `vtmux` in `packaging/aur/`) and signed Arch Linux Pacman repository, Debian/Ubuntu `.deb` packages and a GitHub Pages APT repository (`packaging/deb/`), Fedora Copr (`packaging/copr/`), and an upstream-ready `nixpkgs` expression (`packaging/nixpkgs/package.nix`). GitHub Releases now also build and attach `amd64` and `arm64` `.deb` packages alongside the tarballs.
 
 ### Changed
 
-- Switching windows is faster, most of all on big, mostly blank ones: a mostly blank 300x80 window shows in 0.35-0.40 ms instead of 1.55 (tmux 0.48), a full one in about two thirds of the time it took (still 1.4x tmux's) (#12).
+- **Window switching (#12).** Switching windows is faster, most of all on big, mostly blank ones: a mostly blank 300x80 window shows in 0.35-0.40 ms instead of 1.55 (tmux 0.48), and a full one in about two thirds of the time it took (still 1.4x tmux's).
+- **Render, copy-mode, format & live-upgrade performance.**
+  - Non-echo PTY frames are paced to 125 Hz with typed-pane exemption (6.3x lower CPU, 21x fewer bytes), idle bystander clients are skipped on pane-output-only turns (3.8x lower marginal CPU), and client-independent status rows are shared per turn with aligned status timers (#26, #27, #30).
+  - Copy-mode `Grid::reflow` is lazy with a source-row cache (14.6x less CPU, 5.1x less RSS / -2.8 GiB), wrapped-line search uses a single-pass `LogicalLine` scan (32x-42x faster than tmux 3.8a), and copy-selection avoids materialising rows (#23, #29, #32).
+  - `set-option` eliminates quadratic resizes, unconditional `fix_panes`, and dummy store swaps (8.8x-17x faster), `#{C:...}` uses `find_visible` with a compiled glob, and `SystemClock` thread CPU reads are wall-gated (-50.6% format CPU, -99.99% syscalls) (#15, #16, #25).
+  - Faster hot paths for `capture-pane -M` wide characters, unattached idle compression, `pipe-pane` output queueing, control-mode escaping, bracketed-paste key merging, `trailing_blank_rows`, `?2026h` synchronized updates on same-read `?2026l`/hidden panes, lazy alt-screen entry reads, per-turn server sweeps, and live-upgrade snapshot encoding/validation (#10, #11, #13, #14, #17, #20, #21, #22, #24, #28, #31).
+
+### Fixed
+
+- **Server & VT correctness (#35, #36, #41).** Fixed `send-keys` `-F`/`-H`/`-X`/`-N` and popup/modal literal and mouse key handling, `new-session -A` target/attached-client behaviour, copy-mode `search_past_end` preservation across live upgrades, `SIGUSR1` socket recreation, `clear-history -H` pane-state preservation, linear CMYK colour parsing, UTF-8 safety in `parse_x11`, post-fork PTY cleanup, and `#[cfg(debug_assertions)]` gating of client signal test hooks.
 
 ## 3.8a-1
 
