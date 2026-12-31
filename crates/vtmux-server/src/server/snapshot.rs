@@ -1626,11 +1626,10 @@ impl Server {
                 sy: c.view.sy,
                 bigger: c.view.bigger,
             }),
-            control: c.control.as_ref().map(|cs| {
-                let mut out = control_out(cs, &self.control_streams, level, now);
-                out.level = level;
-                out
-            }),
+            control: c
+                .control
+                .as_ref()
+                .map(|cs| control_out(cs, &self.control_streams, level, now)),
             popup,
             token: c.reattach.map_or(0, |r| r.token),
             fg: c.reported.fg.map(rgb_out),

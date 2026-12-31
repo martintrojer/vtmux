@@ -101,11 +101,10 @@ pub fn exec(
         // format_defaults(ft, c, NULL, NULL, NULL) (cmd-list-clients.c:90).
         ctx.kind = crate::format_ctx::Kind::Unknown;
         ctx.extra.push(("line".into(), i.to_string()));
-        if let Some(f) = filter {
-            let v = format::expand_str(f, &ctx);
-            if v.is_empty() || v == "0" {
-                continue;
-            }
+        if let Some(f) = filter
+            && !format::is_true(&format::expand_str(f, &ctx))
+        {
+            continue;
         }
         lines.push(format::expand_str(template, &ctx));
     }

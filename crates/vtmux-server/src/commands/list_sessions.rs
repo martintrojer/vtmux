@@ -51,11 +51,10 @@ pub fn exec(server: &mut Server, item: &mut Item, args: &Args) -> Result<(), Cmd
         };
         let mut ctx = server.format_ctx(found, item.client);
         ctx.extra.push(("line".into(), i.to_string()));
-        if let Some(f) = filter {
-            let v = format::expand_str(f, &ctx);
-            if v.is_empty() || v == "0" {
-                continue;
-            }
+        if let Some(f) = filter
+            && !format::is_true(&format::expand_str(f, &ctx))
+        {
+            continue;
         }
         lines.push(format::expand_str(template, &ctx));
     }

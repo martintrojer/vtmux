@@ -1,7 +1,7 @@
 //! What each cell of the window area shows: pane content, a border, a pane
 //! status line, or nothing (screen-redraw.c `redraw_build_cells`). Built
-//! fresh per frame from the visible panes; [`super::compose`] turns it into
-//! cells.
+//! from the visible panes and kept across frames while they do not change
+//! ([`Scene::cached`]); [`super::compose`] turns it into cells.
 //!
 //! A border cell can belong to up to four panes, one per side; which pane
 //! colours it is decided when drawing ([`Border::style_pane`]), except for

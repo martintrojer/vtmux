@@ -416,8 +416,6 @@ mod tests {
         assert_eq!(c.due(), Some(t4 + IDLE));
     }
 
-    /// Nothing to compress, nothing due: a pane without history, or
-    /// without a full page of it.
     #[test]
     fn trickle_does_not_restart_a_pass() {
         let now = Instant::now();
@@ -436,6 +434,8 @@ mod tests {
         assert!(c.due().is_some(), "new full pages do arm compression");
     }
 
+    /// Nothing to compress, nothing due: a pane without history, or
+    /// without a full page of it.
     #[test]
     fn no_history_no_deadline() {
         let now = Instant::now();

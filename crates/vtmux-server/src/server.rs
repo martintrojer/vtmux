@@ -2100,22 +2100,7 @@ impl Server {
         {
             return;
         }
-        // Large payloads are split so no frame exceeds MAX_FRAME.
-        let frames: Vec<ServerMsg> = match msg {
-            ServerMsg::Stdout(b) | ServerMsg::Stderr(b) | ServerMsg::Frame(b)
-                if b.len() > protocol::MAX_FRAME / 2 =>
-            {
-                b.chunks(protocol::MAX_FRAME / 2)
-                    .map(|chunk| match msg {
-                        ServerMsg::Stdout(_) => ServerMsg::Stdout(chunk.to_vec()),
-                        ServerMsg::Stderr(_) => ServerMsg::Stderr(chunk.to_vec()),
-                        _ => ServerMsg::Frame(chunk.to_vec()),
-                    })
-                    .collect()
-            }
-            other => vec![other.clone()],
-        };
-        for f in &frames {
+        let mut push = |f: &ServerMsg| {
             if let Ok(bytes) = protocol::encode(f) {
                 if matches!(f, ServerMsg::Frame(_)) {
                     c.unacked.sent(bytes.len());
@@ -2123,6 +2108,21 @@ impl Server {
                 }
                 c.out.push(bytes, kind);
             }
+        };
+        // Large payloads are split so no frame exceeds MAX_FRAME.
+        match msg {
+            ServerMsg::Stdout(b) | ServerMsg::Stderr(b) | ServerMsg::Frame(b)
+                if b.len() > protocol::MAX_FRAME / 2 =>
+            {
+                for chunk in b.chunks(protocol::MAX_FRAME / 2) {
+                    push(&match msg {
+                        ServerMsg::Stdout(_) => ServerMsg::Stdout(chunk.to_vec()),
+                        ServerMsg::Stderr(_) => ServerMsg::Stderr(chunk.to_vec()),
+                        _ => ServerMsg::Frame(chunk.to_vec()),
+                    });
+                }
+            }
+            other => push(other),
         }
         if !batching {
             self.flush_client(id);
@@ -2291,7 +2291,13 @@ impl Server {
     /// (frozen, so a client of any build reads it) with the error as its
     /// reason, after the teardown of an attached client's terminal.
     fn drop_bad_frame(&mut self, id: ClientId, e: &ProtocolError) {
-        let message = Some(e.to_string());
+        self.turn_away(id, e.to_string());
+    }
+
+    /// `Exit 1` with `reason`, after the teardown of an attached client's
+    /// terminal.
+    fn turn_away(&mut self, id: ClientId, reason: String) {
+        let message = Some(reason);
         let terminal = self
             .clients
             .get(&id)
@@ -2313,27 +2319,7 @@ impl Server {
     /// `CLIENT_EXIT` with `access not allowed` (server.c:402-404,
     /// server-acl.c `server_acl_update`): status 1 and the reason.
     fn refuse_client(&mut self, id: ClientId) {
-        let message = Some("access not allowed".to_owned());
-        if self
-            .clients
-            .get(&id)
-            .is_some_and(|c| c.attached.is_some() && c.control.is_none())
-        {
-            self.exit_attached(id, 1, message, false);
-            return;
-        }
-        self.send(
-            id,
-            &ServerMsg::Exit {
-                code: 1,
-                message,
-                hup: false,
-            },
-        );
-        if let Some(c) = self.clients.get_mut(&id) {
-            c.closing = true;
-        }
-        self.flush_client(id);
+        self.turn_away(id, "access not allowed".to_owned());
     }
 
     /// `server_acl_update` (server-acl.c:96-113): after an entry is
@@ -3036,12 +3022,7 @@ impl Server {
             return;
         }
         let Some(s) = c.attached else { return };
-        let command = self
-            .model
-            .options
-            .get(TreeId::Session(s), "lock-command")
-            .map(|e| e.value.to_text(e.def, None, false))
-            .unwrap_or_default();
+        let command = self.model.option_text(TreeId::Session(s), "lock-command");
         // MAX_IMSGSIZE - IMSG_HEADER_SIZE, with the NUL.
         if command.is_empty() || command.len() + 1 > 16384 - 16 {
             return;
@@ -3739,12 +3720,7 @@ impl Server {
     /// `tty_set_italics` (tty.c:728-740): with `default-terminal` screen
     /// or `screen-*`, italics are written as standout.
     fn italics_as_standout(&self) -> bool {
-        let t = self
-            .model
-            .options
-            .get(TreeId::Server, "default-terminal")
-            .map(|e| e.value.to_text(e.def, None, false))
-            .unwrap_or_default();
+        let t = self.model.option_text(TreeId::Server, "default-terminal");
         t == "screen" || t.starts_with("screen-")
     }
 
@@ -4625,12 +4601,7 @@ impl Server {
         if self.model.number_option(tree, "set-titles") == 0 {
             return None;
         }
-        let template = self
-            .model
-            .options
-            .get(tree, "set-titles-string")
-            .map(|e| e.value.to_text(e.def, None, false))
-            .unwrap_or_default();
+        let template = self.model.option_text(tree, "set-titles-string");
         let mut ctx = self.format_ctx(crate::target::Found::from_session(&self.model, s), Some(id));
         // format_defaults(ft, c, NULL, NULL, NULL) (server-client.c:2624).
         ctx.kind = crate::format_ctx::Kind::Unknown;
@@ -5354,8 +5325,6 @@ impl Server {
         self.clients.get(&id)?.attached
     }
 
-    /// The attached clients in connection order, as formats see them
-    /// (`sort_get_clients`, sort.c:461-480).
     /// What drawing a window reads from the server.
     pub(crate) fn render_source(&self) -> crate::render::window::Source<'_> {
         crate::render::window::Source {
@@ -5382,6 +5351,8 @@ impl Server {
         }
     }
 
+    /// The attached clients in connection order, as formats see them
+    /// (`sort_get_clients`, sort.c:461-480).
     pub fn client_views(&self) -> std::rc::Rc<[ClientView]> {
         self.clients
             .iter()
@@ -6124,11 +6095,7 @@ impl Server {
 
     /// `default-command` in `tree`, unless empty.
     fn default_command(&self, tree: TreeId) -> Option<String> {
-        self.model
-            .options
-            .get(tree, "default-command")
-            .map(|e| e.value.to_text(e.def, None, false))
-            .filter(|cmd| !cmd.is_empty())
+        Some(self.model.option_text(tree, "default-command")).filter(|cmd| !cmd.is_empty())
     }
 
     /// `spawn_pane` (spawn.c:216-617) for a new pane: the child environment
@@ -7055,7 +7022,6 @@ impl Server {
     /// `flooding`: the pane was in the backlog, so what it wrote is more of
     /// a flood rather than the start of a burst.
     fn pane_readable(&mut self, p: PaneId, flooding: bool) {
-        const READS_PER_TURN: usize = 1;
         // Not read while only control clients that are behind would get
         // its output ([`Self::pane_reads`]).
         if self
@@ -7067,47 +7033,38 @@ impl Server {
         {
             return;
         }
+        let Some(io) = self.model.panes.get_mut(&p).and_then(|x| x.io.as_mut()) else {
+            return;
+        };
         let mut closed = false;
-        for turn in 0.. {
-            if turn == READS_PER_TURN {
-                self.backlog.insert(p);
-                break;
-            }
-            let Some(io) = self.model.panes.get_mut(&p).and_then(|x| x.io.as_mut()) else {
-                return;
-            };
-            match io.read() {
-                ReadResult::Data(bytes) => {
-                    // input_parse_pane (input.c:1037): only the program's
-                    // own output stamps it, not `display-message -I`.
-                    if let Some(pane) = self.model.panes.get_mut(&p) {
-                        pane.last_output_time = Some(crate::model::now_epoch());
-                    }
-                    self.pane_input(p, &bytes, flooding);
-                    // A short burst (a key's echo, a prompt) with nothing
-                    // more waiting is no flood: the next output raises the
-                    // poll again, so the pane needs no turn of its own
-                    // just to read WouldBlock. A pane already flooding, or
-                    // a read that came near full, goes on in the backlog
-                    // and its frames stay paced.
-                    if !flooding
-                        && bytes.len() < SHORT_READ
-                        && self
-                            .model
-                            .panes
-                            .get(&p)
-                            .and_then(|x| x.io.as_ref())
-                            .is_some_and(|io| io.readable_bytes() == 0)
-                    {
-                        break;
-                    }
+        match io.read() {
+            ReadResult::Data(bytes) => {
+                // input_parse_pane (input.c:1037): only the program's
+                // own output stamps it, not `display-message -I`.
+                if let Some(pane) = self.model.panes.get_mut(&p) {
+                    pane.last_output_time = Some(crate::model::now_epoch());
                 }
-                ReadResult::WouldBlock => break,
-                ReadResult::Closed => {
-                    closed = true;
-                    break;
+                self.pane_input(p, &bytes, flooding);
+                // A short burst (a key's echo, a prompt) with nothing
+                // more waiting is no flood: the next output raises the
+                // poll again, so the pane needs no turn of its own
+                // just to read WouldBlock. A pane already flooding, or
+                // a read that came near full, goes on in the backlog
+                // and its frames stay paced.
+                let drained = !flooding
+                    && bytes.len() < SHORT_READ
+                    && self
+                        .model
+                        .panes
+                        .get(&p)
+                        .and_then(|x| x.io.as_ref())
+                        .is_some_and(|io| io.readable_bytes() == 0);
+                if !drained {
+                    self.backlog.insert(p);
                 }
             }
+            ReadResult::WouldBlock => {}
+            ReadResult::Closed => closed = true,
         }
         self.pane_output_queued(p);
         if closed {
@@ -7405,10 +7362,7 @@ impl Server {
             };
             let template = self
                 .model
-                .options
-                .get(TreeId::Window(w), "automatic-rename-format")
-                .map(|e| e.value.to_text(e.def, None, false))
-                .unwrap_or_default();
+                .option_text(TreeId::Window(w), "automatic-rename-format");
             let ctx = self.format_ctx(found, None);
             let name =
                 crate::names::clean_untrusted(&vtmux_core::format::expand_str(&template, &ctx));
@@ -8423,7 +8377,6 @@ mod tests {
         out
     }
 
-    /// The characters a frame draws, without its control sequences.
     fn queue_input_commands(server: &mut super::Server, id: super::ClientId, commands: &str) {
         let calls = vtmux_core::cmd::parse_string(commands, &mut vtmux_core::cmd::NoEnv).unwrap();
         server.client_append(Some(id), calls.calls);
@@ -8524,6 +8477,7 @@ mod tests {
         }
     }
 
+    /// The characters a frame draws, without its control sequences.
     fn drawn_text(frame: &str) -> String {
         let mut text = String::new();
         let mut chars = frame.chars();
@@ -8913,7 +8867,7 @@ mod tests {
                     osc: &[u8]|
          -> Vec<bool> {
             server.render_clients();
-            let mut got: Vec<bool> = clients
+            let got: Vec<bool> = clients
                 .iter_mut()
                 .map(|(id, peer)| {
                     let sent = frames(server, *id, peer);
@@ -8921,7 +8875,6 @@ mod tests {
                 })
                 .collect();
             assert_eq!(server.clients[&control].notifications.len(), 0);
-            got.push(false);
             got
         };
         let osc = b"\x1b]777;notify;T;body\x1b\\";
@@ -8929,7 +8882,7 @@ mod tests {
         server.pane_input(p, b"\x1b]777;notify;T;body\x1b\\", false);
         assert_eq!(
             turn(&mut server, &mut clients, osc),
-            [false; 6],
+            [false; 5],
             "off: dropped"
         );
         ok(
@@ -8940,13 +8893,13 @@ mod tests {
         server.pane_input(p, b"\x1b]777;notify;T;body\x1b\\", false);
         assert_eq!(
             turn(&mut server, &mut clients, osc),
-            [true, false, true, false, false, false],
+            [true, false, true, false, false],
         );
         // Within the second: cut, for every client.
         server.pane_input(p, b"\x1b]9;again\x07", false);
         assert_eq!(
             turn(&mut server, &mut clients, b"again"),
-            [false; 6],
+            [false; 5],
             "limited"
         );
         std::fs::remove_dir_all(dir).unwrap();
@@ -9914,10 +9867,6 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
-    /// A plain frame's buffer is the frame before last: its window rows
-    /// are copied again only where the composed row changed since, and the
-    /// diff skips rows tagged alike. Rows changed one and two frames back
-    /// must still reach the screen, and each frame draws only its change.
     /// A turn that only takes `FrameAck`s renders nothing new, so it is
     /// quiet (the loop skips the rest of it); one with another message, or
     /// whose acknowledgement lets out a frame held back, is not.
@@ -9981,6 +9930,10 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    /// A plain frame's buffer is the frame before last: its window rows
+    /// are copied again only where the composed row changed since, and the
+    /// diff skips rows tagged alike. Rows changed one and two frames back
+    /// must still reach the screen, and each frame draws only its change.
     #[test]
     fn plain_frames_copy_and_diff_only_changed_rows() {
         use vtmux_core::options::{TreeId, Value};
@@ -10102,11 +10055,6 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
-    /// A server that waited for a job (`kill-server` with one running)
-    /// stops listening only as it exits, and a client refused from then on
-    /// starts a fresh server on the same socket at once. That server's
-    /// `tmux` shim must outlive this one: the shim goes before the socket
-    /// stops listening, never with the rest of the teardown.
     /// The starting client is the server's first client (proc.c
     /// `proc_fork_and_daemon`, server.c `server_start`): a client that
     /// connects before the starter has said anything, and leaves, does not
@@ -10141,6 +10089,11 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    /// A server that waited for a job (`kill-server` with one running)
+    /// stops listening only as it exits, and a client refused from then on
+    /// starts a fresh server on the same socket at once. That server's
+    /// `tmux` shim must outlive this one: the shim goes before the socket
+    /// stops listening, never with the rest of the teardown.
     #[test]
     fn a_fresh_server_keeps_its_shim_when_the_old_one_exits() {
         use super::{Server, ServerConfig};

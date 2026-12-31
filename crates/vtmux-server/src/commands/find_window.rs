@@ -6,17 +6,11 @@
 
 use vtmux_core::cmd::{Args, CmdError};
 
-use super::Item;
 use crate::mode::window_tree::{Options, Start};
 use crate::server::Server;
 use crate::target::Found;
 
-pub fn exec(
-    server: &mut Server,
-    _item: &mut Item,
-    args: &Args,
-    found: Found,
-) -> Result<(), CmdError> {
+pub fn exec(server: &mut Server, args: &Args, found: Found) -> Result<(), CmdError> {
     let options = Options {
         start: Start::Pane,
         previews: 0,

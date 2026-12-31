@@ -1822,8 +1822,9 @@ impl CopyMode {
                 }
                 LoadOutcome::ExceedsCellLimit => {
                     let re = re.expect("cell limit only set for regex");
-                    let (count, next_y, line_hit) = self.mark_rows_regex_fallback(
-                        re,
+                    let (count, next_y, line_hit) = self.mark_rows_fallback(
+                        |grid, y, x| grid.search_lr_regex(re, y, x, sx),
+                        true,
                         (py, end),
                         (shown_from, shown_to),
                         deadline,
@@ -1833,8 +1834,9 @@ impl CopyMode {
                     line_hit
                 }
                 LoadOutcome::ExceedsNonPlainLimit => {
-                    let (count, next_y, line_hit) = self.mark_rows_plain_fallback(
-                        pat,
+                    let (count, next_y, line_hit) = self.mark_rows_fallback(
+                        |grid, y, x| Some((grid.search_lr(pat, y, x, sx)?, pat.cells.len())),
+                        false,
                         (py, end),
                         (shown_from, shown_to),
                         deadline,
@@ -1910,15 +1912,11 @@ impl CopyMode {
                     self.clear_marks();
                     return true;
                 }
-                Some(DeadlineHit::Stopped) if stop.is_some() => {
+                Some(DeadlineHit::Stopped) => {
                     stopped = true;
                     // Too slow for all of history: just what is in view.
                     (start, end) = self.visible_lines();
                     stop = None;
-                }
-                Some(DeadlineHit::Stopped) => {
-                    stopped = true;
-                    break;
                 }
                 None => break,
             }
@@ -1929,11 +1927,14 @@ impl CopyMode {
         true
     }
 
-    /// Per-row regex marking fallback for logical lines exceeding
-    /// `SEARCH_MAX_LINE`, checking `deadline` within and after every row.
-    fn mark_rows_regex_fallback(
+    /// Per-row marking fallback for logical lines too long to load (a
+    /// regex past `SEARCH_MAX_LINE`, a literal past the non-plain row
+    /// batch), checking `deadline` within and after every row. `find` is
+    /// the next match's column and width in a row, from a column on.
+    fn mark_rows_fallback(
         &mut self,
-        re: &Regex,
+        find: impl Fn(&Grid, usize, usize) -> Option<(usize, usize)>,
+        regex: bool,
         (py, end): (usize, usize),
         (shown_from, shown_to): (usize, usize),
         deadline: SearchDeadline,
@@ -1946,64 +1947,15 @@ impl CopyMode {
             let mut px = 0;
             let mut row_matches = 0usize;
             while px < sx {
-                let Some((x, width)) = self.backing.search_lr_regex(re, row_y, px, sx) else {
+                let Some((x, width)) = find(&self.backing, row_y, px) else {
                     break;
                 };
                 nfound += 1;
                 row_matches += 1;
                 let w = if visible {
-                    self.mark_match(x, row_y, width, true)
+                    self.mark_match(x, row_y, width, regex)
                 } else {
                     width
-                };
-                if w == 0 {
-                    break;
-                }
-                px = x + w;
-                if row_matches.is_multiple_of(16)
-                    && let Some(hit) = deadline.check()
-                {
-                    return (nfound, row_y + 1, Some(hit));
-                }
-            }
-            let wrapped = row_y < self.backing.last() && self.backing.is_wrapped(row_y);
-            row_y += 1;
-            if let Some(hit) = deadline.check() {
-                return (nfound, row_y, Some(hit));
-            }
-            if !wrapped {
-                break;
-            }
-        }
-        (nfound, row_y, None)
-    }
-
-    /// Per-row literal marking fallback for very long non-plain wrapped lines,
-    /// checking `deadline` within and after every row.
-    fn mark_rows_plain_fallback(
-        &mut self,
-        pat: &Pattern,
-        (py, end): (usize, usize),
-        (shown_from, shown_to): (usize, usize),
-        deadline: SearchDeadline,
-    ) -> (usize, usize, Option<DeadlineHit>) {
-        let sx = self.backing.sx();
-        let mut nfound = 0usize;
-        let mut row_y = py;
-        while row_y < end {
-            let visible = (shown_from..shown_to).contains(&row_y);
-            let mut px = 0;
-            let mut row_matches = 0usize;
-            while px < sx {
-                let Some(x) = self.backing.search_lr(pat, row_y, px, sx) else {
-                    break;
-                };
-                nfound += 1;
-                row_matches += 1;
-                let w = if visible {
-                    self.mark_match(x, row_y, pat.cells.len(), false)
-                } else {
-                    pat.cells.len()
                 };
                 if w == 0 {
                     break;
@@ -2388,7 +2340,7 @@ mod tests {
     thread_local! {
         /// Count every line the slow way.
         pub(super) static NO_TEXT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-        /// Lines counted from their text ([`CopyMode::count_text`]).
+        /// Lines counted from their text ([`CopyMode::mark_logical_line`]).
         pub(super) static TEXT_COUNTED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
         /// Lines the jump passed from their text ([`Grid::search_from`]).
         pub(super) static TEXT_SKIPPED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
@@ -2425,15 +2377,7 @@ mod tests {
         pattern: &str,
         slow: bool,
     ) -> (Option<(i64, bool)>, usize, (usize, usize)) {
-        let env = Env {
-            vi: false,
-            line_numbers: 0,
-            separators: String::new(),
-            wrap_search: true,
-            mouse: false,
-            slider: None,
-            dragging: false,
-        };
+        let env = test_env(false, true);
         NO_TEXT.with(|f| f.set(slow));
         let before = TEXT_COUNTED.with(std::cell::Cell::get);
         let size = (usize::from(t.cols()), usize::from(t.rows()));
@@ -2555,15 +2499,7 @@ mod tests {
     /// each, from a copy mode entered on `t`; with `slow` every line is
     /// read as cells.
     fn steps(t: &PaneTerm, command: &str, pattern: &str, slow: bool) -> Seen {
-        let env = Env {
-            vi: false,
-            line_numbers: 0,
-            separators: String::new(),
-            wrap_search: true,
-            mouse: false,
-            slider: None,
-            dragging: false,
-        };
+        let env = test_env(false, true);
         NO_TEXT.with(|f| f.set(slow));
         let size = (usize::from(t.cols()), usize::from(t.rows()));
         let mut m = CopyMode::new(t, size, false, (false, false), false, None);
@@ -2885,15 +2821,7 @@ mod tests {
             };
             t.feed(format!("{line}\r\n").as_bytes());
         }
-        let env = Env {
-            vi: false,
-            line_numbers: 0,
-            separators: String::new(),
-            wrap_search: true,
-            mouse: false,
-            slider: None,
-            dragging: false,
-        };
+        let env = test_env(false, true);
         let run = |cmd: &str, pat: &str, slow: bool| {
             NO_TEXT.with(|f| f.set(slow));
             let before = peeked();

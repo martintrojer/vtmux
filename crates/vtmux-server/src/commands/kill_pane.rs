@@ -4,16 +4,10 @@ use vtmux_core::cmd::{Args, CmdError};
 use vtmux_core::error::EdgeError;
 use vtmux_core::format;
 
-use super::Item;
 use crate::server::Server;
 use crate::target::Found;
 
-pub fn exec(
-    server: &mut Server,
-    _item: &mut Item,
-    args: &Args,
-    found: Found,
-) -> Result<(), CmdError> {
+pub fn exec(server: &mut Server, args: &Args, found: Found) -> Result<(), CmdError> {
     let filter = args.value('f');
     if filter.is_some() && !args.flag('a') {
         return Err(EdgeError::FilterNeedsAll.into());

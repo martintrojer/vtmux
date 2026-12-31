@@ -130,7 +130,7 @@ fn underline_in(u: snap::Underline) -> vt::Underline {
 }
 
 /// A compositor style as the snapshot's, colours in the form they have.
-fn vt_style_out(s: &vt::Style) -> snap::Style {
+pub(crate) fn vt_style_out(s: &vt::Style) -> snap::Style {
     use snap::row::attr;
     let mut attrs = 0;
     for (bit, on) in [
@@ -156,7 +156,7 @@ fn vt_style_out(s: &vt::Style) -> snap::Style {
     }
 }
 
-fn vt_style_in(s: &snap::Style) -> vt::Style {
+pub(crate) fn vt_style_in(s: &snap::Style) -> vt::Style {
     use snap::row::attr;
     let on = |bit| s.attrs & bit != 0;
     vt::Style {
@@ -387,34 +387,19 @@ impl<'a> PageOut<'a> {
                 .unwrap_or_default();
             let mut flags = 0;
             let mut codepoint = c.content;
-            match c.flags & 3 {
-                KIND_BG_PALETTE => {
-                    let n = c.content.to_le_bytes()[0];
-                    style.bg = if c.flags & BG_256 != 0 {
-                        snap::Color::Palette256(n)
-                    } else {
-                        snap::Color::Palette(n)
-                    };
-                    flags |= snap::row::cell_flag::BG_ONLY;
-                    codepoint = 0;
+            if let Some(bg) = bg_only(c) {
+                style.bg = bg;
+                flags |= snap::row::cell_flag::BG_ONLY;
+                codepoint = 0;
+            } else if c.flags & 3 == KIND_GRAPHEME {
+                let extra = self.extra(u32::try_from(start + col).unwrap_or(u32::MAX));
+                let rest: String = extra.iter().filter_map(|&u| char::from_u32(u)).collect();
+                if !rest.is_empty() {
+                    out.graphemes.push(snap::Grapheme {
+                        col: u16::try_from(col).unwrap_or(u16::MAX),
+                        rest,
+                    });
                 }
-                KIND_BG_RGB => {
-                    let [blue, green, red, _] = c.content.to_le_bytes();
-                    style.bg = snap::Color::Rgb(red, green, blue);
-                    flags |= snap::row::cell_flag::BG_ONLY;
-                    codepoint = 0;
-                }
-                KIND_GRAPHEME => {
-                    let extra = self.extra(u32::try_from(start + col).unwrap_or(u32::MAX));
-                    let rest: String = extra.iter().filter_map(|&u| char::from_u32(u)).collect();
-                    if !rest.is_empty() {
-                        out.graphemes.push(snap::Grapheme {
-                            col: u16::try_from(col).unwrap_or(u16::MAX),
-                            rest,
-                        });
-                    }
-                }
-                _ => {}
             }
             // vtmux marks line drawing with Ghostty's protected bit
             // (`PaneTerm::sync_charset`).
@@ -458,6 +443,17 @@ impl<'a> PageOut<'a> {
     }
 }
 
+/// The background of an exported cell that is nothing but its background.
+fn bg_only(c: &CellState) -> Option<snap::Color> {
+    let [low, green, red, _] = c.content.to_le_bytes();
+    match c.flags & 3 {
+        KIND_BG_PALETTE if c.flags & BG_256 != 0 => Some(snap::Color::Palette256(low)),
+        KIND_BG_PALETTE => Some(snap::Color::Palette(low)),
+        KIND_BG_RGB => Some(snap::Color::Rgb(red, green, low)),
+        _ => None,
+    }
+}
+
 /// A row's exported cells split at the page's width `cols`: its own,
 /// returned, and the cells it keeps past the width (Ghostty patch 0046,
 /// `RowState::TMUX_KEPT`) into `past` as their backgrounds
@@ -470,17 +466,10 @@ fn past_out<'c>(all: &'c [CellState], cols: u16, past: &mut Vec<snap::Color>) ->
     if kept.is_empty() {
         return cells;
     }
-    past.extend(kept.iter().map(|c| match c.flags & 3 {
-        KIND_BG_PALETTE if c.flags & BG_256 != 0 => {
-            snap::Color::Palette256(c.content.to_le_bytes()[0])
-        }
-        KIND_BG_PALETTE => snap::Color::Palette(c.content.to_le_bytes()[0]),
-        KIND_BG_RGB => {
-            let [blue, green, red, _] = c.content.to_le_bytes();
-            snap::Color::Rgb(red, green, blue)
-        }
-        _ => snap::Color::Default,
-    }));
+    past.extend(
+        kept.iter()
+            .map(|c| bg_only(c).unwrap_or(snap::Color::Default)),
+    );
     let end = cells.iter().rposition(|c| *c != CellState::default());
     &cells[..end.map_or(0, |i| i + 1)]
 }

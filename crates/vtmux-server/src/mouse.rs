@@ -278,11 +278,7 @@ fn grid_formats(
         usize::try_from(x).unwrap_or(usize::MAX),
         usize::try_from(y).unwrap_or(usize::MAX),
     );
-    let separators = model
-        .options
-        .get(TreeId::GlobalSession, "word-separators")
-        .map(|e| e.value.to_text(e.def, None, false))
-        .unwrap_or_default();
+    let separators = model.option_text(TreeId::GlobalSession, "word-separators");
     let (word, text, uri) = if let Some(mode) = p.modes.first() {
         let Some(m) = mode.as_copy() else {
             return Vec::new();
@@ -537,7 +533,7 @@ impl Server {
         }
         // mouse_drag_release, with the event that ended the drag.
         if let Some((action, ev)) = released {
-            self.drag_release(id, action, &ev);
+            self.drag_release(action, &ev);
         }
         // server-client.c:1183-1192: with focus-follows-mouse, motion over
         // a pane other than the active one makes it active.
@@ -1141,7 +1137,7 @@ impl Server {
     }
 
     /// `mouse_drag_release` with the event that ended the drag.
-    fn drag_release(&mut self, _id: ClientId, action: DragAction, ev: &MouseEvent) {
+    fn drag_release(&mut self, action: DragAction, ev: &MouseEvent) {
         if action != DragAction::CopySelection {
             return;
         }

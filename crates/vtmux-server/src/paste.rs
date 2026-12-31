@@ -304,9 +304,6 @@ fn vis_byte(out: &mut Vec<u8>, c: u8, next: u8, f: Vis) {
         ]);
         return;
     }
-    if sample {
-        out.push(b'\\');
-    }
     let mut c = c;
     if c & 0x80 != 0 {
         c &= 0x7f;

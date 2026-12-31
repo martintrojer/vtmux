@@ -190,17 +190,14 @@ impl WaitChannels {
         self.channels.retain(|_, ch| !ch.empty());
     }
 
-    /// `cmd_wait_for_flush` (the server is exiting): wake everyone, leave
-    /// every channel signalled and unlocked.
+    /// `cmd_wait_for_flush` (the server is exiting): wake everyone and drop
+    /// every channel.
     pub fn flush(&mut self) -> Vec<ClientId> {
         let mut woken = Vec::new();
-        for ch in self.channels.values_mut() {
+        for mut ch in std::mem::take(&mut self.channels).into_values() {
             woken.append(&mut ch.waiters);
-            ch.woken = true;
             woken.append(&mut ch.lockers);
-            ch.locked = false;
         }
-        self.channels.retain(|_, ch| !ch.spent());
         woken
     }
 }

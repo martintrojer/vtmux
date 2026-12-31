@@ -893,7 +893,7 @@ impl Compositor {
                 // cells is erased (EL to the end of the line, else ECH), not
                 // written: erased cells keep only the background and hold no
                 // text, which a terminal (and capture -e) can tell apart.
-                // compose::draw_line has already decided which pane and pane
+                // compose::draw_line_by has already decided which pane and pane
                 // status cells tmux erases (empty text, background only);
                 // borders and fill keep their text, so they never join a run.
                 // An erased cell the terminal already shows erased in the
@@ -1380,23 +1380,7 @@ mod tests {
     use super::*;
     #[test]
     fn diff_and_sync_are_one_final_picture() {
-        let caps = Caps {
-            rgb: false,
-            palette_colours: 256,
-            theme_palette: false,
-            sync: true,
-            bce: true,
-            setaf: true,
-            setab: true,
-            colours: 256,
-            overlay: false,
-            no_am: false,
-            light_theme: false,
-            isolates: false,
-            attrs: Attrs::XTERM,
-            hyperlinks: false,
-            graphics: None,
-        };
+        let caps = test_caps();
         let mut pane = vtmux_vt::PaneTerm::new(4, 2, 0);
         pane.feed(b"abc");
         let mut screen = vtmux_vt::snapshot(&pane);
@@ -2082,21 +2066,8 @@ mod tests {
     #[test]
     fn frames_are_paced_only_under_a_flood() {
         let caps = Caps {
-            rgb: false,
-            palette_colours: 256,
-            theme_palette: false,
             sync: false,
-            bce: true,
-            setaf: true,
-            setab: true,
-            colours: 256,
-            overlay: false,
-            no_am: false,
-            light_theme: false,
-            isolates: false,
-            attrs: Attrs::XTERM,
-            hyperlinks: false,
-            graphics: None,
+            ..test_caps()
         };
         let mut c = Compositor::default();
         let t0 = std::time::Instant::now();
@@ -2137,21 +2108,8 @@ mod tests {
     #[test]
     fn blocks_at_start_and_redraws_fully_under_stop() {
         let caps = Caps {
-            rgb: false,
-            palette_colours: 256,
-            theme_palette: false,
             sync: false,
-            bce: true,
-            setaf: true,
-            setab: true,
-            colours: 256,
-            overlay: false,
-            no_am: false,
-            light_theme: false,
-            isolates: false,
-            attrs: Attrs::XTERM,
-            hyperlinks: false,
-            graphics: None,
+            ..test_caps()
         };
         let mut pane = vtmux_vt::PaneTerm::new(80, 24, 0);
         pane.feed(b"one");

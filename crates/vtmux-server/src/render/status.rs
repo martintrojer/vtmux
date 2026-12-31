@@ -888,12 +888,7 @@ fn prompt_parts(source: &Source<'_>, tree: TreeId, prompt: &OpenPrompt) -> (Styl
     // prompt_expand1.
     let label = vtmux_core::format::expand_time(&editor.label, &ctx);
     ctx.extra.push(("message".into(), label));
-    let template = source
-        .model
-        .options
-        .get(tree, "message-format")
-        .map(|e| e.value.to_text(e.def, None, false))
-        .unwrap_or_default();
+    let template = source.model.option_text(tree, "message-format");
     let expanded = vtmux_core::format::expand_time(&template, &ctx);
     (sy, expanded)
 }
@@ -1040,12 +1035,7 @@ fn prompt_style(source: &Source<'_>, tree: TreeId, command_mode: bool, ctx: &Ctx
     } else {
         "message-style"
     };
-    let text = source
-        .model
-        .options
-        .get(tree, name)
-        .map(|e| e.value.to_text(e.def, None, false))
-        .unwrap_or_default();
+    let text = source.model.option_text(tree, name);
     let base = CellStyle::default();
     let mut sy = Style::new(&base);
     if sy
@@ -1126,12 +1116,7 @@ fn message_rows(
     ctx.extra.push(("message".into(), text));
     ctx.extra.push(("command_prompt".into(), "0".into()));
     let gc = source.style(tree, "message-style", ctx);
-    let template = source
-        .model
-        .options
-        .get(tree, "message-format")
-        .map(|e| e.value.to_text(e.def, None, false))
-        .unwrap_or_default();
+    let template = source.model.option_text(tree, "message-format");
     let expanded = vtmux_core::format::expand_time(&template, ctx);
     let row = &mut rows[line];
     let under = row[ax..ax + aw].to_vec();
@@ -1144,12 +1129,7 @@ fn message_rows(
 /// without a format tree (`options_string_to_style(.., NULL)`), so a style
 /// with `#{` in it, like the default, fails and the area is the whole row.
 fn message_area(source: &Source<'_>, tree: TreeId, cols: usize) -> (usize, usize) {
-    let text = source
-        .model
-        .options
-        .get(tree, "message-style")
-        .map(|e| e.value.to_text(e.def, None, false))
-        .unwrap_or_default();
+    let text = source.model.option_text(tree, "message-style");
     let base = CellStyle::default();
     let mut sy = Style::new(&base);
     if sy.parse(&base, &text).is_err() {

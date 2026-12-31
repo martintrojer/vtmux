@@ -12,21 +12,7 @@ pub const WHITESPACE: &str = "\t ";
 /// `utf8_has_whitespace` (utf8.c:611-669): any code point of the cell is
 /// `White_Space` (or U+0085).
 fn has_whitespace(text: &str) -> bool {
-    text.chars().any(|c| {
-        matches!(
-            c,
-            '\t' | '\n'
-                | '\u{0B}'
-                | '\u{0C}'
-                | '\r'
-                | ' '
-                | '\u{85}'
-                | '\u{A0}'
-                | '\u{1680}'
-                | '\u{2000}'
-                ..='\u{200A}' | '\u{2028}' | '\u{2029}' | '\u{202F}' | '\u{205F}' | '\u{3000}'
-        )
-    })
+    text.chars().any(char::is_whitespace)
 }
 
 /// A cell's text as tmux stores it: a blank is a space.
