@@ -508,11 +508,10 @@ impl Server {
             owner.free(self);
             return;
         };
-        let depth = pane.modes.len();
         pane.mode_prompt = Some(crate::mode::prompt::ModePrompt::new(
             OpenPrompt { editor, state },
             top,
-            depth,
+            &pane.modes[0],
         ));
         pane.mode_prompt_owner = Some(owner);
         self.model.redraw_panes.insert(p);

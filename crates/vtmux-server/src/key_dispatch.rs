@@ -59,6 +59,14 @@ pub enum KeyKind {
     },
 }
 
+/// The key [`Server::handle_key`] looks up: one as it was typed, or a
+/// located mouse event.
+#[derive(Clone, Copy)]
+pub(crate) enum Pressed<'a> {
+    Key(crate::keys::Key),
+    Mouse(&'a crate::mouse::MouseEvent),
+}
+
 /// A client's key state: `c->keytable`, `CLIENT_REPEAT`, `c->last_key`,
 /// `c->repeat_timer`, and the two times `prefix-timeout` compares.
 #[derive(Clone, Debug)]
@@ -188,12 +196,11 @@ impl Server {
         clippy::too_many_lines,
         reason = "the key table walk, prefix timeout, repeat and debug-log entries belong together; splitting would lose the control flow"
     )]
-    pub(crate) fn handle_key(
-        &mut self,
-        id: ClientId,
-        key: Key,
-        mouse: Option<&crate::mouse::MouseEvent>,
-    ) -> bool {
+    pub(crate) fn handle_key(&mut self, id: ClientId, pressed_key: Pressed<'_>) -> bool {
+        let (key, mouse) = match pressed_key {
+            Pressed::Key(k) => (k.to_core(), None),
+            Pressed::Mouse(m) => (m.key, Some(m)),
+        };
         let Some(s) = self.clients.get(&id).and_then(|c| c.attached) else {
             return true;
         };
@@ -301,7 +308,7 @@ impl Server {
                     }
                     // server-client.c:1635: server_status_client.
                     self.status_redraw_client(id);
-                    self.run_binding(id, &commands, repeat, key, mouse, mouse_found);
+                    self.run_binding(id, &commands, repeat, pressed_key, mouse_found);
                     return true;
                 }
                 if lookup == Key::ANY {
@@ -363,10 +370,13 @@ impl Server {
         id: ClientId,
         commands: &CommandList,
         repeat: bool,
-        key: Key,
-        mouse: Option<&crate::mouse::MouseEvent>,
+        pressed_key: Pressed<'_>,
         current: Option<crate::target::Found>,
     ) {
+        let (key, typed, mouse) = match pressed_key {
+            Pressed::Key(k) => (k.to_core(), Some(k), None),
+            Pressed::Mouse(m) => (m.key, None, Some(m)),
+        };
         crate::debug_log::log!(
             self,
             "dispatch client={} key={:?} repeat={} commands={}",
@@ -392,6 +402,7 @@ impl Server {
         item.utf8 = hello.flags.utf8;
         item.repeat = repeat;
         item.key = Some(key);
+        item.typed = typed;
         // key_bindings_dispatch(..., event, &fs): a mouse key's commands
         // start from the mouse's target (cmdq_new_state's current) and see
         // its event.
@@ -665,7 +676,7 @@ impl Server {
                     return;
                 }
                 let outer = self.key_after.replace(step);
-                let taken = self.handle_key(id, key.to_core(), None);
+                let taken = self.handle_key(id, Pressed::Key(key));
                 self.key_after = outer;
                 if !taken
                     && !self.clients[&id].flags.read_only
@@ -740,7 +751,7 @@ impl Server {
             false
         } else {
             let outer = self.key_after.replace(step);
-            let taken = self.handle_key(id, ev.key, Some(&ev));
+            let taken = self.handle_key(id, Pressed::Mouse(&ev));
             self.key_after = outer;
             !taken
         };
@@ -776,13 +787,10 @@ impl Server {
     pub(crate) fn handle_injected_keys(&mut self, command: Option<StepId>) {
         let mut after = command;
         for (id, key) in std::mem::take(&mut self.injected_keys) {
-            let Some(k) = crate::keys::Key::from_core(key) else {
-                continue;
-            };
             // cmd_send_keys_inject_key: a key the prompt or a message took
             // makes the next one go right after the command again.
             after = self
-                .handle_key0(id, KeyKind::Key(k, Vec::new()), after)
+                .handle_key0(id, KeyKind::Key(key, Vec::new()), after)
                 .or(command);
         }
     }

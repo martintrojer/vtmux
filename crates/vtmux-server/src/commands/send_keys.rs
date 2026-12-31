@@ -10,9 +10,9 @@ use vtmux_core::keys::Key as CoreKey;
 use vtmux_core::ids::PaneId;
 
 use super::Item;
-use crate::cmdq::{End, NewBatch};
+use crate::cmdq::{End, NewBatch, StepId};
 use crate::jobs::JobSpec;
-use crate::keys::{KeyModes, Sent, send_keys_item};
+use crate::keys::{Key, KeyModes, Sent, send_keys_item};
 use crate::mode::PaneMode;
 use crate::mode::copy::{Action, CommandError, Copied, Pipe};
 use crate::server::{ClientId, Server};
@@ -84,19 +84,29 @@ pub fn exec(
     }
     if args.flag('R') {
         reset_pane(server, p);
-        // cmd-send-keys.c:242-243: nothing more without keys.
-        if args.positionals.is_empty() {
-            return Ok(());
+    }
+    // cmd-send-keys.c:236-244: with no keys, the key whose binding runs
+    // this command, unless -N or -R was all there was to do.
+    if args.positionals.is_empty() {
+        if !args.flag('N') && !args.flag('R') {
+            own_key(server, item, args, found, p, tc);
         }
+        return Ok(());
     }
     // cmd-send-keys.c:244-265: with -K each key goes to the client
     // (cmd_send_keys_inject_key), once -N, -X, -M and -R had their turn.
     if args.flag('K') {
-        inject(server, args, tc, repeat);
+        if let Some(tc) = tc {
+            let keys = presses(args);
+            for _ in 0..repeat {
+                inject(server, tc, &keys);
+            }
+        }
         return Ok(());
     }
     if in_mode {
-        mode_keys(server, item, args, found, p, repeat, tc);
+        let after = item.step;
+        mode_keys(server, item, found, tc, &presses(args), repeat, after);
         return Ok(());
     }
     let literal = args.flag('l');
@@ -112,11 +122,7 @@ pub fn exec(
             let arg = &*arg.text();
             if hex {
                 // -H: each argument is one hex byte; bad ones are skipped.
-                if let Ok(b) = u8::from_str_radix(arg, 16)
-                    && !arg.is_empty()
-                {
-                    sent.push(Sent::Raw(vec![b]));
-                }
+                sent.extend(hex_byte(arg).map(|b| Sent::Raw(vec![b])));
                 continue;
             }
             sent.push(send_keys_item(arg, literal));
@@ -349,30 +355,43 @@ fn run_pipe(server: &mut Server, found: Found, pipe: Pipe) {
     let _ = server.job_run(&spec, Box::new(|_, _, _| {}));
 }
 
-/// Keys for a pane in a mode go through the mode's key table, not to the
-/// program (`cmd_send_keys_inject_key`, cmd-send-keys.c:93-104): a bound
-/// key runs its commands after this command, any other key does nothing.
-/// The commands run with the send-keys target as their current target
-/// (`key_bindings_dispatch(bd, item, tc, &event, target)`), so a bound
-/// `send -X cancel` reaches the target pane even when it is not active.
-fn mode_keys(
-    server: &mut Server,
-    item: &mut Item,
-    args: &Args,
-    found: Found,
-    p: PaneId,
-    repeat: i64,
-    tc: Option<ClientId>,
-) {
-    // Each key, and for `-H` the byte it stands for (`KEYC_LITERAL|n`,
-    // cmd-send-keys.c:121-128); a bad hex byte is skipped.
-    let mut keys: Vec<(CoreKey, Option<u8>)> = Vec::new();
+/// One key to send (`cmd_send_keys_inject_key`'s `key`).
+#[derive(Clone, Copy)]
+struct Press {
+    /// What a key table looks up.
+    core: CoreKey,
+    /// What a program or a client gets: `None` for a key neither has
+    /// (mouse and user keys).
+    key: Option<Key>,
+}
+
+impl Press {
+    fn new(core: CoreKey) -> Self {
+        Self {
+            core,
+            key: Key::from_core(core),
+        }
+    }
+
+    fn literal(byte: u8) -> Self {
+        let key = Key::literal(byte);
+        Self {
+            core: key.to_core(),
+            key: Some(key),
+        }
+    }
+}
+
+/// The keys the arguments name (`cmd_send_keys_inject_string`,
+/// cmd-send-keys.c:108-152), for a mode's key table or a client: with `-H`
+/// each is one literal byte (a bad one is skipped), else a key name, or
+/// with `-l` or when it is none its characters.
+fn presses(args: &Args) -> Vec<Press> {
+    let mut keys = Vec::new();
     for arg in &args.positionals {
         let arg = &*arg.text();
         if args.flag('H') {
-            if let Ok(b) = u8::from_str_radix(arg, 16) {
-                keys.push((CoreKey::from_char(char::from(b)), Some(b)));
-            }
+            keys.extend(hex_byte(arg).map(Press::literal));
             continue;
         }
         let key = (!args.flag('l'))
@@ -380,13 +399,101 @@ fn mode_keys(
             .flatten()
             .filter(|k| *k != CoreKey::NONE);
         match key {
-            Some(k) => keys.push((k, None)),
-            None => keys.extend(arg.chars().map(|c| (CoreKey::from_char(c), None))),
+            Some(k) => keys.push(Press::new(k)),
+            None => keys.extend(arg.chars().map(|c| Press::new(CoreKey::from_char(c)))),
         }
     }
-    let mut after = item.step;
+    keys
+}
+
+/// The byte a `-H` argument is: `strtol(s, &end, 16)`, all of it used and
+/// 0 to 0xff (cmd-send-keys.c:123-129). So blanks before it, a sign and
+/// `0x` are taken, and blanks after it are not.
+fn hex_byte(arg: &str) -> Option<u8> {
+    // isspace(3) in the C locale.
+    let s = arg.trim_start_matches([' ', '\t', '\n', '\x0b', '\x0c', '\r']);
+    let (negative, s) = match s.strip_prefix('-') {
+        Some(s) => (true, s),
+        None => (false, s.strip_prefix('+').unwrap_or(s)),
+    };
+    let digits = s
+        .strip_prefix("0x")
+        .or_else(|| s.strip_prefix("0X"))
+        .unwrap_or(s);
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let digits = digits.trim_start_matches('0');
+    if digits.is_empty() {
+        return Some(0);
+    }
+    u8::from_str_radix(digits, 16).ok().filter(|_| !negative)
+}
+
+/// `send-keys` with no keys (cmd-send-keys.c:236-244): the key whose
+/// binding runs it (`event->key`) goes where the binding kept it from.
+/// Nothing for a command no key ran.
+fn own_key(
+    server: &mut Server,
+    item: &mut Item,
+    args: &Args,
+    found: Found,
+    p: PaneId,
+    tc: Option<ClientId>,
+) {
+    let Some(core) = item.key else {
+        return;
+    };
+    let press = Press {
+        core,
+        key: item.typed.or_else(|| Key::from_core(core)),
+    };
+    if args.flag('K') {
+        if let Some(tc) = tc {
+            inject(server, tc, &[press]);
+        }
+        return;
+    }
+    let in_mode = server
+        .model
+        .panes
+        .get(&p)
+        .is_some_and(|pane| !pane.modes.is_empty());
+    if !in_mode {
+        if let Some(key) = press.key {
+            server.forward_key(p, tc, &key);
+        }
+        return;
+    }
+    // window_pane_key (window.c:2077): a mouse key without its event is
+    // nothing to a mode that takes keys itself.
+    if core.is_mouse() && server.model.mode_key_table(p).is_none() {
+        return;
+    }
+    // `after` is NULL: the bound commands go at the end of the queue.
+    mode_keys(server, item, found, tc, &[press], 1, None);
+}
+
+/// Keys for a pane in a mode go through the mode's key table, not to the
+/// program (`cmd_send_keys_inject_key`, cmd-send-keys.c:93-104): a bound
+/// key runs its commands after step `after`, any other key does nothing.
+/// The commands run with the send-keys target as their current target
+/// (`key_bindings_dispatch(bd, item, tc, &event, target)`), so a bound
+/// `send -X cancel` reaches the target pane even when it is not active.
+fn mode_keys(
+    server: &mut Server,
+    item: &mut Item,
+    found: Found,
+    tc: Option<ClientId>,
+    keys: &[Press],
+    repeat: i64,
+    mut after: Option<StepId>,
+) {
+    let Some(p) = found.pane else {
+        return;
+    };
     for _ in 0..repeat {
-        for &(key, literal) in &keys {
+        for &Press { core, key } in keys {
             // Each key looks at the pane's mode again: one that a key left
             // (panes or clock mode) lets the rest go to the program, as
             // `cmd_send_keys_inject_key` takes `TAILQ_FIRST(&wp->modes)`
@@ -397,19 +504,19 @@ fn mode_keys(
                 .get(&p)
                 .is_none_or(|pane| pane.modes.is_empty())
             {
-                pane_key(server, p, key, literal);
+                pane_key(server, p, key);
                 continue;
             }
             let table = server.model.mode_key_table(p);
             // A mode with no key table takes the key itself
             // (`window_pane_key`, cmd-send-keys.c:97-98).
             let Some(table) = table else {
-                server.mode_key(p, tc, key, false);
+                server.mode_key(p, tc, core, false);
                 continue;
             };
             let Some(commands) = server
                 .key_bindings
-                .get(table, key)
+                .get(table, core)
                 .map(|b| b.commands.clone())
             else {
                 continue;
@@ -430,24 +537,16 @@ fn mode_keys(
     }
 }
 
-/// `window_pane_key` for a pane in no mode: the key's bytes to the program,
-/// or for a literal key (`-H`) the byte as it is (`input_key_pane`,
-/// input-keys.c:585-589).
-fn pane_key(server: &mut Server, p: PaneId, key: CoreKey, literal: Option<u8>) {
-    let Some(modes) = server.model.key_modes_now(p) else {
+/// `window_pane_key` for a pane in no mode: the key's bytes to the program
+/// (`input_key_pane`).
+fn pane_key(server: &mut Server, p: PaneId, key: Option<Key>) {
+    let (Some(key), Some(modes)) = (key, server.model.key_modes_now(p)) else {
         return;
     };
     let Some(pane) = server.model.panes.get_mut(&p) else {
         return;
     };
-    let bytes = if let Some(b) = literal {
-        vec![b]
-    } else {
-        let Some(key) = crate::keys::Key::from_core(key) else {
-            return;
-        };
-        crate::keys::encode(&key, modes)
-    };
+    let bytes = crate::keys::encode(&key, modes);
     if let Some(io) = pane.io.as_mut().filter(|_| !pane.input_off) {
         io.write(&bytes);
     }
@@ -456,27 +555,11 @@ fn pane_key(server: &mut Server, p: PaneId, key: CoreKey, literal: Option<u8>) {
 
 /// `send-keys -K`: each key goes to the target client as if typed
 /// (cmd-send-keys.c:75-92), handled after this command. No target client
-/// is not an error (`CMD_CLIENT_CANFAIL`). Names that are not keys are
-/// sent character by character (`cmd_send_keys_inject_string`).
-fn inject(server: &mut Server, args: &Args, tc: Option<ClientId>, repeat: i64) {
-    let Some(tc) = tc else {
-        return;
-    };
-    for _ in 0..repeat {
-        for arg in &args.positionals {
-            let arg = &*arg.text();
-            let key = (!args.flag('l'))
-                .then(|| CoreKey::from_name(arg))
-                .flatten()
-                .filter(|k| *k != CoreKey::NONE);
-            match key {
-                Some(k) => server.injected_keys.push((tc, k)),
-                None => server
-                    .injected_keys
-                    .extend(arg.chars().map(|c| (tc, CoreKey::from_char(c)))),
-            }
-        }
-    }
+/// is not an error (`CMD_CLIENT_CANFAIL`).
+fn inject(server: &mut Server, tc: ClientId, keys: &[Press]) {
+    server
+        .injected_keys
+        .extend(keys.iter().filter_map(|k| Some((tc, k.key?))));
 }
 
 /// `cmd_find_client` for `-c` (a miss is quiet: `CMD_CLIENT_CANFAIL`), else
@@ -490,8 +573,11 @@ mod tests {
     use vtmux_core::cmd::parse_argv_bytes;
 
     use super::*;
+    use crate::key_dispatch::KeyKind;
+    use crate::keys::{Base, Named};
     use crate::mode::Mode;
     use crate::mode::prompt::tests::setup;
+    use crate::server::snapshot::tests as st;
 
     fn run(server: &mut Server, p: PaneId, words: &[&str]) -> Result<(), String> {
         let mut argv: Vec<Vec<u8>> = vec![b"send-keys".to_vec()];
@@ -567,5 +653,174 @@ mod tests {
         server.reset_mode_all(p);
         assert_eq!(run(&mut server, p, &["x", "y"]), Ok(()));
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A server whose session `s` runs `cat`, a terminal client on it, and
+    /// its pane.
+    struct Typing {
+        server: Server,
+        client: ClientId,
+        p: PaneId,
+        dir: std::path::PathBuf,
+        _peer: mio::net::UnixStream,
+    }
+
+    impl Typing {
+        fn new(tag: &str) -> Self {
+            let dir = st::temp_dir(tag);
+            let mut server = st::server(&dir);
+            st::ok(&mut server, &dir, &["new-session", "-d", "-s", "s", "cat"]);
+            let (client, peer) = st::attach(&mut server, &dir, "s", &[]);
+            let p = server.client_pane(client).unwrap();
+            Self {
+                server,
+                client,
+                p,
+                dir,
+                _peer: peer,
+            }
+        }
+
+        fn ok(&mut self, words: &[&str]) {
+            st::ok(&mut self.server, &self.dir, words);
+        }
+
+        /// Type `key`: what then goes to the pane.
+        fn typed(&mut self, key: Key) -> Vec<u8> {
+            self.server
+                .handle_key0(self.client, KeyKind::Key(key, b"?".to_vec()), None);
+            self.server.cmdq_process();
+            self.sent()
+        }
+
+        /// The bytes queued for the pane, taken.
+        fn sent(&mut self) -> Vec<u8> {
+            let io = self.server.model.panes.get_mut(&self.p).unwrap();
+            let io = io.io.as_mut().unwrap();
+            let bytes = io.queued().to_vec();
+            io.flush();
+            bytes
+        }
+    }
+
+    impl Drop for Typing {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    fn plain(base: Base) -> Key {
+        Key {
+            base,
+            ..Key::literal(0)
+        }
+    }
+
+    /// cmd-send-keys.c:236-244: with no keys, the key whose binding runs
+    /// the command goes to the pane, as it was typed; `-N` and `-R` alone
+    /// send none, and neither does a command no key ran.
+    #[test]
+    fn no_keys_sends_the_key_that_ran_the_binding() {
+        let mut t = Typing::new("sk-bare");
+        let x = plain(Base::Char('x'));
+        let up = plain(Base::Named(Named::Up));
+        t.ok(&["bind", "-n", "x", "send-keys"]);
+        assert_eq!(t.typed(x), b"x");
+        t.ok(&["bind", "-n", "x", "if-shell", "-F", "1", "send-keys"]);
+        assert_eq!(t.typed(x), b"x");
+        t.ok(&["bind", "-n", "x", "send-keys", "-N", "3"]);
+        assert_eq!(t.typed(x), b"");
+        t.ok(&["bind", "-n", "x", "send-keys", "-R"]);
+        assert_eq!(t.typed(x), b"");
+        // M-Up as xterm sends it, and as Escape before Up.
+        t.ok(&["bind", "-n", "M-Up", "send-keys"]);
+        assert_eq!(t.typed(Key { meta: true, ..up }), b"\x1b[1;3A");
+        let esc = Key {
+            meta: true,
+            esc_prefix: true,
+            ..up
+        };
+        assert_eq!(t.typed(esc), b"\x1b\x1b[A");
+        t.ok(&["send-keys", "-t", "s"]);
+        assert_eq!(t.sent(), b"");
+    }
+
+    /// The same key with `-K` goes back to the client, whose tables see it
+    /// again, and for a pane in a mode to the mode's table.
+    #[test]
+    fn no_keys_sends_the_binding_s_key_to_the_client_or_the_mode() {
+        let mut t = Typing::new("sk-bare-k");
+        let x = plain(Base::Char('x'));
+        let prefix = Key {
+            ctrl: true,
+            ..plain(Base::Char('b'))
+        };
+        t.ok(&["bind", "x", "send-keys", "-K"]);
+        assert_eq!(t.typed(prefix), b"");
+        assert_eq!(t.typed(x), b"x");
+        t.ok(&["bind", "-n", "x", "send-keys", "-l", "root"]);
+        assert_eq!(t.typed(prefix), b"");
+        assert_eq!(t.typed(x), b"root");
+
+        t.ok(&["bind", "x", "send-keys"]);
+        t.ok(&["bind", "-T", "copy-mode", "x", "send-keys", "-X", "cancel"]);
+        t.ok(&["copy-mode", "-t", "s"]);
+        assert_eq!(t.typed(prefix), b"");
+        assert_eq!(t.typed(x), b"");
+        assert!(t.server.model.panes[&t.p].modes.is_empty());
+    }
+
+    /// cmd-send-keys.c:123-129: `-H` is `strtol(s, &end, 16)`, every byte
+    /// of it used, 0 to 0xff.
+    #[test]
+    fn hex_arguments_are_what_strtol_takes() {
+        for (arg, want) in [
+            ("41", Some(0x41)),
+            ("0x42", Some(0x42)),
+            ("0X43", Some(0x43)),
+            (" 44", Some(0x44)),
+            ("\t\n+45", Some(0x45)),
+            ("00041", Some(0x41)),
+            ("ff", Some(0xff)),
+            ("0", Some(0)),
+            ("-0", Some(0)),
+            ("-1", None),
+            ("100", None),
+            ("0x", None),
+            ("0x0x4", None),
+            ("+-4", None),
+            ("47 ", None),
+            ("4_1", None),
+            ("zz", None),
+            ("fffffffffffffffff", None),
+            (" ", None),
+            ("", None),
+            ("\u{e9}", None),
+        ] {
+            assert_eq!(hex_byte(arg), want, "{arg:?}");
+        }
+        let mut t = Typing::new("sk-hex");
+        t.ok(&["send-keys", "-t", "s", "-H", "0x42", " 43", "zz", "ff"]);
+        assert_eq!(t.sent(), b"BC\xff");
+    }
+
+    /// `-K` with `-H` (`cmd_send_keys_inject_string`, then
+    /// `cmd_send_keys_inject_key`): the byte goes to the client as `KEYC_LITERAL|n`, which its key tables
+    /// look up by value and a pane gets as it is: 0x02 is not `C-b`.
+    #[test]
+    fn hex_bytes_go_to_the_client_as_bytes() {
+        let mut t = Typing::new("sk-hex-k");
+        let name = t.server.client_name(t.client);
+        let hex = |t: &mut Typing, bytes: &[&str]| {
+            let mut words = vec!["send-keys", "-K", "-c", &name, "-H"];
+            words.extend(bytes);
+            t.ok(&words);
+            t.server.cmdq_process();
+            t.sent()
+        };
+        assert_eq!(hex(&mut t, &["41", "0x42", "zz"]), b"AB");
+        assert_eq!(hex(&mut t, &["ff", "80", "02", "63"]), b"\xff\x80\x02c");
+        t.ok(&["bind", "-n", "A", "send-keys", "-l", "BOUND"]);
+        assert_eq!(hex(&mut t, &["41"]), b"BOUND");
     }
 }

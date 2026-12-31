@@ -1183,11 +1183,15 @@ pub fn parent_pid(pid: i32) -> Option<i32> {
     }
     #[cfg(not(target_os = "macos"))]
     {
-        // `pid (comm) state ppid ...`; comm may hold spaces and parens.
-        let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
-        let rest = &stat[stat.rfind(')')? + 1..];
-        rest.split_whitespace().nth(1)?.parse().ok()
+        linux_stat_parent(&std::fs::read(format!("/proc/{pid}/stat")).ok()?)
     }
+}
+
+/// The parent in a `/proc/<pid>/stat` line, a zombie's too (unlike
+/// [`super::pty::process_info`]).
+#[cfg(any(test, not(target_os = "macos")))]
+fn linux_stat_parent(stat: &[u8]) -> Option<i32> {
+    super::pty::linux_stat_fields(stat)?.nth(1)??.parse().ok()
 }
 
 #[cfg(test)]
@@ -1512,6 +1516,18 @@ mod tests {
         let parent = i32::try_from(std::os::unix::process::parent_id()).unwrap();
         assert_eq!(parent_pid(me), Some(parent));
         assert_eq!(parent_pid(i32::MAX), None);
+    }
+
+    /// A process may be named with any bytes (`prctl(PR_SET_NAME)`), and a
+    /// zombie still has a parent.
+    #[test]
+    fn a_linux_parent_is_read_past_any_process_name() {
+        assert_eq!(linux_stat_parent(b"42 (sh) S 7 1 1 0"), Some(7));
+        assert_eq!(linux_stat_parent(b"42 (a \xff) S 9 b) S 7 1 1 0"), Some(7));
+        assert_eq!(linux_stat_parent(b"42 (sh) Z 7 1 1 0"), Some(7));
+        assert_eq!(linux_stat_parent(b"42 (sh) S"), None);
+        assert_eq!(linux_stat_parent(b"42 (sh) S x"), None);
+        assert_eq!(linux_stat_parent(b""), None);
     }
 
     #[test]

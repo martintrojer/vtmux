@@ -184,6 +184,10 @@ pub struct Item {
     /// The key whose binding this batch runs (`state->event.key`); the
     /// message log names it.
     pub key: Option<vtmux_core::keys::Key>,
+    /// That key as it was typed, which says how its Meta came
+    /// ([`crate::keys::Key::esc_prefix`]): what a bare `send-keys` sends
+    /// on. `None` for a mouse key.
+    pub typed: Option<crate::keys::Key>,
     /// The mouse event of that key, when it is a mouse key
     /// (`state->event.m` while valid): `send -M` and the `mouse_*`
     /// formats read it.
@@ -238,6 +242,7 @@ impl Item {
             hook_target: None,
             borrow_client: false,
             key: None,
+            typed: None,
             mouse: None,
             new_current: None,
         }
@@ -700,45 +705,16 @@ fn dispatch(
                 vtmux_core::cmd::FindFlags::NONE,
                 (!pane_like).then_some(&attached),
             )?;
-            let session = found.session.ok_or(EdgeError::NoCurrentTarget)?;
-            // cmd-attach-session.c:93-106: the target window and pane become
-            // the session's current ones.
-            keys::select_target(server, found, None);
-            // cmd-attach-session.c:97-100: the commands after this one start
-            // from there.
-            item.new_current = found
-                .index
-                .map(|i| Found::from_winlink(&server.model, session, i));
-            // cmd-attach-session.c:108-111: -c is the session's directory.
-            if let Some(cwd) = args.value('c') {
-                // format_single(item, cflag, c, s, wl, wp).
-                let cwd = expand_for_client(server, item, found, cwd);
-                if let Some(s) = server.model.sessions.get_mut(&session) {
-                    s.cwd = vtmux_core::rawstr::to_os_string(&cwd).into();
-                }
-            }
-            // cmd-attach-session.c:112-121: -f, then -r, before the client
-            // takes the session.
-            if let Some(c) = item.client {
-                if let Some(flags) = args.value('f') {
-                    server.set_client_flags(c, flags);
-                }
-                if args.flag('r')
-                    && let Some(client) = server.clients.get_mut(&c)
-                {
-                    client.flags.read_only = true;
-                    client.flags.ignore_size = true;
-                }
-            }
             // -d / -x: the session's other clients go (MSG_DETACH, or
             // MSG_DETACHKILL for -x).
-            let detach = (args.flag('d') || args.flag('x')).then(|| args.flag('x'));
-            attach(server, item, session, !args.flag('E'), true, detach)?;
-            // cmd-attach-session.c:170-171.
-            if server.cfg_finished {
-                server.cfg_show_causes(Some(session));
-            }
-            Ok(())
+            let with = AttachFlags {
+                cwd: args.value('c'),
+                client_flags: args.value('f'),
+                read_only: args.flag('r'),
+                update_env: !args.flag('E'),
+                detach: (args.flag('d') || args.flag('x')).then(|| args.flag('x')),
+            };
+            attach_found(server, item, found, &with)
         }
         "detach-client" => detach_client::exec(server, item, args),
         "suspend-client" => detach_client::suspend(server, item, args),
@@ -821,6 +797,67 @@ pub(crate) fn client_tty(server: &Server, item: &Item) -> Option<vtmux_core::pro
             .tty
             .clone()
     })
+}
+
+/// The arguments of `cmd_attach_session`: attach-session's flags, or those
+/// new-session -A has for them.
+pub(crate) struct AttachFlags<'a> {
+    /// `cflag`: the session's new directory, a format.
+    pub cwd: Option<&'a str>,
+    /// `fflag`.
+    pub client_flags: Option<&'a str>,
+    /// `rflag`.
+    pub read_only: bool,
+    /// No `Eflag`.
+    pub update_env: bool,
+    /// `dflag` or `xflag` (`Some(kill)`).
+    pub detach: Option<bool>,
+}
+
+/// `cmd_attach_session` (cmd-attach-session.c:93-173) once the item is
+/// known to have a client that is not nested and its target is found.
+pub(crate) fn attach_found(
+    server: &mut Server,
+    item: &mut Item,
+    found: Found,
+    with: &AttachFlags<'_>,
+) -> Result<(), CmdError> {
+    let session = found.session.ok_or(EdgeError::NoCurrentTarget)?;
+    // cmd-attach-session.c:93-106: the target window and pane become
+    // the session's current ones.
+    keys::select_target(server, found, None);
+    // cmd-attach-session.c:97-100: the commands after this one start
+    // from there.
+    item.new_current = found
+        .index
+        .map(|i| Found::from_winlink(&server.model, session, i));
+    // cmd-attach-session.c:108-111: -c is the session's directory.
+    if let Some(cwd) = with.cwd {
+        // format_single(item, cflag, c, s, wl, wp).
+        let cwd = expand_for_client(server, item, found, cwd);
+        if let Some(s) = server.model.sessions.get_mut(&session) {
+            s.cwd = vtmux_core::rawstr::to_os_string(&cwd).into();
+        }
+    }
+    // cmd-attach-session.c:112-121: -f, then -r, before the client
+    // takes the session.
+    if let Some(c) = item.client {
+        if let Some(flags) = with.client_flags {
+            server.set_client_flags(c, flags);
+        }
+        if with.read_only
+            && let Some(client) = server.clients.get_mut(&c)
+        {
+            client.flags.read_only = true;
+            client.flags.ignore_size = true;
+        }
+    }
+    attach(server, item, session, with.update_env, true, with.detach)?;
+    // cmd-attach-session.c:170-171.
+    if server.cfg_finished {
+        server.cfg_show_causes(Some(session));
+    }
+    Ok(())
 }
 
 /// Attach the item's client to `session` through the server hook.

@@ -185,12 +185,12 @@ impl Jobs {
     }
 
     /// The process of every job [`Self::upgrade_blockers`] names, with
-    /// its command.
+    /// its command: also of one that closed its output and still runs.
     #[must_use]
     pub fn upgrade_blocker_pids(&self) -> Vec<(JobId, i32, &str)> {
         self.running
             .iter()
-            .filter(|(_, j)| j.blocks_upgrade && j.fd.is_some())
+            .filter(|(_, j)| j.blocks_upgrade)
             .filter_map(|(&id, j)| Some((id, j.pid?, j.command.as_str())))
             .collect()
     }
@@ -534,6 +534,28 @@ mod tests {
         jobs.running.insert(JobId(0), dummy_job());
         assert_eq!(jobs.alloc(), JobId(JOB_SPAN - 1));
         assert_eq!(jobs.alloc(), JobId(1), "0 is running");
+    }
+
+    /// Both lists of what an upgrade waits for name the same jobs: also one
+    /// that closed its output and still runs, whose own `vtmux-upgrade`
+    /// would otherwise wait for itself.
+    #[test]
+    fn a_job_that_closed_its_output_still_blocks_an_upgrade_by_pid() {
+        let mut jobs = Jobs::default();
+        let job = |command: &str, pid, blocks_upgrade| Job {
+            command: command.to_owned(),
+            pid,
+            blocks_upgrade,
+            ..dummy_job()
+        };
+        jobs.running.insert(JobId(1), job("quiet", Some(11), true));
+        jobs.running
+            .insert(JobId(2), job("status", Some(12), false));
+        assert_eq!(jobs.upgrade_blockers(), ["quiet"]);
+        assert_eq!(jobs.upgrade_blocker_pids(), [(JobId(1), 11, "quiet")]);
+        // Reaped: no process to be inside of.
+        jobs.running.get_mut(&JobId(1)).unwrap().pid = None;
+        assert_eq!(jobs.upgrade_blocker_pids().len(), 0);
     }
 
     fn dummy_job() -> Job {

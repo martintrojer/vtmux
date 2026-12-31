@@ -862,6 +862,7 @@ impl CopyMode {
             self.search_marks(None, self.search.regex, false);
         }
         self.search.origin = Some((self.cx, self.cy, self.oy));
+        self.search.past_end = None;
     }
 
     /// `refresh_active`.
@@ -1409,6 +1410,9 @@ impl CopyMode {
         let Some(args) = parse_args(name, args) else {
             return Ok(Action::Stay.into());
         };
+        if !name.starts_with("search-") {
+            self.search.past_end = None;
+        }
         let outcome = self.run(env, name, &args, np);
         if outcome.is_none() && TMUX_COMMANDS.contains(&name) {
             return Err(CommandError::NotImplemented(name.to_owned()));
@@ -2966,6 +2970,7 @@ impl CopyMode {
             None => self.search.origin = Some((self.cx, self.cy, self.oy)),
             Some((x, y, o)) if self.search.string.as_deref().is_some_and(|s| s != rest) => {
                 (self.cx, self.cy, self.oy) = (x, y, o);
+                self.search.past_end = None;
                 self.cx = self.cursor_limit(env, self.abs(self.cy), false);
             }
             Some(_) => {}
@@ -3603,6 +3608,7 @@ impl CopyMode {
                 count: r.search_count,
                 more: r.search_more,
                 timeout: r.search_timeout,
+                past_end: None,
             },
             pane_search: r.pane_search.clone(),
             jump: match r.jump_type {

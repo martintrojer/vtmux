@@ -886,7 +886,7 @@ pub struct Server {
     pub key_bindings: vtmux_core::keys::KeyBindings,
     /// Keys `send-keys -K` handed to a client, handled after the command
     /// (`server_client_handle_key_after`).
-    pub(crate) injected_keys: Vec<(ClientId, vtmux_core::keys::Key)>,
+    pub(crate) injected_keys: Vec<(ClientId, crate::keys::Key)>,
     /// The running command's formats (`command`, and a hook's
     /// `state->formats`: `hook`, `hook_*`), merged into its format trees
     /// (`cmdq_merge_formats`).
@@ -7214,8 +7214,13 @@ impl Server {
 
     /// SIGUSR1 (server.c:450-458): create the socket again, for one that
     /// was removed by accident, and serve on the new one. On failure the
-    /// old listener stays.
+    /// old listener stays. Not for a server that is exiting or has stopped
+    /// listening: the path may be a fresh server's by now
+    /// ([`Self::close_listener`]), and `bind_socket` unlinks it first.
     fn recreate_socket(&mut self) {
+        if self.shutdown || self.listener.is_none() {
+            return;
+        }
         let Ok(std_listener) = sys::daemon::bind_socket(&self.socket, self.config.default_socket)
         else {
             return;
@@ -10149,6 +10154,35 @@ mod tests {
         assert!(link.exists(), "the old server removed the fresh one's shim");
         drop(fresh);
         assert!(!link.exists());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// SIGUSR1 makes the socket again for a server that serves on it, but
+    /// one that is exiting leaves the path alone: a fresh server may be
+    /// listening there already.
+    #[test]
+    fn an_exiting_server_does_not_take_its_socket_back() {
+        use super::{Server, ServerConfig};
+        use crate::server::snapshot::tests::{listener, temp_dir};
+        use std::os::unix::fs::MetadataExt;
+        use std::os::unix::net::UnixStream;
+        let dir = temp_dir("usr1-exit");
+        let (l, socket) = listener(&dir, "s");
+        let mut old = Server::new(l, socket.clone(), ServerConfig::default()).unwrap();
+        std::fs::remove_file(&socket).unwrap();
+        old.recreate_socket();
+        assert!(UnixStream::connect(&socket).is_ok(), "serving: made again");
+
+        old.begin_shutdown();
+        assert!(old.listener.is_none());
+        let (fresh, _) = listener(&dir, "s");
+        fresh.set_nonblocking(true).unwrap();
+        let inode = std::fs::metadata(&socket).unwrap().ino();
+        old.recreate_socket();
+        assert!(old.listener.is_none());
+        assert_eq!(std::fs::metadata(&socket).unwrap().ino(), inode);
+        let _client = UnixStream::connect(&socket).unwrap();
+        assert!(fresh.accept().is_ok(), "the fresh server is reached");
         std::fs::remove_dir_all(dir).unwrap();
     }
 
