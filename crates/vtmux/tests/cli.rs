@@ -8135,27 +8135,28 @@ fn format_time_unparseable_tz_name() {
     ];
     par::map(&VALUES, 4, |tz| {
         compare(&format!("format_time_unparseable_tz_name: TZ={tz}"), |w| {
-            let mut runs = Vec::new();
-            runs.push(w.raw_env(
-                &[
-                    "-L",
-                    &w.label,
-                    "-f",
-                    "/dev/null",
-                    "new",
-                    "-d",
-                    "-s",
-                    "s",
-                    "cat",
-                    "-",
-                ],
-                &[("TZ", tz)],
-            ));
-            runs.push(w.run(&["set", "-g", "@ts", "1793292783"]));
-            // `%Z|%z|%H` of `t/f`, the `%` doubled for the pass before it
-            // (the real clock would otherwise expand them).
-            runs.push(w.run(&["display", "-p", "[#{t/f/%%Z|%%z|%%H:@ts}]"]));
-            runs.push(w.run(&["kill-server"]));
+            let runs = vec![
+                w.raw_env(
+                    &[
+                        "-L",
+                        &w.label,
+                        "-f",
+                        "/dev/null",
+                        "new",
+                        "-d",
+                        "-s",
+                        "s",
+                        "cat",
+                        "-",
+                    ],
+                    &[("TZ", tz)],
+                ),
+                w.run(&["set", "-g", "@ts", "1793292783"]),
+                // `%Z|%z|%H` of `t/f`, the `%` doubled for the pass before it
+                // (the real clock would otherwise expand them).
+                w.run(&["display", "-p", "[#{t/f/%%Z|%%z|%%H:@ts}]"]),
+                w.run(&["kill-server"]),
+            ];
             w.wait_gone();
             runs
         });
