@@ -790,7 +790,9 @@ class Chaos:
         log(f"round {n}: upgrade onto {os.path.basename(binary)} {'quiet' if quiet else 'busy'}: "
             f"exit {code} {msg.strip()!r} churn {churned}")
         if code != 0:
-            if "jobs" in msg or "command" in msg or "in flight" in msg or "pending" in msg:
+            # The one refusal chaos can cause: work still in flight when
+            # the preflight wait ends (upgrade.rs `upgrade_pending_turn`).
+            if re.search(r"^still running after \d+ s: ", msg, re.M):
                 self.stats["refused"] += 1
             else:
                 raise Failure(f"upgrade failed: {msg!r}")
@@ -954,6 +956,8 @@ def main():
         chaos.setup()
         for n in range(args.rounds):
             chaos.round(n)
+        if not chaos.stats["upgrades"]:
+            raise Failure("no upgrade succeeded, so nothing was tested")
         log(f"ok {chaos.stats}")
     except Failure as e:
         log(f"FAILED (seed {args.seed}, root {chaos.root}): {e}")

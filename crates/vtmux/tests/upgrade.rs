@@ -323,14 +323,12 @@ impl World {
 
 impl Drop for World {
     fn drop(&mut self) {
-        // Bounded: a server that no longer answers is killed by its pid.
-        let limit = Duration::from_secs(10);
-        let pid = self
-            .run_within(&["display", "-p", "#{pid}"], limit)
-            .and_then(|o| common::parse_pid(&String::from_utf8_lossy(&o.stdout)))
-            .or(*self.server.lock().unwrap());
-        let _ = self.run_within(&["kill-server"], limit);
-        common::reap(pid);
+        // Bounded, and no process of the world is left: a server that no
+        // longer answers is found even when no test asked for its pid.
+        let known = *self.server.lock().unwrap();
+        common::teardown(self.sockets.path(), &self.label, known, |args| {
+            self.command(args)
+        });
     }
 }
 
@@ -2497,6 +2495,7 @@ fn an_attached_client_re_executes_and_comes_back_as_it_was() {
 /// so the client gives it back before the exec. The terminal has its own
 /// settings back after each.
 #[test]
+#[cfg(debug_assertions)]
 fn a_signal_as_the_client_re_executes_ends_it_as_attached() {
     let cooked = [
         ("TERM", "[terminated]"),
@@ -2569,6 +2568,7 @@ fn a_signal_as_the_client_re_executes_ends_it_as_attached() {
 /// `client_signal`). The client follows, its keys reach the pane, and the
 /// terminal has its own settings back after the detach.
 #[test]
+#[cfg(debug_assertions)]
 fn a_signal_tmux_ignores_as_the_new_image_starts_changes_nothing() {
     for sig in ["INT", "USR1", "USR2"] {
         let world = World::new();

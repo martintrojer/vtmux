@@ -166,12 +166,24 @@ fn reexec(
     }
 }
 
+/// A test hook's value in the client's environment: read by debug builds
+/// only (the integration tests' are), so no variable makes a release client
+/// signal itself.
+#[cfg(debug_assertions)]
+fn test_hook(name: &str) -> Option<String> {
+    std::env::var(name).ok()
+}
+
+#[cfg(not(debug_assertions))]
+fn test_hook(_: &str) -> Option<String> {
+    None
+}
+
 /// [`REEXEC_SIGNAL_HOOK`]'s `<sig>-late`: once [`caught`] has been read
 /// for the re-exec, before its exec.
 fn late_hook() {
-    if let Some(sig) = std::env::var(REEXEC_SIGNAL_HOOK)
-        .ok()
-        .and_then(|v| signal_named(v.strip_suffix("-late")?))
+    if let Some(sig) =
+        test_hook(REEXEC_SIGNAL_HOOK).and_then(|v| signal_named(v.strip_suffix("-late")?))
     {
         let _ = signal_hook::low_level::raise(sig);
     }
@@ -224,7 +236,7 @@ enum At {
 
 /// [`ATTACH_SIGNAL_HOOK`]: the signal, and when it comes.
 fn hook() -> Option<(i32, At)> {
-    let value = std::env::var(ATTACH_SIGNAL_HOOK).ok()?;
+    let value = test_hook(ATTACH_SIGNAL_HOOK)?;
     let (name, at) = match value.split_once('-') {
         Some((name, "early")) => (name, At::Early),
         Some((name, "cut")) => (name, At::Cut),
@@ -274,7 +286,7 @@ pub fn ready() {
 const REEXEC_SIGNAL_HOOK: &str = "VTMUX_TEST_REEXEC_SIGNAL";
 
 fn reexec_hook(reattach: bool) {
-    let Ok(value) = std::env::var(REEXEC_SIGNAL_HOOK) else {
+    let Some(value) = test_hook(REEXEC_SIGNAL_HOOK) else {
         return;
     };
     let sig = match value.strip_suffix("-reattach") {
@@ -290,7 +302,7 @@ fn reexec_hook(reattach: bool) {
 /// [`REEXEC_SIGNAL_HOOK`]'s `<sig>-start`: in a re-attaching image, after
 /// it took the terminal over, before its first handler.
 pub fn reattach_start_hook() {
-    let Ok(value) = std::env::var(REEXEC_SIGNAL_HOOK) else {
+    let Some(value) = test_hook(REEXEC_SIGNAL_HOOK) else {
         return;
     };
     let sig = match value.strip_suffix("-start") {
@@ -313,9 +325,9 @@ pub fn reattach_start_hook() {
 const WATCH_SIGNAL_HOOK: &str = "VTMUX_TEST_WATCH_SIGNAL";
 
 fn watch_hook() {
-    let sig = match std::env::var(WATCH_SIGNAL_HOOK).as_deref() {
-        Ok("TERM") => SIGTERM,
-        Ok("HUP") => SIGHUP,
+    let sig = match test_hook(WATCH_SIGNAL_HOOK).as_deref() {
+        Some("TERM") => SIGTERM,
+        Some("HUP") => SIGHUP,
         _ => return,
     };
     let _ = signal_hook::low_level::raise(sig);

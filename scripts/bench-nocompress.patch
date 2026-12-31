@@ -1,7 +1,8 @@
 diff --git a/crates/vtmux-server/src/compress.rs b/crates/vtmux-server/src/compress.rs
+index 07fd0bf..b634846 100644
 --- a/crates/vtmux-server/src/compress.rs
 +++ b/crates/vtmux-server/src/compress.rs
-@@ -109,6 +109,12 @@ impl PaneCompress {
+@@ -108,6 +108,12 @@ impl PaneCompress {
      /// for one page of new scrollback, or an explicit history read/resize.
      /// With no history to compress the pane is not due at all.
      pub fn observe(&mut self, term: &PaneTerm, now: Instant) {
@@ -14,9 +15,9 @@ diff --git a/crates/vtmux-server/src/compress.rs b/crates/vtmux-server/src/compr
          let activity = term.compression_activity();
          let size = (term.cols(), term.rows());
          let resized = self.size != Some(size);
-@@ -252,6 +258,10 @@ impl Server {
-     /// starved pane ([`STARVE`]). The rest after the step is shared by the
-     /// panes starved before it ([`rest`]).
+@@ -254,6 +260,10 @@ impl Server {
+     /// client attached, where there is no interactive render path to shield
+     /// and the loop rests `took.max(STEP_GAP)` (re-checked on every step).
      pub(crate) fn compress_turn(&mut self, now: Instant, idle: bool) {
 +        if true {
 +            let _ = (now, idle);

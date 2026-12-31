@@ -541,6 +541,7 @@ fn signal_exit_restores_terminal_modes() {
 /// are in place but before the pre-attach watcher is closed; and on
 /// `Ready`, before those handlers (`-early`). vtmux only: the hook is its.
 #[test]
+#[cfg(debug_assertions)]
 fn a_signal_as_the_client_attaches_ends_it_as_attached() {
     let bin = PathBuf::from(env!("CARGO_BIN_EXE_vtmux"));
     for (signal, says) in [
@@ -590,6 +591,7 @@ fn a_signal_as_the_client_attaches_ends_it_as_attached() {
 /// `[terminated]` and sent no `MSG_EXITING`, which tmux never does.
 /// vtmux only: the hook is its.
 #[test]
+#[cfg(debug_assertions)]
 fn a_signal_as_ready_is_read_ends_it_as_not_attached() {
     let bin = PathBuf::from(env!("CARGO_BIN_EXE_vtmux"));
     for signal in ["TERM-cut", "HUP-cut"] {
@@ -2614,12 +2616,15 @@ fn host_has_terminfo(term: &str) -> bool {
 /// colours, no `smcup` (so `tty_start_tty` writes none) and no `kmous`; a VT
 /// terminal has no colours at all. The startup and teardown bytes are
 /// terminfo's: `rmkx`/`smcup` follow the entry. Terminals from ncurses'
-/// base set, which every host has.
+/// base set; one the host has no entry for is skipped.
 #[test]
 fn terminals_tmux_knows_attach() {
     let fields = "#{client_termname}|#{client_termfeatures}|#{client_colours}|#{Ic:smcup}|#{Ic:kmous}|#{Ic:bce}|#{If:mouse}";
     for term in ["linux", "vt100", "vt220", "rxvt-unicode-256color", "tmux"] {
         if !host_has_terminfo(term) {
+            common::skip(&format!(
+                "no terminfo entry for {term}: its attach is not compared"
+            ));
             continue;
         }
         let mut seen = Vec::new();
@@ -2782,6 +2787,9 @@ fn terminfo_keys_follow_the_terminal() {
         ("rxvt-unicode-256color", b"\x1b[8~", "End"),
     ] {
         if !host_has_terminfo(term) {
+            common::skip(&format!(
+                "no terminfo entry for {term}: its {want} key is not checked"
+            ));
             continue;
         }
         for bin in bins() {
@@ -5808,7 +5816,7 @@ fn click(x: u16, y: u16) -> Vec<u8> {
     format!("\x1b[<0;{x};{y}M\x1b[<0;{x};{y}m").into_bytes()
 }
 
-/// Wait (at most 5 s) for `f` to be `want`; what it was last.
+/// Wait (at most [`HANG`]) for `f` to be `want`; what it was last.
 /// The sessions the attached clients are on, and every session.
 fn client_sessions(w: &World) -> String {
     let lsc = w.cli(&["lsc", "-F", "#{client_session}"]);
@@ -5921,7 +5929,7 @@ fn nested_attach_is_refused_and_popup_switch_client_works() {
         ] {
             assert!(w.cli(cmd).status.success(), "{cmd:?}");
         }
-        let end = Instant::now() + Duration::from_secs(5);
+        let end = Instant::now() + HANG;
         let mut text;
         loop {
             text = String::from_utf8_lossy(&w.cli(&["capture-pane", "-p", "-J", "-t", "a"]).stdout)
@@ -5963,7 +5971,7 @@ fn nested_attach_is_refused_and_popup_switch_client_works() {
 }
 
 fn settles(w: &World, f: &str, want: &str) -> String {
-    let end = Instant::now() + Duration::from_secs(5);
+    let end = Instant::now() + HANG;
     loop {
         let got = display(w, f);
         if got == want || Instant::now() >= end {
@@ -6185,7 +6193,7 @@ fn a_ghostty_cursor_blinks_only_when_the_pane_asks() {
             if !step.is_empty() {
                 assert!(w.cli(step).status.success(), "{what}: {step:?}");
             }
-            let end = Instant::now() + Duration::from_secs(5);
+            let end = Instant::now() + HANG;
             loop {
                 let all = bytes();
                 let seen = (
@@ -6247,7 +6255,7 @@ fn a_synchronized_update_keeps_the_terminal_cursor() {
         let mut at = 0;
         let mut expect =
             |a: &Attached, text: &str, status: &str, last: Option<String>, blinks, shape| {
-                let end = Instant::now() + Duration::from_secs(5);
+                let end = Instant::now() + HANG;
                 loop {
                     let all = a.bytes.lock().unwrap().clone();
                     let seen = (
@@ -6450,7 +6458,7 @@ fn a_pane_in_a_mode_asks_the_terminal_for_no_mouse() {
         a.wait_labelled(&what, HANG, |a| status_row(a).starts_with("[a]"));
         for (step, want) in steps {
             assert!(w.cli(step).status.success(), "{what}: {step:?}");
-            let end = Instant::now() + Duration::from_secs(5);
+            let end = Instant::now() + HANG;
             while tracking(&a) != want {
                 assert!(
                     Instant::now() < end,
@@ -6466,7 +6474,7 @@ fn a_pane_in_a_mode_asks_the_terminal_for_no_mouse() {
         }
         // Leaving the mode with the other pane active: all-motion again.
         assert!(w.cli(&["send", "-t", "a:w.0", "q"]).status.success());
-        a.wait_labelled(&what, Duration::from_secs(5), |a| tracking(a) == All);
+        a.wait_labelled(&what, HANG, |a| tracking(a) == All);
     });
 }
 
@@ -6507,7 +6515,7 @@ fn a_terminal_reply_that_adds_capabilities_writes_the_modes() {
         // XTVERSION's reply, before the queries time out (5 s).
         a.keys(b"\x1bP>|ghostty 1.2.0\x1b\\");
         let want = (Button, vtmux_vt::CursorShape::Bar, Some((255, 0, 0)));
-        a.wait_labelled(&what, Duration::from_secs(5), |a| seen(a) == want);
+        a.wait_labelled(&what, HANG, |a| seen(a) == want);
     });
 }
 
@@ -6738,7 +6746,7 @@ fn status_left_click_opens_choose_tree_and_rows_click() {
         let mut c = click(26, 2);
         c.extend(click(26, 2));
         a.keys(&c);
-        let end = Instant::now() + Duration::from_secs(5);
+        let end = Instant::now() + HANG;
         let session = || {
             String::from_utf8_lossy(&w.cli(&["display", "-p", "#{client_session}"]).stdout)
                 .trim()
@@ -6820,12 +6828,12 @@ fn recorder_ready(a: &Attached, file: &std::path::Path) {
     common::wait(&file.display().to_string(), || file.exists());
 }
 
-/// Type `.` and wait (at most 5 s) for `file` to end with it: everything
+/// Type `.` and wait (at most [`HANG`]) for `file` to end with it: everything
 /// before it has reached the pane. The bytes before the `.`; a timeout
 /// names case `what` and shows the screen.
 fn recorded(a: &mut Attached, file: &std::path::Path, what: &str) -> String {
     a.keys(b".");
-    let end = Instant::now() + Duration::from_secs(5);
+    let end = Instant::now() + HANG;
     loop {
         let bytes = std::fs::read(file).unwrap_or_default();
         if let Some(b) = bytes.strip_suffix(b".") {
@@ -7097,10 +7105,10 @@ fn geometry(w: &World) -> String {
     .to_owned()
 }
 
-/// Wait (at most 5 s) for `read` to stop changing and differ from
+/// Wait (at most [`HANG`]) for `read` to stop changing and differ from
 /// `before`; what it was last.
 fn changed(before: &str, read: impl Fn() -> String) -> String {
-    let end = Instant::now() + Duration::from_secs(5);
+    let end = Instant::now() + HANG;
     let mut last = read();
     while last == before && Instant::now() < end {
         thread::sleep(Duration::from_millis(20));
@@ -7259,9 +7267,9 @@ fn top_buffer(w: &World) -> String {
     String::from_utf8_lossy(&w.cli(&["show-buffer"]).stdout).into_owned()
 }
 
-/// Wait (at most 5 s) for a paste buffer; the top one.
+/// Wait (at most [`HANG`]) for a paste buffer; the top one.
 fn buffer_settles(w: &World) -> String {
-    let end = Instant::now() + Duration::from_secs(5);
+    let end = Instant::now() + HANG;
     while top_buffer(w).is_empty() && Instant::now() < end {
         thread::sleep(Duration::from_millis(20));
     }
@@ -7439,7 +7447,7 @@ fn default_bindings_drag_or_forward() {
         thread::sleep(Duration::from_millis(400));
         // The wheel over the left pane: copy mode.
         a.keys(b"\x1b[<64;5;3M");
-        let end = Instant::now() + Duration::from_secs(5);
+        let end = Instant::now() + HANG;
         while display_t(&w, "a:0.0", "#{pane_in_mode}") != "1" && Instant::now() < end {
             thread::sleep(Duration::from_millis(20));
         }
@@ -7894,7 +7902,7 @@ fn suspend_client_stops_and_sigcont_redraws() {
         cmd.args(["-m", "-c", &script]);
         let mut a = w.spawn_attached(cmd, 40, 10, &[]);
         let ctx = bin.display().to_string();
-        let limit = Duration::from_secs(5);
+        let limit = HANG;
         a.wait_labelled(&ctx, limit, |a| status_row(a).starts_with("[a] 0:w*"));
         let pid: u32 = cli(&["lsc", "-F", "#{client_pid}"]).trim().parse().unwrap();
 
@@ -7971,7 +7979,7 @@ fn a_suspended_client_detached_writes_no_second_teardown() {
         cmd.args(["-m", "-c", &script]);
         let mut a = w.spawn_attached(cmd, 40, 10, &[]);
         let ctx = bin.display().to_string();
-        let limit = Duration::from_secs(5);
+        let limit = HANG;
         a.wait_labelled(&ctx, limit, |a| status_row(a).starts_with("[a] 0:w*"));
         let out = w.cli(&["lsc", "-F", "#{client_pid}"]).stdout;
         let pid: u32 = String::from_utf8_lossy(&out).trim().parse().unwrap();
@@ -8048,7 +8056,7 @@ fn lock_client_runs_the_lock_command_and_redraws() {
         ]);
         let mut a = w.attach(&["attach", "-t", "a"]);
         let ctx = bin.display().to_string();
-        let limit = Duration::from_secs(5);
+        let limit = HANG;
         a.wait_labelled(&ctx, limit, |a| status_row(a).starts_with("[a] 0:w*"));
         a.keys(b"zebra\r");
         a.wait_labelled(&ctx, limit, |a| pane_text(a).contains("zebra\nzebra"));
@@ -8130,7 +8138,7 @@ fn lock_session_and_lock_server_lock_every_matching_client() {
             &format!("echo x >>'{}'", lb.display()),
         ]);
         let ctx = bin.display().to_string();
-        let limit = Duration::from_secs(5);
+        let limit = HANG;
         let clients = [
             w.attach(&["attach", "-t", "a"]),
             w.attach(&["attach", "-t", "a"]),
@@ -8269,7 +8277,7 @@ fn a_client_leaving_while_locked_exits_with_its_reason() {
             ]);
             let mut a = w.attach(&["attach", "-t", "a"]);
             let ctx = format!("{} {leave:?}", bin.display());
-            let limit = Duration::from_secs(5);
+            let limit = HANG;
             a.wait_labelled(&ctx, limit, |a| status_row(a).starts_with("[a] 0:w*"));
             assert!(w.cli(&["lock-client"]).status.success(), "{ctx}");
             a.wait_labelled(&ctx, limit, |a| a.text().contains("LOCKED"));
@@ -8477,7 +8485,7 @@ fn blend_fgs(a: &Attached) -> (vtmux_vt::Color, vtmux_vt::Color) {
 }
 
 fn settle_on<T: PartialEq + std::fmt::Debug>(a: &Attached, want: &T, got: impl Fn(&Attached) -> T) {
-    let end = Instant::now() + Duration::from_secs(5);
+    let end = Instant::now() + HANG;
     while got(a) != *want && Instant::now() < end {
         thread::sleep(Duration::from_millis(20));
     }
@@ -8825,7 +8833,7 @@ fn lifecycle_round(w: &World, a: &Attached) {
     let ok = |args: &[&str]| cli_ok(w, args);
     let until = |what: &str, f: &dyn Fn() -> bool| {
         let what = format!("{} {what}", w.bin.display());
-        a.wait_labelled(&what, Duration::from_secs(10), |_| f());
+        a.wait_labelled(&what, HANG, |_| f());
     };
     let panes = || {
         ok(&["lsp", "-s", "-t", "a", "-F", "#{pane_id}"])
@@ -8907,7 +8915,7 @@ fn pane_lifecycles_leave_no_descriptor_behind() {
         lifecycle_round(&w, &a);
         let settled = |want: Option<usize>| {
             // Jobs, popups and exited panes finish on their own time.
-            let end = Instant::now() + Duration::from_secs(10);
+            let end = Instant::now() + HANG;
             let mut last = open_fds(&pid);
             loop {
                 thread::sleep(Duration::from_millis(200));
@@ -9771,7 +9779,9 @@ fn link_lines() -> String {
 
 /// `ls --hyperlink=always` is GNU's (macOS's `ls` has no such flag).
 fn ls_has_hyperlink() -> bool {
-    Command::new(common::program("ls"))
+    // The `ls` a pane finds (`World::env`'s PATH), not the test's own.
+    Command::new("ls")
+        .env("PATH", "/usr/bin:/bin")
         .args(["--hyperlink=always", "/"])
         .output()
         .is_ok_and(|o| o.status.success())
@@ -9793,6 +9803,9 @@ fn hyperlinks_reach_a_terminal_with_the_feature() {
         std::fs::write(dir.path().join(f), b"").unwrap();
     }
     let ls = ls_has_hyperlink();
+    if !ls {
+        common::skip("ls has no --hyperlink: the links of real ls output are not compared");
+    }
     let lines = link_lines();
     let dir_arg = dir.path().to_str().unwrap().to_owned();
     let results = par::map(&bins(), 2, |bin| {
@@ -10000,7 +10013,7 @@ fn hyperlinks_in_copy_mode_and_a_popup() {
             linked_screen(&a)
         ));
         w.cli(&["display-popup", "-C", "-c", &client]);
-        let end = Instant::now() + Duration::from_secs(10);
+        let end = Instant::now() + HANG;
         while shown.try_wait().unwrap().is_none() {
             if Instant::now() > end {
                 let _ = shown.kill();
