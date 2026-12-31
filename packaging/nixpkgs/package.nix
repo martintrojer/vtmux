@@ -28,16 +28,16 @@ let
 in
 rustPlatform.buildRustPackage (finalAttrs: {
   pname = "vtmux";
-  version = "3.8a-1";
+  version = "3.8a-2";
 
   src = fetchFromGitHub {
     owner = "martintrojer";
     repo = "vtmux";
     tag = "v${finalAttrs.version}";
-    hash = "sha256-EuJGptAy7hjEqt+wO7KK0/vawIv36TiqCowDoMcV9pQ=";
+    hash = "sha256-+ROpe4UnAaih0K8iAZ06/LBkQon2hh/4dwQsJ8kAuEE=";
   };
 
-  cargoHash = "sha256-iPU8nvtYg/tD/thXdF002OlB5FkqkzYl69SS44FzJrQ=";
+  cargoHash = "sha256-tjAVyJu2tALB4HLz2XfiAJXDzwV6/g0ZTvbiNAkvjEw=";
 
   __structuredAttrs = true;
   strictDeps = true;
