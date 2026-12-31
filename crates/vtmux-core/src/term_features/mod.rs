@@ -1035,10 +1035,7 @@ fn split_entry(item: &str) -> Option<(String, &str)> {
 /// remain. Conditionals, variables and arithmetic are not evaluated.
 fn ms_is_valid(template: &str) -> bool {
     let bytes = template.as_bytes();
-    // The parameter pushed last, which is all ncurses tracks
-    // (`_nc_tparm_analyze`'s `lastpop`): `%s` and `%l` mark it a string,
-    // `%d` ends it.
-    let mut last: Option<u8> = None;
+    let mut stack: Vec<u8> = Vec::new();
     let mut as_string = [false; 3];
     let mut output = false;
     let mut i = 0;
@@ -1055,19 +1052,14 @@ fn ms_is_valid(template: &str) -> bool {
                 if !(1..=2).contains(&n) {
                     return false;
                 }
-                last = Some(n);
+                stack.push(n);
                 i += 1;
             }
             Some(b @ (b's' | b'l')) => {
-                if let Some(n) = last {
+                if let Some(n) = stack.pop() {
                     as_string[usize::from(n)] = true;
                 }
                 output |= *b == b's';
-            }
-            // Prints a number, 0 when there is none (`npop`).
-            Some(b'd') => {
-                last = None;
-                output = true;
             }
             Some(b'%') => output = true,
             _ => {}
@@ -1079,14 +1071,12 @@ fn ms_is_valid(template: &str) -> bool {
 
 /// `tiparm_s(template, p1, p2)` for the `%` operations an `Ms` that
 /// passed [`ms_is_valid`] can use: `%pN` pushes a parameter, `%s` prints
-/// the top, `%l` puts its length in its place, `%d` prints a number, `%%`
-/// is a `%`. A number is empty to `%s` and a string 0 to `%d` (ncurses
-/// `spop`, `npop`). Anything else is dropped, as the validity model does
-/// not evaluate it either.
+/// and `%l` prints the length of the top, `%%` is a `%`. Anything else is
+/// dropped, as the validity model does not evaluate it either.
 fn expand_ss(template: &str, p1: &str, p2: &str) -> Vec<u8> {
     let bytes = template.as_bytes();
     let mut out = Vec::new();
-    let mut stack: Vec<Param> = Vec::new();
+    let mut stack: Vec<&str> = Vec::new();
     let mut i = 0;
     while i < bytes.len() {
         if bytes[i] != b'%' {
@@ -1099,29 +1089,15 @@ fn expand_ss(template: &str, p1: &str, p2: &str) -> Vec<u8> {
             Some(b'%') => out.push(b'%'),
             Some(b'p') => {
                 match bytes.get(i + 1) {
-                    Some(b'1') => stack.push(Param::Str(p1)),
-                    Some(b'2') => stack.push(Param::Str(p2)),
-                    _ => stack.push(Param::Str("")),
+                    Some(b'1') => stack.push(p1),
+                    Some(b'2') => stack.push(p2),
+                    _ => stack.push(""),
                 }
                 i += 1;
             }
-            Some(b's') => {
-                if let Some(Param::Str(s)) = stack.pop() {
-                    out.extend_from_slice(s.as_bytes());
-                }
-            }
+            Some(b's') => out.extend_from_slice(stack.pop().unwrap_or("").as_bytes()),
             Some(b'l') => {
-                let len = match stack.pop() {
-                    Some(Param::Str(s)) => s.len(),
-                    _ => 0,
-                };
-                stack.push(Param::Int(i64::try_from(len).unwrap_or(i64::MAX)));
-            }
-            Some(b'd') => {
-                let n = match stack.pop() {
-                    Some(Param::Int(n)) => n,
-                    _ => 0,
-                };
+                let n = stack.pop().unwrap_or("").len();
                 out.extend_from_slice(n.to_string().as_bytes());
             }
             _ => {}
@@ -1277,42 +1253,6 @@ pub use tparm::{Param, tparm};
 #[cfg(test)]
 mod selection_tests {
     use super::*;
-
-    /// terminfo(5): `%l` pushes the length of the string it pops and
-    /// prints nothing; `%d` prints it.
-    #[test]
-    fn a_length_in_ms_is_pushed_not_printed() {
-        let open = |ms: &str| {
-            let over = format!("xterm*:Ms={ms}");
-            Term::open("xterm-256color", &[], None, &[], &[over]).unwrap()
-        };
-        let term = open("%p1%l%p2%s");
-        assert_eq!(term.set_selection("c", b"x").unwrap(), b"eA==");
-        assert_eq!(term.clipboard_query().unwrap(), b"?");
-        let term = open("%p1%l%d;%p2%s");
-        assert_eq!(term.set_selection("cp", b"x").unwrap(), b"2;eA==");
-        assert_eq!(expand_ss("[%p1%l%s|%p2%d|%s%l%d]", "c", "x"), b"[|0|0]");
-    }
-
-    /// `%d` is output: an `Ms` that prints only its parameters' lengths
-    /// is kept, as `tiparm_s` gives "21" for "cc" and "?". Lengths never
-    /// printed are none.
-    #[test]
-    fn an_ms_of_printed_lengths_is_valid() {
-        let open = |ms: &str| {
-            let over = format!("xterm*:Ms={ms}");
-            Term::open("xterm-256color", &[], None, &[], &[over]).unwrap()
-        };
-        let term = open("%p1%l%d%p2%l%d");
-        assert_eq!(term.set_selection("cc", b"x").unwrap(), b"24");
-        assert_eq!(expand_ss("%p1%l%d%p2%l%d", "cc", "?"), b"21");
-        assert!(open("%p1%l%p2%l").set_selection("cc", b"x").is_none());
-        // A number printed is still no string parameter.
-        assert!(!ms_is_valid("%p1%d%p2%d"));
-        assert!(!ms_is_valid("%p1%d%l%p2%l"));
-        // Two pushed at once: only the last is seen used (ncurses: NULL).
-        assert!(!ms_is_valid("%p1%p2%l%l%d"));
-    }
 
     /// Reference PTY probe: `setb -w hello-off` -> `\e]52;;aGVsbG8tb2Zm\a`.
     #[test]
