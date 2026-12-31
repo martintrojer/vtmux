@@ -10,10 +10,14 @@
 //! the kitty graphics protocol gives them
 //! (<https://sw.kovidgoyal.net/kitty/graphics-protocol/>).
 
+use std::collections::{BTreeSet, HashSet};
 use std::fmt::Write as _;
 
+use libghostty_vt::Terminal;
 use libghostty_vt::alloc::{Allocator, Bytes};
 use libghostty_vt::kitty::graphics as kg;
+use libghostty_vt::terminal::Mode;
+use libghostty_vt::vtmux as gv;
 
 use crate::snapshot::{Cell, Color};
 use crate::term::PaneTerm;
@@ -587,6 +591,167 @@ impl PaneTerm {
             },
         ))
     }
+}
+
+/// One placement as a program's `a=p` asked for it.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct Placed {
+    image: u32,
+    /// The program's id for it, or the one Ghostty gave.
+    placement: u32,
+    /// Its cell, the row relative to the active area's top; `None` for a
+    /// virtual placement.
+    at: Option<(i32, i32)>,
+    /// The rest of its keys, as an `a=p` has them.
+    keys: String,
+}
+
+/// The placements of a terminal's two screens (primary, alternate), off
+/// their storage while its pages are replaced: a direct one is pinned to a
+/// page.
+///
+/// They go back as they were (one the program gave no id has another of
+/// Ghostty's), but that Ghostty does not tell all of them.
+/// A relative placement (`P=`) goes back where it is drawn, no longer tied
+/// to its parent. A direct one is put at the cursor, so it is dropped where
+/// the cursor cannot go or come back from: in history (`clear-history`,
+/// which this is for, has just erased the primary screen's), on a screen
+/// left at another size under the alternate one, and while a wrap is
+/// pending, which no movement restores. Its image stays in each case.
+#[derive(Default)]
+pub(crate) struct PlacedImages([Vec<(Placed, bool)>; 2]);
+
+impl PlacedImages {
+    /// Take the placements off `term`, whose parser is in its ground
+    /// state, leaving either screen active. A screen that has some also
+    /// loses a load not finished (a delete ends it). `None` if a placement
+    /// is left.
+    pub(crate) fn lift(term: &mut Terminal<'_, '_>, alternate: bool) -> Option<Self> {
+        let mut out = Self::default();
+        let screens = if alternate { 2 } else { 1 };
+        for (screen, lifted) in (0..screens).zip(&mut out.0) {
+            term.vtmux_set_active_screen(screen).ok()?;
+            let (images, mut all) = placed(term)?;
+            // Ghostty's own ids tell the order they were placed in, which
+            // the server draws them in; they get new ones in that order.
+            all.sort_by_key(|p| p.placement);
+            if images.is_empty() {
+                continue;
+            }
+            // Dropped, not ended by the delete: that also deletes the
+            // image the load was to replace.
+            term.vtmux_drop_kitty_loading(screen).ok()?;
+            // Ghostty lists a program's placement ids and its own alike;
+            // only a program's can be deleted by id.
+            let mut delete = String::new();
+            for p in all.iter().filter(|p| p.placement != 0) {
+                let _ = write!(
+                    delete,
+                    "\x1b_Ga=d,d=i,i={},p={},q=2\x1b\\",
+                    p.image, p.placement
+                );
+            }
+            term.vt_write(delete.as_bytes());
+            let unnamed: HashSet<Placed> = placed(term)?.1.into_iter().collect();
+            let mut delete = String::new();
+            for id in images {
+                let _ = write!(delete, "\x1b_Ga=d,d=i,i={id},q=2\x1b\\");
+            }
+            term.vt_write(delete.as_bytes());
+            if !placed(term)?.0.is_empty() {
+                return None;
+            }
+            lifted.extend(all.into_iter().map(|p| {
+                let named = p.placement != 0 && !unnamed.contains(&p);
+                (p, named)
+            }));
+        }
+        Some(out)
+    }
+
+    /// Put the placements back on `term`, whose pages and cursors are
+    /// `state`'s and whose parser is in its ground state, leaving the
+    /// primary screen active.
+    pub(crate) fn put_back(&self, term: &mut Terminal<'_, '_>, state: &gv::RawState) {
+        if self.0.iter().all(Vec::is_empty) {
+            return;
+        }
+        let origin = term.mode(Mode::ORIGIN).unwrap_or(false);
+        let _ = term.set_mode(Mode::ORIGIN, false);
+        let sized = term
+            .vtmux_primary_size()
+            .is_ok_and(|size| size == (state.cols, state.rows));
+        for (key, (lifted, screen)) in (0..).zip(self.0.iter().zip(&state.screens)) {
+            if lifted.is_empty() || term.vtmux_set_active_screen(key).is_err() {
+                continue;
+            }
+            let movable = !screen.pending_wrap && (sized || key == gv::ALTERNATE);
+            let mut out = String::new();
+            for (p, named) in lifted {
+                if let Some((x, y)) = p.at {
+                    if !movable
+                        || !(0..i32::from(state.cols)).contains(&x)
+                        || !(0..i32::from(state.rows)).contains(&y)
+                    {
+                        continue;
+                    }
+                    let _ = write!(out, "\x1b[{};{}H", y + 1, x + 1);
+                }
+                let _ = write!(out, "\x1b_Ga=p,q=2,C=1,i={}{}", p.image, p.keys);
+                if *named {
+                    let _ = write!(out, ",p={}", p.placement);
+                }
+                out.push_str("\x1b\\");
+            }
+            if movable {
+                let _ = write!(out, "\x1b[{};{}H", screen.cursor_y + 1, screen.cursor_x + 1);
+            }
+            term.vt_write(out.as_bytes());
+        }
+        let _ = term.vtmux_set_active_screen(gv::PRIMARY);
+        let _ = term.set_mode(Mode::ORIGIN, origin);
+    }
+}
+
+/// The active screen's placements but those with no place, which draw
+/// nothing, and the images of them all. `None` when Ghostty fails.
+fn placed(term: &Terminal<'_, '_>) -> Option<(BTreeSet<u32>, Vec<Placed>)> {
+    let g = term.kitty_graphics().ok()?;
+    let mut iter = kg::PlacementIterator::new().ok()?;
+    let mut each = iter.update(&g).ok()?;
+    let (mut images, mut out) = (BTreeSet::new(), Vec::new());
+    while let Some(p) = each.next() {
+        let image = p.image_id().ok()?;
+        images.insert(image);
+        let is_virtual = p.is_virtual().ok()?;
+        let at = match p.vtmux_active_pos(term).ok()? {
+            _ if is_virtual => None,
+            Some(pos) => Some((pos.col, pos.row)),
+            None => continue,
+        };
+        let mut keys = format!(
+            ",x={},y={},w={},h={},X={},Y={},c={},r={},z={}",
+            p.source_x().ok()?,
+            p.source_y().ok()?,
+            p.source_width().ok()?,
+            p.source_height().ok()?,
+            p.x_offset().ok()?,
+            p.y_offset().ok()?,
+            p.columns().ok()?,
+            p.rows().ok()?,
+            p.z().ok()?,
+        );
+        if is_virtual {
+            keys.push_str(",U=1");
+        }
+        out.push(Placed {
+            image,
+            placement: p.placement_id().ok()?,
+            at,
+            keys,
+        });
+    }
+    Some((images, out))
 }
 
 /// Base64 (RFC 4648, padded), what the protocol's payloads are in.
@@ -1246,6 +1411,182 @@ mod tests {
         let (_, px) = t.graphics_image(5).unwrap();
         assert_eq!((px.width, px.height, px.alpha), (2, 1, true));
         assert_eq!(px.data, [1, 2, 3, 255, 4, 5, 6, 255]);
+    }
+
+    /// The active screen's placements in one order.
+    fn placements(t: &PaneTerm) -> Vec<Placement> {
+        let mut all = t.graphics_placements();
+        all.sort_by_key(|p| (p.image, p.at, p.z));
+        all
+    }
+
+    /// [`placements`] without the ids of those the program gave none
+    /// (`named` says which it did), which Ghostty numbers as they come.
+    fn placements_but_ids(t: &PaneTerm, named: &[u32]) -> Vec<Placement> {
+        let mut all = placements(t);
+        for p in &mut all {
+            let given = p.is_virtual || p.at == Some((6, 3));
+            assert!(!given || named.contains(&p.placement), "{p:?}");
+            if !given {
+                p.placement = 0;
+            }
+        }
+        all
+    }
+
+    /// `clear-history -H` as the server runs it.
+    fn clear_with_links(t: &mut PaneTerm) {
+        t.clear_history();
+        assert!(t.reset_hyperlinks());
+    }
+
+    /// A link, so that `clear-history -H` has something to forget.
+    const LINK: &str = "\x1b]8;;http://a\x07ab\x1b]8;;\x07";
+
+    /// `clear-history -H` forgets the links alone: a colour name still
+    /// parses, and every image stays as it was, placed (directly, more
+    /// than once, virtually), not placed, or known by its number, with its
+    /// generation, so no client is sent it again.
+    #[test]
+    fn clear_history_h_keeps_colour_names_and_images() {
+        let mut t = term_with(true);
+        t.set_colour_names(|n| (n == "red").then_some((255, 0, 0)));
+        t.set_cell_pixels((10, 20));
+        let sent = [
+            &format!("a=t,f=24,s=1,v=1,i=1;{RED}"),
+            "a=t,f=32,s=1,v=2,i=2;AQIDBAUGBwg=",
+            &format!("a=t,f=24,s=1,v=1,I=13;{RED}"),
+        ];
+        t.feed(format!("one\r\ntwo {LINK}\r\n\x1b[31m").as_bytes());
+        for command in sent {
+            t.feed(format!("\x1b_G{command}\x1b\\").as_bytes());
+        }
+        let replies = String::from_utf8(t.take_replies()).unwrap();
+        let numbered: u32 = replies
+            .split_once(",I=13;OK")
+            .and_then(|(before, _)| before.rsplit_once("i="))
+            .and_then(|(_, id)| id.parse().ok())
+            .unwrap();
+        // Unnamed twice (Ghostty's own ids 0 and 1), and named 1; virtual.
+        t.feed(b"\x1b_Ga=p,i=1,c=3,r=2,C=1\x1b\\\x1b[2;5H\x1b_Ga=p,i=1,z=-4,C=1\x1b\\");
+        t.feed(b"\x1b[4;7H\x1b_Ga=p,i=1,p=1,x=0,w=1,h=1,X=3,Y=5,c=2,r=1,C=1\x1b\\");
+        t.feed(b"\x1b_Ga=p,i=1,p=9,U=1,c=4,r=3\x1b\\\x1b[3;3H");
+        t.take_replies();
+
+        let state = |t: &PaneTerm| {
+            let placed = placements_but_ids(t, &[1, 9]);
+            (placed, t.graphics_storage(false), t.cursor())
+        };
+        let before = state(&t);
+        assert_eq!(before.0.len(), 4);
+        let images = |t: &PaneTerm| [1, 2, numbered].map(|id| t.graphics_image(id).unwrap());
+        let pixels = images(&t);
+        clear_with_links(&mut t);
+        assert_eq!((0..20).find_map(|x| t.hyperlink(x, 1)), None);
+        assert_eq!(t.row(1).text(), "two ab");
+        assert_eq!(state(&t), before);
+        assert_eq!(images(&t), pixels);
+        let id = |at| {
+            placements(&t)
+                .iter()
+                .find(|p| p.at == at)
+                .unwrap()
+                .placement
+        };
+        assert!(id(Some((0, 2))) < id(Some((4, 1))), "in the order placed");
+        assert_eq!(t.take_replies(), b"", "putting them back says nothing");
+
+        t.feed(b"\x1b]10;red\x07");
+        assert_eq!(t.default_colours().0, Some((255, 0, 0)));
+        // Images are still placed and deleted by id, number and placement.
+        t.feed(b"\x1b_Ga=p,i=2\x1b\\");
+        assert_eq!(t.take_replies(), b"\x1b_Gi=2;OK\x1b\\");
+        t.feed(b"\x1b_Ga=p,I=13\x1b\\");
+        let placed = String::from_utf8(t.take_replies()).unwrap();
+        assert_eq!(placed, format!("\x1b_Gi={numbered},I=13;OK\x1b\\"));
+        t.feed(b"\x1b_Ga=d,d=i,i=1,p=1\x1b\\");
+        let left = placements(&t);
+        assert_eq!(left.iter().filter(|p| p.image == 1).count(), 3);
+        assert!(!left.iter().any(|p| p.at == Some((6, 3))));
+        // The placements follow their rows through scrolls and a reflow.
+        for _ in 0..500 {
+            t.feed(b"line\r\n");
+        }
+        t.resize(7, 3);
+        t.resize(20, 5);
+        assert!(t.graphics_image(1).is_some());
+        t.feed(b"\x1bc");
+        assert_eq!(t.graphics_storage(false).0, 0);
+    }
+
+    /// Both screens keep their images and placements, whichever is up; a
+    /// placement in the primary's history goes with that history, and the
+    /// alternate screen's never move the primary's cursor.
+    #[test]
+    fn clear_history_h_keeps_both_screens_images() {
+        let mut t = term_with(true);
+        t.feed(format!("\x1b_Ga=T,f=24,s=1,v=1,i=1,C=1;{RED}\x1b\\").as_bytes());
+        t.feed(b"1\r\n2\r\n3\r\n4\r\n5\r\n6\r\n");
+        t.feed(format!("\x1b_Ga=T,f=24,s=1,v=1,i=2,C=1;{RED}\x1b\\{LINK}").as_bytes());
+        clear_with_links(&mut t);
+        let primary = placements_but_ids(&t, &[]);
+        assert_eq!(primary.len(), 1, "1's place was erased");
+        assert_eq!((primary[0].image, primary[0].at), (2, Some((0, 4))));
+        assert!(t.graphics_image(1).is_some());
+
+        let cursor = t.cursor();
+        t.feed(b"\x1b[?1049h\x1b[2;3H");
+        t.feed(format!("\x1b_Ga=T,f=24,s=1,v=1,i=1,C=1;{RED}\x1b\\{LINK}").as_bytes());
+        t.take_replies();
+        let alternate = (placements_but_ids(&t, &[]), t.cursor());
+        assert_eq!(alternate.0[0].at, Some((2, 1)));
+        clear_with_links(&mut t);
+        assert!(t.alternate_on());
+        assert_eq!((placements_but_ids(&t, &[]), t.cursor()), alternate);
+        assert_eq!(t.graphics_grants(), [true; 2]);
+        t.feed(b"\x1b[?1049l");
+        assert_eq!((placements_but_ids(&t, &[]), t.cursor()), (primary, cursor));
+    }
+
+    /// A graphics command cut anywhere by `clear-history -H` runs once its
+    /// rest arrives, and only then; so does a chunked load between its
+    /// chunks while nothing is placed.
+    #[test]
+    fn clear_history_h_inside_a_graphics_command() {
+        let command = format!("\x1b_Ga=T,f=24,s=1,v=1,i=5,C=1;{RED}\x1b\\");
+        for cut in 0..=command.len() {
+            let mut t = term_with(true);
+            t.feed(format!("{LINK}\x1b_Ga=T,f=24,s=1,v=1,i=1;{RED}\x1b\\").as_bytes());
+            t.take_replies();
+            t.feed(&command.as_bytes()[..cut]);
+            clear_with_links(&mut t);
+            t.feed(&command.as_bytes()[cut..]);
+            let at: Vec<_> = placements(&t).iter().map(|p| (p.image, p.at)).collect();
+            assert_eq!(at, [(1, Some((2, 0))), (5, Some((3, 0)))], "cut at {cut}");
+        }
+        let mut t = term_with(true);
+        t.feed(format!("{LINK}\x1b_Ga=t,f=24,s=1,v=2,i=1,m=1;{RED}\x1b\\").as_bytes());
+        clear_with_links(&mut t);
+        t.feed(format!("\x1b_Gm=0;{RED}\x1b\\").as_bytes());
+        assert_eq!(t.take_replies(), b"\x1b_Gi=1;OK\x1b\\");
+        assert_eq!(t.graphics_image(1).unwrap().1.data, [255, 0, 0, 255, 0, 0]);
+    }
+
+    /// With a wrap pending the cursor cannot leave and come back: the
+    /// wrap is kept, and of the images only a direct placement is lost.
+    #[test]
+    fn clear_history_h_keeps_a_pending_wrap() {
+        let mut t = term_with(true);
+        t.feed(format!("\x1b_Ga=T,f=24,s=1,v=1,i=1,C=1;{RED}\x1b\\").as_bytes());
+        t.feed(b"\x1b_Ga=p,i=1,U=1,p=3\x1b\\");
+        t.feed(format!("{LINK}{}", "x".repeat(18)).as_bytes());
+        clear_with_links(&mut t);
+        t.feed(b"y");
+        assert_eq!(t.row(1).text(), "y");
+        assert!(t.graphics_image(1).is_some());
+        let left = placements(&t);
+        assert_eq!(left.len(), 1);
+        assert!(left[0].is_virtual);
     }
 
     /// Crafted PNG headers whose RGBA byte count overflows `u64` must be

@@ -1081,6 +1081,10 @@ impl PaneTerm {
     /// them; a screen with none is left alone. Whether it was rebuilt
     /// (not when the export or the import fails: the pane is left as it
     /// was).
+    ///
+    /// Kitty images (D33) are in no exported state, so a pane that may
+    /// hold some is rebuilt in its own Ghostty terminal, which keeps them
+    /// ([`Self::rebuilt_in_place`]).
     pub fn reset_hyperlinks(&mut self) -> bool {
         let Ok(mut state) = self.export_state() else {
             return false;
@@ -1088,20 +1092,62 @@ impl PaneTerm {
         if !state.forget_hyperlinks() {
             return false;
         }
-        match Self::import_state_resuming(&state, self.program_resume_enabled()) {
-            Ok(mut term) => {
-                term.scan.resume_done = self.drain_program_resume();
-                term.number_links_from(&self.link_numbers());
-                // The option and the grant live outside the exported
-                // state; the callback is registered again with them.
-                term.set_program_status_enabled(self.status_enabled.get());
-                term.set_program_status_granted(self.status_granted.get());
-                debug_assert_eq!(term.program_resume_enabled(), self.program_resume_enabled());
-                *self = term;
-                true
-            }
-            Err(_) => false,
+        let resume = self.program_resume_enabled();
+        let Ok(mut fresh) = Self::import_state_resuming(&state, resume) else {
+            return false;
+        };
+        fresh.take_settings(self);
+        let old = std::mem::replace(self, fresh);
+        let graphics = [false, true]
+            .iter()
+            .any(|&alt| old.graphics_storage(alt) != (0, 0) || old.graphics_pending(alt) != 0);
+        // The state is known to import now; should it not a second time,
+        // the pane has all but its images.
+        if graphics && let Some(mut pane) = old.rebuilt_in_place(&state, resume) {
+            pane.take_settings(self);
+            *self = pane;
         }
+        true
+    }
+
+    /// What the server gave `from` that is not in its exported state.
+    fn take_settings(&mut self, from: &mut Self) {
+        self.scan.resume_done = from.drain_program_resume();
+        self.number_links_from(&from.link_numbers());
+        self.set_colour_names(from.scan.palette.name_check());
+        self.set_cell_pixels(from.cell_px);
+        self.graphics_option = from.graphics_option;
+        self.set_graphics_share(from.graphics_share);
+        // The callback is registered again with the option and the grant.
+        self.set_program_status_enabled(from.status_enabled.get());
+        self.set_program_status_granted(from.status_granted.get());
+        debug_assert_eq!(self.program_resume_enabled(), from.program_resume_enabled());
+    }
+
+    /// A pane with `state`, this pane's own but for its links, over this
+    /// pane's Ghostty terminal: the import replaces the screens' pages and
+    /// leaves their image storage, so every image stays as it is, placed
+    /// or not, its number, generation and animation with it.
+    ///
+    /// A direct placement is pinned to a page the import frees, so all
+    /// placements come off first and go back once the new pages are in
+    /// ([`graphics::PlacedImages`](crate::graphics::PlacedImages) says what
+    /// they lose). `None`, the terminal gone, if any stayed or the import
+    /// fails.
+    fn rebuilt_in_place(mut self, state: &TermState, resume: bool) -> Option<Self> {
+        // Out of a sequence begun, which the import begins again; Ghostty
+        // runs none of what it has of it.
+        self.term.vt_write(b"\x18");
+        let (cell_px, share) = (self.cell_px, self.graphics_share);
+        let mut term = self.into_terminal();
+        let placed = crate::graphics::PlacedImages::lift(&mut term, state.alternate.is_some())?;
+        let mut pane = Self::over(term, state.cols, state.pane.history_limit)?;
+        // Before the grants are restored, which use both.
+        pane.cell_px = cell_px;
+        pane.graphics_share = share;
+        let mut import = StateImport::into_pane(state, ImportCheck::Lazy, pane).ok()?;
+        import.placed = placed;
+        import.whole(state, resume).ok()
     }
 
     /// The pane's terminal state but its pages: every screen's `pages` is
@@ -1427,16 +1473,9 @@ impl PaneTerm {
         check: ImportCheck,
         resume: bool,
     ) -> Result<Self, StateError> {
-        let mut import = StateImport::new(state, check)?;
-        import.set_program_resume_enabled(resume);
-        for page in &state.primary.pages {
-            import.page(ScreenKind::Primary, page)?;
-        }
-        for page in state.alternate.iter().flat_map(|alt| &alt.pages) {
-            import.page(ScreenKind::Alternate, page)?;
-        }
-        import.finish()
+        StateImport::new(state, check)?.whole(state, resume)
     }
+
     /// The pane's own part of an import (see [`PaneState`]).
     fn restore_model(&mut self, p: &PaneState, cols: u16) {
         self.hsize = p.hsize;
@@ -1560,6 +1599,9 @@ pub struct StateImport {
     alternate_saved: Option<AltSaved>,
     continuation: Vec<u8>,
     scratch: gv::Page,
+    /// The image placements to put back on the new pages
+    /// ([`PaneTerm::reset_hyperlinks`]); else none.
+    placed: crate::graphics::PlacedImages,
 }
 
 impl std::fmt::Debug for StateImport {
@@ -1577,9 +1619,19 @@ impl StateImport {
     /// terminal ([`StateError::Ghostty`]).
     pub fn new(head: &TermState, check: ImportCheck) -> Result<Self, StateError> {
         validate::head(head)?;
-        let p = &head.pane;
-        let mut pane = PaneTerm::try_new(head.cols, head.rows, p.history_limit)
+        let pane = PaneTerm::try_new(head.cols, head.rows, head.pane.history_limit)
             .ok_or_else(|| StateError::Ghostty("out of memory".into()))?;
+        Self::into_pane(head, check, pane)
+    }
+
+    /// [`StateImport::new`] of a checked `head` into `pane`, which has its
+    /// size, and in whose terminal nothing is pinned.
+    fn into_pane(
+        head: &TermState,
+        check: ImportCheck,
+        mut pane: PaneTerm,
+    ) -> Result<Self, StateError> {
+        let p = &head.pane;
         pane.history = p.keeps_history;
         // The limits first: the import copies them into the new pages.
         let _ = pane.term.set_scrollback_max_bytes(head.ghostty.max_bytes);
@@ -1622,7 +1674,21 @@ impl StateImport {
             alternate_saved: head.ghostty.alternate_saved,
             continuation: p.continuation.clone(),
             scratch: gv::Page::default(),
+            placed: crate::graphics::PlacedImages::default(),
         })
+    }
+
+    /// The import of `state`, whose head this was given, from its first
+    /// page to the pane.
+    fn whole(mut self, state: &TermState, resume: bool) -> Result<PaneTerm, StateError> {
+        self.set_program_resume_enabled(resume);
+        for page in &state.primary.pages {
+            self.page(ScreenKind::Primary, page)?;
+        }
+        for page in state.alternate.iter().flat_map(|alt| &alt.pages) {
+            self.page(ScreenKind::Alternate, page)?;
+        }
+        self.finish()
     }
 
     /// Scan OSC 7577 from the start of the continuation replay at `finish`.
@@ -1685,6 +1751,7 @@ impl StateImport {
             alternate_active,
             alternate_saved,
             continuation,
+            placed,
             ..
         } = self;
         importer.finish(&mut pane.term, &raw).map_err(ghostty_err)?;
@@ -1718,6 +1785,7 @@ impl StateImport {
         pane.alt_entry = alt_entry
             .map(|(y, retained)| Ok::<_, StateError>((pin(&pane, y)?, retained)))
             .transpose()?;
+        placed.put_back(&mut pane.term, &raw.raw);
         if alternate_active {
             pane.term
                 .vtmux_set_active_screen(gv::ALTERNATE)
