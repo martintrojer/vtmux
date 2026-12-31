@@ -241,6 +241,34 @@ fn a_panes_kitty_owners_round_trip() {
     assert_eq!(s.meta.requires, Vec::<String>::new());
 }
 
+/// Where copy mode's next search starts after one that wrapped past the
+/// end, added within v1 as an ignorable field, round-trips and requires
+/// nothing; the golden stream has none.
+#[test]
+fn a_copy_modes_wrapped_search_round_trips() {
+    let past_end = |s: &Snapshot| -> Vec<bool> {
+        let modes = s.panes.iter().flat_map(|p| &p.modes);
+        modes
+            .filter_map(|m| match m {
+                PaneMode::Copy(c) | PaneMode::View(c) => Some(c.search_past_end),
+                _ => None,
+            })
+            .collect()
+    };
+    let mut s = sample();
+    let PaneMode::Copy(c) = &mut s.panes[0].modes[0] else {
+        panic!("copy mode first")
+    };
+    c.search_past_end = true;
+    let back = decode(&encode(&s)).unwrap();
+    assert_eq!(back, s);
+    assert!(past_end(&back)[0]);
+    assert_eq!(back.meta.requires, Vec::<String>::new());
+    let golden = decode(&std::fs::read(golden(1)).unwrap()).unwrap();
+    let golden = past_end(&golden);
+    assert!(!golden.is_empty() && !golden.contains(&true));
+}
+
 /// Where a client terminal's queries stand, added within v1, round-trips,
 /// required or not ([`TERM_QUERIES_FEATURE`], which the builds before it
 /// was ignorable listed); the golden stream has none.

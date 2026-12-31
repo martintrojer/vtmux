@@ -1563,10 +1563,16 @@ impl CopyMode {
     /// The cursor's grid position, as the search sees it: the grid's first
     /// cell after a match that ended at its last.
     fn grid_cursor(&self) -> (usize, usize) {
-        if self.search.past_end == Some((self.cx, self.cy, self.oy)) {
+        if self.is_past_end() {
             return (0, 0);
         }
         (self.cx, self.abs(self.cy))
+    }
+
+    /// The last search wrapped past the end of the grid, and the cursor and
+    /// the view are still where it left them.
+    pub(super) fn is_past_end(&self) -> bool {
+        self.search.past_end == Some((self.cx, self.cy, self.oy))
     }
 
     /// Put the cursor at grid position `(x, y)` without scrolling.
@@ -3932,6 +3938,18 @@ mod tests {
             let _ = at_last().command(&env, name, &[], false);
         }
         at_last().resize(10, 3);
+
+        // A live upgrade between the two searches changes neither.
+        let upgraded = |m: &CopyMode| {
+            let now = std::time::Instant::now();
+            CopyMode::import(&m.export(now), now, &t).unwrap()
+        };
+        let mut m = upgraded(&at_last());
+        assert_eq!(run(&mut m, "search-again"), ((1, 0), hsize));
+        let mut m = at_last();
+        run(&mut m, "cursor-up");
+        run(&mut m, "cursor-down");
+        assert_eq!(run(&mut upgraded(&m), "search-again"), ((0, 4), 0));
     }
 
     /// Exercise the `> SEARCH_MAX_LINE` (2000 cells) regex fallback and the

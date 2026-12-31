@@ -119,11 +119,25 @@ impl Key {
         k
     }
 
+    /// The key as an event carries it (`event->key`): [`Self::to_core`],
+    /// with `KEYC_LITERAL` on a literal byte. So the byte 0x1b is not the
+    /// Escape a popup or a modal pane closes on.
+    #[must_use]
+    pub fn event_key(&self) -> CoreKey {
+        match self.base {
+            Base::Literal(_) => self.to_core().literal(),
+            _ => self.to_core(),
+        }
+    }
+
     /// A core key as a key the pane encoder knows; `None` for keys it has no
     /// bytes for (mouse, user keys, `None`).
     #[must_use]
     pub fn from_core(key: CoreKey) -> Option<Self> {
         let base = key.base();
+        if key.is_literal() {
+            return u8::try_from(base.code()).ok().map(Self::literal);
+        }
         let base = if let Some(c) = base.as_char() {
             Base::Char(c)
         } else if let Ok(b) = u8::try_from(base.code()) {

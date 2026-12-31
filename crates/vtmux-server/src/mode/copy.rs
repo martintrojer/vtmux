@@ -3503,6 +3503,7 @@ impl CopyMode {
                 u64::try_from(d.saturating_duration_since(now).as_millis()).unwrap_or(u64::MAX)
             }),
             foreign: self.foreign,
+            search_past_end: self.is_past_end(),
         }
     }
 
@@ -3608,7 +3609,9 @@ impl CopyMode {
                 count: r.search_count,
                 more: r.search_more,
                 timeout: r.search_timeout,
-                past_end: None,
+                past_end: r
+                    .search_past_end
+                    .then(|| (r.cx as usize, r.cy as usize, us(r.oy))),
             },
             pane_search: r.pane_search.clone(),
             jump: match r.jump_type {

@@ -263,11 +263,11 @@ pub fn spawn(spec: &SpawnSpec) -> io::Result<Spawned> {
 /// async-signal-safe code in the child.
 unsafe fn forkpty(master: &mut libc::c_int, ws: &libc::winsize) -> libc::pid_t {
     #[cfg(test)]
-    let _one_at_a_time = tests::FORKPTY
+    let one_at_a_time = tests::FORKPTY
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     #[cfg(target_vendor = "apple")]
-    {
+    let pid = {
         let mut ws = *ws;
         // SAFETY: valid out-pointers; name and termios may be null.
         unsafe {
@@ -278,12 +278,20 @@ unsafe fn forkpty(master: &mut libc::c_int, ws: &libc::winsize) -> libc::pid_t {
                 &raw mut ws,
             )
         }
-    }
+    };
     #[cfg(not(target_vendor = "apple"))]
     // SAFETY: valid out-pointers; name and termios may be null.
-    unsafe {
-        libc::forkpty(master, std::ptr::null_mut(), std::ptr::null(), ws)
+    let pid = unsafe { libc::forkpty(master, std::ptr::null_mut(), std::ptr::null(), ws) };
+    // Only the parent unlocks: `pthread_mutex_unlock` is not
+    // async-signal-safe, so the child of a test binary's many threads
+    // must not call it. Its copy of the lock goes with the exec.
+    #[cfg(test)]
+    if pid == 0 {
+        std::mem::forget(one_at_a_time);
+    } else {
+        drop(one_at_a_time);
     }
+    pid
 }
 
 /// The search path `execvp` takes when there is no `PATH`: macOS's and

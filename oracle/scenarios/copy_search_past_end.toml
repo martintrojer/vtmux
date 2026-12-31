@@ -1,0 +1,21 @@
+# An emacs-keys search with wrap-search whose match ends at the grid's last
+# cell leaves the cursor past the end, at the grid's first cell
+# (window_copy_move_right), above the view: the next search starts there, so
+# search-again finds the first match and not the last one again. Under
+# --upgrade-every a live upgrade between the two searches keeps that. (The
+# cursor is not observed between them: tmux's data->cy is below 0 there.)
+name = "copy_search_past_end"
+size = [20, 6]
+steps = [
+  { run = ["new", "-d", "-s", "a", "-n", "w", "-x", "20", "-y", "5", "sh", "-c", "printf 'Zfirst\\n'; for i in 1 2 3 4 5 6 7 8 9; do echo line$i; done; printf '%19sZ' ''; tmux wait-for -S ready; exec cat -"] },
+  { wait_for = "ready" },
+  { run = ["set", "-g", "mode-keys", "emacs"] },
+  { run = ["copy-mode", "-t", "a"] },
+  { run = ["send-keys", "-t", "a", "-X", "start-of-line"] },
+  { run = ["send-keys", "-t", "a", "-X", "search-forward-text", "Z"] },
+  { run = ["send-keys", "-t", "a", "-X", "search-again"] },
+  { run = ["display", "-p", "-t", "a", "#{copy_cursor_x},#{copy_cursor_y} #{scroll_position}/#{history_size} #{copy_cursor_line}"] },
+  { run = ["send-keys", "-t", "a", "-X", "search-again"] },
+  { run = ["send-keys", "-t", "a", "-X", "search-again"] },
+  { run = ["display", "-p", "-t", "a", "#{copy_cursor_x},#{copy_cursor_y} #{scroll_position}/#{history_size} #{copy_cursor_line}"] },
+]

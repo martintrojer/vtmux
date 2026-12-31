@@ -57,14 +57,18 @@ pub enum KeyKind {
         bytes: Vec<u8>,
         double: bool,
     },
+    /// A mouse key `send-keys -K` gave: a located key with no report
+    /// ([`crate::mouse::MouseEvent::sent`]).
+    SentMouse(Key),
 }
 
 /// The key [`Server::handle_key`] looks up: one as it was typed, or a
-/// located mouse event.
+/// located mouse event, or a mouse key without its event.
 #[derive(Clone, Copy)]
 pub(crate) enum Pressed<'a> {
     Key(crate::keys::Key),
     Mouse(&'a crate::mouse::MouseEvent),
+    SentMouse(Key),
 }
 
 /// A client's key state: `c->keytable`, `CLIENT_REPEAT`, `c->last_key`,
@@ -200,6 +204,7 @@ impl Server {
         let (key, mouse) = match pressed_key {
             Pressed::Key(k) => (k.to_core(), None),
             Pressed::Mouse(m) => (m.key, Some(m)),
+            Pressed::SentMouse(k) => (k, None),
         };
         let Some(s) = self.clients.get(&id).and_then(|c| c.attached) else {
             return true;
@@ -376,6 +381,7 @@ impl Server {
         let (key, typed, mouse) = match pressed_key {
             Pressed::Key(k) => (k.to_core(), Some(k), None),
             Pressed::Mouse(m) => (m.key, None, Some(m)),
+            Pressed::SentMouse(k) => (k, None, None),
         };
         crate::debug_log::log!(
             self,
@@ -552,18 +558,27 @@ impl Server {
             KeyKind::Paste(true) => Key::PASTE_START,
             KeyKind::Paste(false) => Key::PASTE_END,
             KeyKind::Mouse { .. } => Key::MOUSE,
+            KeyKind::SentMouse(k) => *k,
+        };
+        // The popup and the modal pane see the key with its flags; the
+        // others drop them (menu.c:391, prompt.c:1239).
+        let event_key = match kind {
+            KeyKind::Key(k, _) => k.event_key(),
+            _ => core,
         };
         // server-client.c:1792-1802: the overlay takes every key at once
         // (the queue may be waiting on the popup's command). A popup takes
         // every mouse event too, raw: it drags the popup or goes to its job
         // (popup_key_cb).
+        let sent = crate::input::MouseInput::default();
         let mouse = match kind {
             KeyKind::Mouse { input, .. } => Some(input),
+            KeyKind::SentMouse(_) => Some(&sent),
             _ => None,
         };
-        self.popup_key(id, core, mouse)
+        self.popup_key(id, event_key, mouse)
             || self.dead_pane_key(id, core)
-            || self.modal_key(id, kind, core)
+            || self.modal_key(id, kind, event_key)
             || self.menu_key(id, core, mouse)
             || (offer_prompt
                 && match mouse {
@@ -576,7 +591,7 @@ impl Server {
     /// modal pane that is active; a `-K` pane not in a mode and still
     /// running takes every key that is not the mouse at once. True when the
     /// key was taken.
-    fn modal_key(&mut self, id: ClientId, kind: &KeyKind, core: Key) -> bool {
+    fn modal_key(&mut self, id: ClientId, kind: &KeyKind, key: Key) -> bool {
         let Some(p) = self.client_pane(id) else {
             return false;
         };
@@ -589,7 +604,6 @@ impl Server {
             .get(&pane.window)
             .and_then(|w| w.panes.modal)
             == Some(p);
-        let key = core.without_flags();
         if modal
             && pane.close_on_cancel
             && (key == Key::ascii(0x1b) || key == Key::ascii(b'c').ctrl())
@@ -658,6 +672,7 @@ impl Server {
                     });
                 }
             }
+            &KeyKind::SentMouse(key) => self.fire_sent_mouse(step, id, key),
             KeyKind::Key(key, raw) => {
                 let (key, pasting) = (*key, c.pasting);
                 self.touch_client(id);
@@ -760,6 +775,37 @@ impl Server {
         }
     }
 
+    /// `server_client_key_callback` for a mouse key `send-keys -K` gave:
+    /// with no valid event it is not located again, and its binding's
+    /// commands start from the client and see no mouse. It goes to the
+    /// client's pane with `mouse` off or with no binding, and nowhere
+    /// while pasting (it has no bytes).
+    fn fire_sent_mouse(&mut self, step: StepId, id: ClientId, key: Key) {
+        self.touch_client(id);
+        self.update_latest(id);
+        let Some(c) = self.clients.get(&id) else {
+            return;
+        };
+        let (pasting, read_only) = (c.pasting, c.flags.read_only);
+        let Some(s) = c.attached else {
+            return;
+        };
+        if self.model.number_option(TreeId::Session(s), "mouse") != 0 {
+            if pasting {
+                return;
+            }
+            let outer = self.key_after.replace(step);
+            let taken = self.handle_key(id, Pressed::SentMouse(key));
+            self.key_after = outer;
+            if taken {
+                return;
+            }
+        }
+        if !read_only && let Some(p) = self.client_pane(id) {
+            self.forward_mouse(p, Some(id), &crate::mouse::MouseEvent::sent(key));
+        }
+    }
+
     /// `server_client_handle_key0` for a mouse report from client `id`:
     /// a message and an overlay see it at once, otherwise it is queued as
     /// a key.
@@ -786,12 +832,10 @@ impl Server {
     /// (`server_client_handle_key_after`), with `KEYC_SENT`.
     pub(crate) fn handle_injected_keys(&mut self, command: Option<StepId>) {
         let mut after = command;
-        for (id, key) in std::mem::take(&mut self.injected_keys) {
+        for (id, kind) in std::mem::take(&mut self.injected_keys) {
             // cmd_send_keys_inject_key: a key the prompt or a message took
             // makes the next one go right after the command again.
-            after = self
-                .handle_key0(id, KeyKind::Key(key, Vec::new()), after)
-                .or(command);
+            after = self.handle_key0(id, kind, after).or(command);
         }
     }
 }

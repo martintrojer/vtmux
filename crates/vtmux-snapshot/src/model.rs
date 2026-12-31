@@ -572,6 +572,12 @@ record! {
         53 => opt refresh_in_ms: Option<u64>,
         /// The view is of another pane (`copy-mode -s`).
         54 => one foreign: bool,
+        /// The last search wrapped past the end of the grid, so the next
+        /// one starts at the grid's first cell, not at the cursor. Added
+        /// within v1 and ignorable (not in `Meta::requires`), false in the
+        /// golden sample: a reader without it searches on from the cursor,
+        /// as its own build does after any other search.
+        56 => one search_past_end: bool,
     }
 }
 
@@ -1488,6 +1494,8 @@ pub(crate) mod tests {
             search_timeout: true,
             refresh_in_ms: Some(50),
             foreign: true,
+            // Added within v1, so out of the sample the golden file pins.
+            search_past_end: false,
         }
     }
 

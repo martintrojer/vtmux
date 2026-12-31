@@ -12,6 +12,7 @@ use vtmux_core::ids::PaneId;
 use super::Item;
 use crate::cmdq::{End, NewBatch, StepId};
 use crate::jobs::JobSpec;
+use crate::key_dispatch::KeyKind;
 use crate::keys::{Key, KeyModes, Sent, send_keys_item};
 use crate::mode::PaneMode;
 use crate::mode::copy::{Action, CommandError, Copied, Pipe};
@@ -555,11 +556,14 @@ fn pane_key(server: &mut Server, p: PaneId, key: Option<Key>) {
 
 /// `send-keys -K`: each key goes to the target client as if typed
 /// (cmd-send-keys.c:75-92), handled after this command. No target client
-/// is not an error (`CMD_CLIENT_CANFAIL`).
+/// is not an error (`CMD_CLIENT_CANFAIL`). A mouse key goes without its
+/// event.
 fn inject(server: &mut Server, tc: ClientId, keys: &[Press]) {
-    server
-        .injected_keys
-        .extend(keys.iter().filter_map(|k| Some((tc, k.key?))));
+    let kinds = keys.iter().filter_map(|k| match k.key {
+        Some(key) => Some(KeyKind::Key(key, Vec::new())),
+        None => k.core.is_mouse().then_some(KeyKind::SentMouse(k.core)),
+    });
+    server.injected_keys.extend(kinds.map(|kind| (tc, kind)));
 }
 
 /// `cmd_find_client` for `-c` (a miss is quiet: `CMD_CLIENT_CANFAIL`), else
@@ -573,7 +577,6 @@ mod tests {
     use vtmux_core::cmd::parse_argv_bytes;
 
     use super::*;
-    use crate::key_dispatch::KeyKind;
     use crate::keys::{Base, Named};
     use crate::mode::Mode;
     use crate::mode::prompt::tests::setup;
@@ -822,5 +825,123 @@ mod tests {
         assert_eq!(hex(&mut t, &["ff", "80", "02", "63"]), b"\xff\x80\x02c");
         t.ok(&["bind", "-n", "A", "send-keys", "-l", "BOUND"]);
         assert_eq!(hex(&mut t, &["41"]), b"BOUND");
+    }
+
+    /// popup.c:430-433 compares `event->key` with its flags, so the byte
+    /// 0x1b or 0x03 (`KEYC_LITERAL`) does not close a regular popup: its
+    /// job gets it, as any byte (input-keys.c:585-589). A typed Escape
+    /// closes it.
+    #[test]
+    fn hex_bytes_go_to_a_popup_s_job() {
+        let mut t = Typing::new("sk-hex-popup");
+        let name = t.server.client_name(t.client);
+        let job = "stty raw -echo; printf R; LC_ALL=C exec cat -v";
+        let out = st::run(&mut t.server, &t.dir, &["display-popup", "-c", &name, job]);
+        assert!(t.server.clients[&t.client].popup.is_some(), "{out}");
+        // What the popup's job has written, once it is `want`.
+        let shows = |t: &mut Typing, want: &str| {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+            loop {
+                t.server.popup_readable(t.client);
+                let popup = t.server.clients[&t.client].popup.as_ref();
+                let row = popup.expect("the popup stays open").term.row(0);
+                let line = row.text();
+                if line.trim_end() == want {
+                    break;
+                }
+                assert!(std::time::Instant::now() < deadline, "{line:?}");
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+        };
+        shows(&mut t, "R");
+        let words = ["send-keys", "-K", "-c", &name, "-H", "1b", "3", "ff", "41"];
+        t.ok(&words);
+        t.server.cmdq_process();
+        shows(&mut t, "R^[^CM-^?A");
+        assert_eq!(t.sent(), b"", "nothing for the pane under it");
+        t.typed(plain(Base::Char('\x1b')));
+        assert!(t.server.clients[&t.client].popup.is_none());
+    }
+
+    /// server-client.c:1807-1812 compares `event->key` with its flags too:
+    /// the byte 0x1b does not kill a modal pane that Escape does.
+    #[test]
+    fn a_hex_escape_does_not_cancel_a_modal_pane() {
+        let mut t = Typing::new("sk-hex-modal");
+        let name = t.server.client_name(t.client);
+        t.ok(&["new-pane", "-O", "-D", "-t", "s", "cat"]);
+        let modal = t.server.client_pane(t.client).unwrap();
+        assert_ne!(modal, t.p);
+        assert!(t.server.model.panes[&modal].close_on_cancel);
+        t.ok(&["send-keys", "-K", "-c", &name, "-H", "1b"]);
+        t.server.cmdq_process();
+        t.p = modal;
+        assert_eq!(t.sent(), b"\x1b");
+        t.server.handle_key0(
+            t.client,
+            KeyKind::Key(plain(Base::Char('\x1b')), b"\x1b".to_vec()),
+            None,
+        );
+        assert!(!t.server.model.panes.contains_key(&modal));
+    }
+
+    /// cmd-send-keys.c:75-92 for a mouse key: bare `-K` gives the client
+    /// the mouse key that ran the binding, whose tables see it again, but
+    /// not its event (`memset(&event->m, 0, ...)`), so the binding it then
+    /// runs has no mouse target.
+    #[test]
+    fn no_keys_sends_the_binding_s_mouse_key_to_the_client() {
+        let mut t = Typing::new("sk-bare-mouse");
+        let click = |t: &mut Typing| {
+            let press = crate::input::MouseInput {
+                x: 1,
+                y: 1,
+                ..Default::default()
+            };
+            let (client, bytes) = (t.client, b"\x1b[M !!".to_vec());
+            t.server.handle_mouse_input(client, press, bytes, false);
+            t.server.cmdq_process();
+            t.sent()
+        };
+        t.ok(&["set", "-g", "mouse", "on"]);
+        t.ok(&[
+            "bind",
+            "-n",
+            "MouseDown1Pane",
+            "switch-client -T again ; send-keys -K",
+        ]);
+        t.ok(&[
+            "bind",
+            "-T",
+            "again",
+            "MouseDown1Pane",
+            "send-keys -l AGAIN ; send-keys -M ; send-keys -l NOT",
+        ]);
+        assert_eq!(click(&mut t), b"AGAIN", "-M has no mouse target");
+        assert_eq!(t.server.clients[&t.client].keys.table, "root");
+    }
+
+    /// A mouse key by name goes to the client the same way. With `mouse`
+    /// off it goes to the client's pane past the tables, with an event of
+    /// zeroes: a press at pane `%0`'s first cell, if its program asked for
+    /// the mouse (input-keys.c:405-408).
+    #[test]
+    fn a_named_mouse_key_goes_to_the_client() {
+        let mut t = Typing::new("sk-named-mouse");
+        let name = t.server.client_name(t.client);
+        let send = |t: &mut Typing| {
+            t.ok(&["send-keys", "-K", "-c", &name, "MouseDown1Pane"]);
+            t.server.cmdq_process();
+            t.sent()
+        };
+        t.ok(&["bind", "-n", "MouseDown1Pane", "send-keys", "-l", "BOUND"]);
+        t.ok(&["set", "-g", "mouse", "on"]);
+        assert_eq!(send(&mut t), b"BOUND");
+        t.ok(&["set", "-g", "mouse", "off"]);
+        assert_eq!(send(&mut t), b"");
+        assert_eq!(t.p, PaneId(0));
+        let pane = t.server.model.panes.get_mut(&t.p).unwrap();
+        pane.term.feed(b"\x1b[?1000h");
+        assert_eq!(send(&mut t), b"\x1b[M !!");
     }
 }

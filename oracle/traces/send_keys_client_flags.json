@@ -1,0 +1,369 @@
+{
+  "tmux_version": "3.8a",
+  "recorded_host": "<HOST>",
+  "name": "send_keys_client_flags",
+  "inputs": {
+    "name": "send_keys_client_flags",
+    "size": [
+      40,
+      12
+    ],
+    "steps": [
+      {
+        "run": [
+          "new",
+          "-d",
+          "-s",
+          "a",
+          "-n",
+          "w",
+          "-x",
+          "40",
+          "-y",
+          "11",
+          "cat",
+          "-"
+        ]
+      },
+      {
+        "run": [
+          "select-pane",
+          "-t",
+          "a",
+          "-T",
+          "t"
+        ]
+      },
+      {
+        "run": [
+          "set",
+          "-g",
+          "status-right",
+          "R",
+          ";",
+          "set",
+          "-s",
+          "escape-time",
+          "0",
+          ";",
+          "set",
+          "-g",
+          "mouse",
+          "on"
+        ]
+      },
+      {
+        "run": [
+          "bind",
+          "-n",
+          "M-p",
+          "display-popup",
+          "-w",
+          "20",
+          "-h",
+          "5",
+          "-x",
+          "1",
+          "-y",
+          "6",
+          "stty raw -echo; tmux wait-for -S up; LC_ALL=C exec cat -v"
+        ]
+      },
+      {
+        "run": [
+          "bind",
+          "-n",
+          "MouseDown1Pane",
+          "set -ga @k 'root,' ; switch-client -T again ; send-keys -K"
+        ]
+      },
+      {
+        "run": [
+          "bind",
+          "-T",
+          "again",
+          "MouseDown1Pane",
+          "set -ga @k 'again,' ; send-keys -M ; set -ga @k 'not,'"
+        ]
+      },
+      {
+        "run": [
+          "bind",
+          "-n",
+          "MouseDown3Pane",
+          "set",
+          "-ga",
+          "@k",
+          "named,"
+        ]
+      },
+      {
+        "run": [
+          "set",
+          "-g",
+          "@k",
+          ""
+        ]
+      },
+      {
+        "attach": {
+          "session": "a"
+        }
+      },
+      {
+        "keys": "\u001bp"
+      },
+      {
+        "wait_for": "up"
+      },
+      {
+        "run": [
+          "send-keys",
+          "-K",
+          "-t",
+          "a",
+          "-H",
+          "1b",
+          "41",
+          "03",
+          "ff",
+          "42"
+        ]
+      },
+      {
+        "settle": {
+          "react": true
+        }
+      },
+      {
+        "screen": {}
+      },
+      {
+        "keys": "\u001b"
+      },
+      {
+        "screen": {}
+      },
+      {
+        "keys": "\u001b[<0;3;3M\u001b[<0;3;3m"
+      },
+      {
+        "settle": {
+          "react": true
+        }
+      },
+      {
+        "run": [
+          "show",
+          "-gv",
+          "@k"
+        ]
+      },
+      {
+        "run": [
+          "set",
+          "-g",
+          "@k",
+          ""
+        ]
+      },
+      {
+        "run": [
+          "send-keys",
+          "-K",
+          "-t",
+          "a",
+          "MouseDown3Pane"
+        ]
+      },
+      {
+        "settle": {
+          "react": true
+        }
+      },
+      {
+        "run": [
+          "show",
+          "-gv",
+          "@k"
+        ]
+      }
+    ]
+  },
+  "observations": [
+    {
+      "step": 0,
+      "observation": {
+        "kind": "cli",
+        "stdout": "",
+        "stderr": "",
+        "exit": 0
+      }
+    },
+    {
+      "step": 1,
+      "observation": {
+        "kind": "cli",
+        "stdout": "",
+        "stderr": "",
+        "exit": 0
+      }
+    },
+    {
+      "step": 2,
+      "observation": {
+        "kind": "cli",
+        "stdout": "",
+        "stderr": "",
+        "exit": 0
+      }
+    },
+    {
+      "step": 3,
+      "observation": {
+        "kind": "cli",
+        "stdout": "",
+        "stderr": "",
+        "exit": 0
+      }
+    },
+    {
+      "step": 4,
+      "observation": {
+        "kind": "cli",
+        "stdout": "",
+        "stderr": "",
+        "exit": 0
+      }
+    },
+    {
+      "step": 5,
+      "observation": {
+        "kind": "cli",
+        "stdout": "",
+        "stderr": "",
+        "exit": 0
+      }
+    },
+    {
+      "step": 6,
+      "observation": {
+        "kind": "cli",
+        "stdout": "",
+        "stderr": "",
+        "exit": 0
+      }
+    },
+    {
+      "step": 7,
+      "observation": {
+        "kind": "cli",
+        "stdout": "",
+        "stderr": "",
+        "exit": 0
+      }
+    },
+    {
+      "step": 10,
+      "observation": {
+        "kind": "cli",
+        "stdout": "",
+        "stderr": "",
+        "exit": 0
+      }
+    },
+    {
+      "step": 11,
+      "observation": {
+        "kind": "cli",
+        "stdout": "",
+        "stderr": "",
+        "exit": 0
+      }
+    },
+    {
+      "step": 13,
+      "observation": {
+        "kind": "screen",
+        "rows": [
+          "",
+          " \\e[37m\\e[40m┌──────────────────┐\\e[39m\\e[49m",
+          " \\e[37m\\e[40m│^[A^CM-^?B\\e[39m        \\e[37m│\\e[39m\\e[49m",
+          " \\e[37m\\e[40m│ \\e[39m                 \\e[37m│\\e[39m\\e[49m",
+          " \\e[37m\\e[40m│ \\e[39m                 \\e[37m│\\e[39m\\e[49m",
+          " \\e[37m\\e[40m└──────────────────┘\\e[39m\\e[49m",
+          "",
+          "",
+          "",
+          "",
+          "",
+          "\\e[30m\\e[42m[a] \\e[4m0:w*\\e[0m\\e[30m\\e[42m                               R"
+        ],
+        "cursor": [
+          12,
+          2
+        ]
+      }
+    },
+    {
+      "step": 15,
+      "observation": {
+        "kind": "screen",
+        "rows": [
+          "",
+          "",
+          "",
+          "",
+          "",
+          "",
+          "",
+          "",
+          "",
+          "",
+          "",
+          "\\e[30m\\e[42m[a] \\e[4m0:w*\\e[0m\\e[42m                               \\e[30mR"
+        ],
+        "cursor": [
+          0,
+          0
+        ]
+      }
+    },
+    {
+      "step": 18,
+      "observation": {
+        "kind": "cli",
+        "stdout": "root,again,\n",
+        "stderr": "",
+        "exit": 0
+      }
+    },
+    {
+      "step": 19,
+      "observation": {
+        "kind": "cli",
+        "stdout": "",
+        "stderr": "",
+        "exit": 0
+      }
+    },
+    {
+      "step": 20,
+      "observation": {
+        "kind": "cli",
+        "stdout": "",
+        "stderr": "",
+        "exit": 0
+      }
+    },
+    {
+      "step": 22,
+      "observation": {
+        "kind": "cli",
+        "stdout": "named,\n",
+        "stderr": "",
+        "exit": 0
+      }
+    }
+  ]
+}

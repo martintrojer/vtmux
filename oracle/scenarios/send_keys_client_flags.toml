@@ -1,0 +1,33 @@
+# send-keys -K for keys whose flags or type matter (cmd-send-keys.c:75-129).
+# -H gives the client KEYC_LITERAL|byte, which is not the Escape or C-c a
+# regular popup (popup.c:430-433) or a modal pane (server-client.c:1807-1812)
+# closes on: the job gets the byte. A mouse key is looked up in the client's
+# tables without its event: bare -K passes on the click that ran the
+# binding, and the binding it then runs has no mouse target.
+name = "send_keys_client_flags"
+size = [40, 12]
+steps = [
+  { run = ["new", "-d", "-s", "a", "-n", "w", "-x", "40", "-y", "11", "cat", "-"] },
+  { run = ["select-pane", "-t", "a", "-T", "t"] },
+  { run = ["set", "-g", "status-right", "R", ";", "set", "-s", "escape-time", "0", ";", "set", "-g", "mouse", "on"] },
+  { run = ["bind", "-n", "M-p", "display-popup", "-w", "20", "-h", "5", "-x", "1", "-y", "6", "stty raw -echo; tmux wait-for -S up; LC_ALL=C exec cat -v"] },
+  { run = ["bind", "-n", "MouseDown1Pane", "set -ga @k 'root,' ; switch-client -T again ; send-keys -K"] },
+  { run = ["bind", "-T", "again", "MouseDown1Pane", "set -ga @k 'again,' ; send-keys -M ; set -ga @k 'not,'"] },
+  { run = ["bind", "-n", "MouseDown3Pane", "set", "-ga", "@k", "named,"] },
+  { run = ["set", "-g", "@k", ""] },
+  { attach = { session = "a" } },
+  { keys = "\u001bp" },
+  { wait_for = "up" },
+  { run = ["send-keys", "-K", "-t", "a", "-H", "1b", "41", "03", "ff", "42"] },
+  { settle = { react = true } },
+  { screen = {} },
+  { keys = "\u001b" },
+  { screen = {} },
+  { keys = "\u001b[<0;3;3M\u001b[<0;3;3m" },
+  { settle = { react = true } },
+  { run = ["show", "-gv", "@k"] },
+  { run = ["set", "-g", "@k", ""] },
+  { run = ["send-keys", "-K", "-t", "a", "MouseDown3Pane"] },
+  { settle = { react = true } },
+  { run = ["show", "-gv", "@k"] },
+]

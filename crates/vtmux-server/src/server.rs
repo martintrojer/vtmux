@@ -886,7 +886,7 @@ pub struct Server {
     pub key_bindings: vtmux_core::keys::KeyBindings,
     /// Keys `send-keys -K` handed to a client, handled after the command
     /// (`server_client_handle_key_after`).
-    pub(crate) injected_keys: Vec<(ClientId, crate::keys::Key)>,
+    pub(crate) injected_keys: Vec<(ClientId, crate::key_dispatch::KeyKind)>,
     /// The running command's formats (`command`, and a hook's
     /// `state->formats`: `hook`, `hook_*`), merged into its format trees
     /// (`cmdq_merge_formats`).
