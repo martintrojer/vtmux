@@ -21,12 +21,6 @@ use portable_pty::{CommandBuilder, PtySize, native_pty_system};
 /// ever.
 const LIMIT: Duration = Duration::from_secs(20);
 
-fn reference() -> PathBuf {
-    let tmux = common::reference();
-    assert!(tmux.exists(), "reference tmux missing: {}", tmux.display());
-    tmux
-}
-
 struct World {
     _dir: tempfile::TempDir,
     root: PathBuf,
@@ -53,7 +47,7 @@ impl World {
         let server = if vtmux {
             root.join("bin/tmux")
         } else {
-            reference()
+            common::required_reference()
         };
         let world = Self {
             _dir: dir,
@@ -250,7 +244,7 @@ fn a_vtmux_client_meeting_a_tmux_server_says_so_and_exits() {
 #[test]
 fn a_tmux_client_meeting_a_vtmux_server_leaves_it_serving() {
     let w = World::new(true);
-    let tmux = reference();
+    let tmux = common::required_reference();
     for args in [
         &["ls"][..],
         &["new", "-d", "-s", "other", "cat", "-"],

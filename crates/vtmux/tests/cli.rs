@@ -11,7 +11,7 @@ mod common;
 mod par;
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Output};
 use std::time::{Duration, Instant};
 
 /// One run's observable result.
@@ -20,6 +20,17 @@ struct Run {
     stdout: String,
     stderr: String,
     code: i32,
+}
+
+impl Run {
+    /// A finished client's output as it came (lossy UTF-8, not normalised).
+    fn from_output(out: &Output) -> Self {
+        Self {
+            stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
+            stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
+            code: out.status.code().unwrap_or(-1),
+        }
+    }
 }
 
 fn vtmux_bin() -> PathBuf {
@@ -82,34 +93,48 @@ impl World {
 
     /// `raw_env` with the client in `cwd`.
     fn raw_at(&self, cwd: &Path, args: &[&str], env: &[(&str, &str)]) -> Run {
-        let out = Command::new(&self.bin)
-            .args(args)
-            .envs(env.iter().copied())
+        let mut cmd = Command::new(&self.bin);
+        cmd.args(args).envs(env.iter().copied());
+        // After `envs`: the isolation wins over `env`.
+        let out = self
+            .isolate(&mut cmd)
             .current_dir(cwd)
+            .output()
+            .expect("run binary");
+        self.normalised(&out)
+    }
+
+    /// The child environment every client shares: no `TMUX`, `TMUX_PANE`,
+    /// `EDITOR` or `VISUAL`, the world's `TMUX_TMPDIR` and `/bin/sh`, in the
+    /// world's directory.
+    fn isolate<'a>(&self, cmd: &'a mut Command) -> &'a mut Command {
+        cmd.current_dir(self.dir())
             .env_remove("TMUX")
             .env_remove("TMUX_PANE")
             .env_remove("EDITOR")
             .env_remove("VISUAL")
             .env("TMUX_TMPDIR", self.dir())
             .env("SHELL", "/bin/sh")
-            .output()
-            .expect("run binary");
-        Run {
-            stdout: self.normalise(&String::from_utf8_lossy(&out.stdout)),
-            stderr: self.normalise(&String::from_utf8_lossy(&out.stderr)),
-            code: out.status.code().unwrap_or(-1),
-        }
+    }
+
+    /// The binary under [`World::isolate`], with no arguments.
+    fn bare(&self) -> Command {
+        let mut cmd = Command::new(&self.bin);
+        self.isolate(&mut cmd);
+        cmd
+    }
+
+    /// `out` with [`World::normalise`] applied.
+    fn normalised(&self, out: &Output) -> Run {
+        let mut run = Run::from_output(out);
+        run.stdout = self.normalise(&run.stdout);
+        run.stderr = self.normalise(&run.stderr);
+        run
     }
 
     fn command(&self, args: &[&str]) -> Command {
-        let mut cmd = Command::new(&self.bin);
-        cmd.args(["-L", &self.label, "-f", "/dev/null"])
-            .args(args)
-            .current_dir(self.dir())
-            .env_remove("TMUX")
-            .env_remove("TMUX_PANE")
-            .env("TMUX_TMPDIR", self.dir())
-            .env("SHELL", "/bin/sh");
+        let mut cmd = self.bare();
+        cmd.args(["-L", &self.label, "-f", "/dev/null"]).args(args);
         cmd
     }
 
@@ -185,7 +210,7 @@ impl World {
         let mut last;
         loop {
             let r = self.run(&["capture-pane", "-p", "-t", target]);
-            last = self.normalise(&r.stdout);
+            last = r.stdout;
             if last.contains(want) {
                 return;
             }
@@ -518,7 +543,6 @@ fn send_keys_and_capture() {
     });
 }
 
-/// Copy mode's format variables (window-copy.c `window_copy_formats`,
 /// `send-keys -FX search-* -- FMT` expands FMT for the pane, as the default
 /// vi `*` and `#` bindings rely on (`window_copy_expand_search_string` reads
 /// the command's own arguments, after its `--`; found in `review_copy_search`).
@@ -583,6 +607,7 @@ fn send_keys_format_search_string() {
     });
 }
 
+/// Copy mode's format variables (window-copy.c `window_copy_formats`,
 /// format.c `format_cb_pane_in_mode`/`pane_mode`), `send-keys -X` with a
 /// repeat count, mode keys through `send-keys`, and the errors outside a
 /// mode (cmd-send-keys.c:191-204), emacs and vi keys.
@@ -2062,12 +2087,8 @@ fn exit_unattached() {
             w.run(&["ls", "-F", "#{session_name}"]),
         ];
         // stdin held open: a control client exits on stdin EOF.
-        let mut c = Command::new(&w.bin)
-            .args(["-L", &w.label, "-f", "/dev/null", "-C", "attach", "-t", "a"])
-            .current_dir(w.dir())
-            .env_remove("TMUX")
-            .env_remove("TMUX_PANE")
-            .env("TMUX_TMPDIR", w.dir())
+        let mut c = w
+            .command(&["-C", "attach", "-t", "a"])
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
@@ -2336,8 +2357,7 @@ fn default_command_spawns_panes() {
 /// `options_cases.sh` regenerates from the owner's file; never the host's
 /// own): strip only top-level run/run-shell/if-shell, the mu-crew
 /// source-file, vtmux-only options and the `%if` blocks on
-/// `#{vtmux_version}`, preserving bindings and environment lines. Their
-/// effects are later work; source still runs subsequent set lines.
+/// `#{vtmux_version}`, preserving bindings and environment lines.
 #[test]
 fn options_owner_config() {
     compare("options_owner_config", |w| {
@@ -2346,8 +2366,8 @@ fn options_owner_config() {
         let config = w.dir().join("owner.conf");
         std::fs::write(&config, text).expect("write owner copy");
         let started = w.run(&["new", "-d", "-s", "a", "cat"]);
-        // Binding/environment handlers are not wired yet; source continues
-        // after their per-line errors. This acceptance check is for options.
+        // This acceptance check is for options: the source's own result is
+        // not compared.
         let _source = w.run(&["source", config.to_str().expect("utf-8")]);
         vec![started, w.run(&["show", "-g"]), w.run(&["show", "-gw"])]
     });
@@ -2831,7 +2851,7 @@ fn panes_resize_and_zoom() {
             &["resizep", "-Z"],
             &["display", "-p", z],
         ];
-        steps.iter().map(|a| w.run(a)).collect()
+        self::steps(w, steps)
     });
 }
 
@@ -2883,11 +2903,7 @@ fn wait_for_channels_and_locks() {
     compare("wait_for_channels_and_locks", |w| {
         let finish = |c: std::process::Child| {
             let out = c.wait_with_output().expect("wait");
-            Run {
-                stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
-                stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
-                code: out.status.code().unwrap_or(-1),
-            }
+            Run::from_output(&out)
         };
         let mut runs = vec![
             w.run(&["new", "-d", "-s", "a", "cat"]),
@@ -2951,11 +2967,7 @@ fn source_file_waits_inside() {
         runs.push(w.waiters(&["ch"], &[waiter.id()], "client-0\n"));
         runs.push(w.run(&["wait-for", "-S", "ch"]));
         let out = waiter.wait_with_output().expect("wait");
-        runs.push(Run {
-            stdout: w.normalise(&String::from_utf8_lossy(&out.stdout)),
-            stderr: w.normalise(&String::from_utf8_lossy(&out.stderr)),
-            code: out.status.code().unwrap_or(-1),
-        });
+        runs.push(w.normalised(&out));
         runs
     });
 }
@@ -3047,16 +3059,11 @@ fn run_shell_non_utf8_output() {
             ("C.UTF-8", r"printf '\351'; exit 1"),
             ("C", r"printf '\377x\303\251y\n'"),
         ] {
-            let out = Command::new(&w.bin)
-                .args(["-L", &w.label, "-f", "/dev/null", "run", cmd])
-                .current_dir(w.dir())
-                .env_remove("TMUX")
-                .env_remove("TMUX_PANE")
+            let out = w
+                .command(&["run", cmd])
                 .env_remove("LC_CTYPE")
                 .env_remove("LANG")
                 .env("LC_ALL", locale)
-                .env("TMUX_TMPDIR", w.dir())
-                .env("SHELL", "/bin/sh")
                 .output()
                 .expect("run binary");
             let run = Run {
@@ -3099,11 +3106,7 @@ fn kill_server_with_running_job() {
         // The waiting client returns long before its job's 2 s are up.
         let released = Instant::now();
         let out = client.wait_with_output().expect("wait");
-        runs.push(Run {
-            stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
-            stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
-            code: out.status.code().unwrap_or(-1),
-        });
+        runs.push(Run::from_output(&out));
         runs.push(Run::seen(format!(
             "released early: {}",
             released.elapsed() < Duration::from_millis(1500)
@@ -3438,7 +3441,7 @@ fn windows_select_kill_list() {
             &["killw", "-a"],
             &["killw"],
         ];
-        let mut runs: Vec<Run> = steps.iter().map(|a| w.run(a)).collect();
+        let mut runs = self::steps(w, steps);
         w.wait_gone();
         runs.push(w.run(&["ls"]));
         runs
@@ -3474,17 +3477,10 @@ fn windows_single_and_free_index() {
             &["lsw", "-F", f],
             &["kill-server"],
         ];
-        steps.iter().map(|a| w.run(a)).collect()
+        self::steps(w, steps)
     });
 }
 
-/// base-index and renumber-windows (spawn.c `spawn_window` with idx -1,
-/// window.c `winlink_add`/`winlink_shuffle_up`, session.c
-/// `session_renumber_windows`, server-fn.c `server_kill_window`): the first
-/// window of a new session at base-index 1, -a/-b insertion shuffling the
-/// windows above, kills in the middle with renumbering off and on, the
-/// current window and last-window stack following a renumber, kill-window
-/// -a renumbering every session, and -S selecting an existing window.
 /// Pane output updates the window's activity (input.c:1053
 /// `window_update_activity`), so `#{W/t:}` and `lsw -O activity` order by it.
 #[test]
@@ -3514,6 +3510,13 @@ fn window_activity_follows_pane_output() {
     });
 }
 
+/// base-index and renumber-windows (spawn.c `spawn_window` with idx -1,
+/// window.c `winlink_add`/`winlink_shuffle_up`, session.c
+/// `session_renumber_windows`, server-fn.c `server_kill_window`): the first
+/// window of a new session at base-index 1, -a/-b insertion shuffling the
+/// windows above, kills in the middle with renumbering off and on, the
+/// current window and last-window stack following a renumber, kill-window
+/// -a renumbering every session, and -S selecting an existing window.
 #[test]
 fn windows_base_index_and_renumber() {
     compare("windows_base_index_and_renumber", |w| {
@@ -3767,7 +3770,7 @@ fn initial_window_name_is_the_command() {
             })
             && lines[7].starts_with("sleep ")
     };
-    let names = common::wait_for(
+    common::wait_for(
         "every window named after its command",
         || {
             w.run(&[
@@ -3779,18 +3782,6 @@ fn initial_window_name_is_the_command() {
         },
         |out| settled(out),
     );
-    let lines: Vec<&str> = names.lines().collect();
-    assert_eq!(lines.len(), 8, "{names}");
-    for line in &lines {
-        let f: Vec<&str> = line.split(' ').collect();
-        assert_eq!(f.len(), 3, "{line}");
-        assert_eq!(
-            f[0], f[1],
-            "window name follows the running command: {line}"
-        );
-        assert_eq!(f[2], "1", "{line}");
-    }
-    assert_eq!(lines[7].split(' ').next(), Some("sleep"), "{names}");
 }
 
 /// D-012 for a pane split into, or respawned in, a window whose name clock
@@ -4413,7 +4404,7 @@ fn windows_rotate() {
 }
 
 /// respawn-window (cmd-respawn-window.c:46-110, spawn.c:106-128): a live
-/// window without -k is an error (vtmux has no remain-on-exit); -k keeps
+/// window without -k is an error; -k keeps
 /// the window ID and index, leaves the first pane alone in a full-size
 /// layout, takes a command, -c and -e, and selects the window.
 #[test]
@@ -5132,14 +5123,8 @@ fn give_stdin(child: &mut std::process::Child, input: &[u8]) {
 impl World {
     /// `run` with `input` on the client's stdin.
     fn run_stdin(&self, args: &[&str], input: &[u8]) -> Run {
-        let mut child = Command::new(&self.bin)
-            .args(["-L", &self.label, "-f", "/dev/null"])
-            .args(args)
-            .current_dir(self.dir())
-            .env_remove("TMUX")
-            .env_remove("TMUX_PANE")
-            .env("TMUX_TMPDIR", self.dir())
-            .env("SHELL", "/bin/sh")
+        let mut child = self
+            .command(args)
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped())
@@ -5147,11 +5132,7 @@ impl World {
             .expect("spawn binary");
         give_stdin(&mut child, input);
         let out = child.wait_with_output().expect("wait");
-        Run {
-            stdout: self.normalise(&String::from_utf8_lossy(&out.stdout)),
-            stderr: self.normalise(&String::from_utf8_lossy(&out.stderr)),
-            code: out.status.code().unwrap_or(-1),
-        }
+        self.normalised(&out)
     }
 
     /// `run` with raw (possibly non-UTF-8) command words.
@@ -5170,13 +5151,9 @@ impl World {
             .map(std::ffi::OsStr::new)
             .collect();
         full.extend(args.iter().map(|a| std::ffi::OsStr::from_bytes(a)));
-        let mut child = Command::new(&self.bin)
+        let mut child = self
+            .bare()
             .args(full)
-            .current_dir(self.dir())
-            .env_remove("TMUX")
-            .env_remove("TMUX_PANE")
-            .env("TMUX_TMPDIR", self.dir())
-            .env("SHELL", "/bin/sh")
             .stdin(if input.is_some() {
                 std::process::Stdio::piped()
             } else {
@@ -5300,11 +5277,7 @@ fn save_buffer_to_a_slow_fifo_does_not_stall_the_server() {
                 writer.wait().unwrap();
                 panic!("display waited for the FIFO ({})", w.bin.display());
             };
-            out.push(Run {
-                stdout: String::from_utf8_lossy(&reply.stdout).into_owned(),
-                stderr: String::from_utf8_lossy(&reply.stderr).into_owned(),
-                code: reply.status.code().unwrap_or(-1),
-            });
+            out.push(Run::from_output(&reply));
             let mut got = Vec::new();
             let mut buf = [0u8; 8192];
             let deadline = Instant::now() + common::HANG;
@@ -5380,11 +5353,7 @@ fn load_buffer_of_a_fifo_waits_for_the_writer() {
             code: 0,
         });
         let done = loader.wait_with_output().unwrap();
-        out.push(Run {
-            stdout: String::from_utf8_lossy(&done.stdout).into_owned(),
-            stderr: String::from_utf8_lossy(&done.stderr).into_owned(),
-            code: done.status.code().unwrap_or(-1),
-        });
+        out.push(Run::from_output(&done));
         out.push(w.run(&["list-buffers", "-F", "#{buffer_name}:#{buffer_size}"]));
         out
     });
@@ -6358,12 +6327,8 @@ fn killed_control_client_leaves_the_server_up() {
         let mut out = vec![w.run(&["new", "-d", "-s", "s", "cat"])];
         w.run(&["set-hook", "-g", "client-closed", "set -g @closed 1"]);
         // stdin held open: a control client exits on stdin EOF.
-        let mut c = Command::new(&w.bin)
-            .args(["-L", &w.label, "-f", "/dev/null", "-C", "attach"])
-            .current_dir(w.dir())
-            .env_remove("TMUX")
-            .env_remove("TMUX_PANE")
-            .env("TMUX_TMPDIR", w.dir())
+        let mut c = w
+            .command(&["-C", "attach"])
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
@@ -7468,22 +7433,8 @@ struct Control {
 
 impl Control {
     fn attach(w: &World, session: &str) -> Self {
-        let mut child = Command::new(&w.bin)
-            .args([
-                "-L",
-                &w.label,
-                "-f",
-                "/dev/null",
-                "-C",
-                "attach",
-                "-t",
-                session,
-            ])
-            .current_dir(w.dir())
-            .env_remove("TMUX")
-            .env_remove("TMUX_PANE")
-            .env("TMUX_TMPDIR", w.dir())
-            .env("SHELL", "/bin/sh")
+        let mut child = w
+            .command(&["-C", "attach", "-t", session])
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::null())
@@ -8307,23 +8258,14 @@ fn codepoint_widths_reach_the_pane_grid() {
 fn tmux_pane_picks_the_session_not_the_window() {
     compare("tmux_pane_picks_the_session_not_the_window", |w| {
         let fmt = "#{session_name}:#{window_index}.#{pane_index} #{pane_id}";
-        // raw_env clears TMUX_PANE after its extra variables.
+        // raw_env clears TMUX_PANE after its extra variables, so set it here.
         let with_pane = |pane: &str, args: &[&str]| {
-            let out = Command::new(&w.bin)
-                .args(["-L", &w.label, "-f", "/dev/null"])
-                .args(args)
-                .current_dir(w.dir())
-                .env_remove("TMUX")
+            let out = w
+                .command(args)
                 .env("TMUX_PANE", pane)
-                .env("TMUX_TMPDIR", w.dir())
-                .env("SHELL", "/bin/sh")
                 .output()
                 .expect("run binary");
-            Run {
-                stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
-                stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
-                code: out.status.code().unwrap_or(-1),
-            }
+            Run::from_output(&out)
         };
         vec![
             w.run(&["new", "-d", "-s", "a", "-n", "w0", "cat"]),
