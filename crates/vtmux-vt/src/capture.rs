@@ -2486,16 +2486,35 @@ fn emit_row(
     }
 }
 
+/// The cells of a plain line in use: up to the last one written, or the
+/// row's own count of them.
+fn plain_used(cells: &[u32], row_used: usize) -> usize {
+    cells
+        .iter()
+        .rposition(|&c| c != 0 && c != SPACER_TAIL)
+        .map_or(0, |i| i + 1)
+        .max(row_used.min(cells.len()))
+}
+
+/// Trim the trailing spaces of the line written from `start`, unless `-N` or
+/// `-J` keeps them (`GRID_STRING_TRIM_SPACES`, grid.c:1263).
+fn trim_spaces(out: &mut Vec<u8>, start: usize, opts: CaptureOpts) {
+    if opts.join || opts.keep_spaces {
+        return;
+    }
+    let kept = out[start..]
+        .iter()
+        .rposition(|&b| b != b' ')
+        .map_or(start, |i| start + i + 1);
+    out.truncate(kept);
+}
+
 /// [`emit_row`] for a line of plain cells (one codepoint each, 0 a blank:
 /// see [`Source::plain_line`]) when the cell written before had no
 /// sequence (the default style, no charset, no link) or `-e` is off: no
 /// cell needs one, so the line is its characters.
 fn emit_plain(out: &mut Vec<u8>, cells: &[u32], opts: CaptureOpts, row_used: usize) {
-    let used = cells
-        .iter()
-        .rposition(|&b| b != 0 && b != SPACER_TAIL)
-        .map_or(0, |i| i + 1)
-        .max(row_used.min(cells.len()));
+    let used = plain_used(cells, row_used);
     let end = if opts.join || opts.used_only {
         used
     } else if opts.escapes || opts.keep_spaces {
@@ -2505,14 +2524,7 @@ fn emit_plain(out: &mut Vec<u8>, cells: &[u32], opts: CaptureOpts, row_used: usi
     };
     let start = out.len();
     push_text(out, &cells[..end.min(cells.len())], opts.octal);
-    if !opts.join && !opts.keep_spaces {
-        // GRID_STRING_TRIM_SPACES (grid.c:1263).
-        let kept = out[start..]
-            .iter()
-            .rposition(|&b| b != b' ')
-            .map_or(start, |i| start + i + 1);
-        out.truncate(kept);
-    }
+    trim_spaces(out, start, opts);
 }
 
 /// The text of plain cells (one codepoint each, 0 a blank, [`SPACER_TAIL`]
@@ -2601,11 +2613,7 @@ fn emit_styled(
     row_used: usize,
     last: &mut Gc,
 ) {
-    let used = cells
-        .iter()
-        .rposition(|&c| c != 0 && c != SPACER_TAIL)
-        .map_or(0, |i| i + 1)
-        .max(row_used.min(cells.len()));
+    let used = plain_used(cells, row_used);
     let end = if opts.join || opts.used_only {
         used
     } else if opts.escapes || opts.keep_spaces {
@@ -2638,12 +2646,7 @@ fn emit_styled(
     } else {
         push_text(out, cells, opts.octal);
     }
-    if !opts.join && !opts.keep_spaces {
-        // GRID_STRING_TRIM_SPACES (grid.c:1263).
-        while out.len() > start && out.last() == Some(&b' ') {
-            out.pop();
-        }
-    }
+    trim_spaces(out, start, opts);
 }
 
 /// [`tmux_cellsize`] of a line of plain cells with their styles: a cell is
@@ -2704,8 +2707,6 @@ fn expanded_size(j: usize, width: usize) -> usize {
     }
 }
 
-/// `grid_string_cells_add_hyperlink` (grid.c:1035-1060): OSC 8 with `id=`
-/// when there is one; ST is `ESC \` (`\033\\` under `-C`).
 /// A link's URI or id as tmux keeps it: `utf8_stravis` with
 /// `VIS_OCTAL|VIS_CSTYLE` (hyperlinks.c `hyperlinks_put`), which doubles a
 /// backslash and writes DEL and the C0 controls other than tab and newline
@@ -2737,6 +2738,8 @@ pub fn vis_link(s: &str) -> std::borrow::Cow<'_, str> {
     std::borrow::Cow::Owned(out)
 }
 
+/// `grid_string_cells_add_hyperlink` (grid.c:1035-1060): OSC 8 with `id=`
+/// when there is one; ST is `ESC \` (`\033\\` under `-C`).
 fn add_hyperlink(out: &mut Vec<u8>, id: &[u8], uri: &[u8], octal: bool) -> bool {
     if uri.len() + id.len() + 17 >= 8192 {
         return false;

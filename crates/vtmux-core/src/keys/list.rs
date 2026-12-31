@@ -5,9 +5,9 @@ use std::collections::HashMap;
 
 use super::bindings::{Binding, CmdFailed, KeyBindings, KeyTable};
 use super::code::Key;
-use super::width::char_width;
 use crate::cmd::{Args, PrintFlags, args_escape};
 use crate::format::{self, FormatContext};
+use crate::width::reference_width;
 
 /// What `list-keys` produced.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -58,7 +58,7 @@ pub fn display_width(s: &str) -> usize {
         width += match units[i] {
             Unit::Byte(_) => 0,
             Unit::Char(c) if c.is_ascii() => usize::from(c > '\u{1f}' && c != '\u{7f}'),
-            Unit::Char(c) => usize::from(char_width(u32::from(c))),
+            Unit::Char(c) => usize::from(reference_width(c)),
         };
         i += 1;
     }

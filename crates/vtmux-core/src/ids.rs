@@ -16,6 +16,8 @@ use std::fmt;
 use std::marker::PhantomData;
 use std::str::FromStr;
 
+use crate::cmd::strtonum;
+
 /// An ID kind: its sigil and its raw number.
 pub trait Id: Copy {
     /// The leading character tmux prints and expects (`$`, `@`, `%`).
@@ -84,30 +86,9 @@ impl fmt::Display for ParseIdError {
 
 impl std::error::Error for ParseIdError {}
 
-/// C `isspace` in the C locale, which `strtoll` skips.
-fn is_c_space(b: u8) -> bool {
-    matches!(b, b' ' | b'\t' | b'\n' | 0x0b | 0x0c | b'\r')
-}
-
 fn parse_id<I: Id>(s: &str) -> Result<u32, ParseIdError> {
-    let rest = s.strip_prefix(I::SIGIL).ok_or(ParseIdError)?.as_bytes();
-    let rest = &rest[rest.iter().take_while(|&&b| is_c_space(b)).count()..];
-    let (negative, digits) = match rest.split_first() {
-        Some((b'-', d)) => (true, d),
-        Some((b'+', d)) => (false, d),
-        _ => (false, rest),
-    };
-    if digits.is_empty() || !digits.iter().all(u8::is_ascii_digit) {
-        return Err(ParseIdError);
-    }
-    // Saturate: anything past u32::MAX is "too large" whatever its size.
-    let mut value: u64 = 0;
-    for &d in digits {
-        value = (value * 10 + u64::from(d - b'0')).min(u64::from(u32::MAX) + 1);
-    }
-    if negative && value != 0 {
-        return Err(ParseIdError);
-    }
+    let rest = s.strip_prefix(I::SIGIL).ok_or(ParseIdError)?;
+    let value = strtonum(rest, 0, i64::from(u32::MAX)).map_err(|_| ParseIdError)?;
     u32::try_from(value).map_err(|_| ParseIdError)
 }
 

@@ -1021,6 +1021,19 @@ pub fn table_width(c: char) -> u8 {
     }
 }
 
+/// The width the reference tmux 3.8a gives `c`: [`table_width`] with D-045's
+/// [`TEXT_PRESENTATION`] left two columns wide. Only Unicode key codes and
+/// `list-keys` padding use it: the width is part of a key's code
+/// (`UTF8_SET_WIDTH`), so it decides the order. `codepoint-widths` is not
+/// applied.
+pub(crate) fn reference_width(c: char) -> u8 {
+    if is_text_presentation(c) {
+        2
+    } else {
+        table_width(c)
+    }
+}
+
 /// `format_width` (format-draw.c:1128) for text without `#[...]` styles:
 /// printable ASCII is 1, control characters and anything not valid UTF-8 are
 /// skipped, every other character counts its own [`char_width`] (so a
@@ -1637,6 +1650,26 @@ mod tests {
             assert_eq!(text_width(text), d045(text, want), "{text:?}");
         }
         assert_eq!(text_width("\u{261d}"), 1, "D-045");
+    }
+
+    /// Key codes keep the reference's widths: `bind -T k KEY display` then
+    /// `list-keys -T k` orders width-0 characters first (keys/golden.rs).
+    #[test]
+    fn reference_widths() {
+        for (cp, want) in [
+            ('\u{80}', 0),
+            ('\u{9f}', 0),
+            ('\u{a0}', 1),
+            ('\u{e9}', 1),
+            ('\u{300}', 0),
+            ('\u{200b}', 0), // glibc wcwidth: zero width space
+            ('\u{261d}', 2), // D-045: one column on screen
+            ('\u{65e5}', 2),
+            ('\u{1f600}', 2),
+            ('\u{1f1e6}', 1), // tmux's own cache: regional indicator
+        ] {
+            assert_eq!(reference_width(cp), want, "{cp:?}");
+        }
     }
 
     /// `utf8_add_to_width_cache` (utf8.c:317); the cli test

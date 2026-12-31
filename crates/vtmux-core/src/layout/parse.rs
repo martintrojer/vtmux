@@ -2,7 +2,7 @@
 //! v2 share the post-processing; the pane list the window already has decides
 //! which cell gets which pane.
 
-use super::arith::{self, Env};
+use super::arith;
 use super::cell::{Cell, Dir, Geometry, Leaf, Node, PANE_MAXIMUM, PANE_MINIMUM, WINDOW_MAXIMUM};
 use super::emit::checksum;
 use super::json::{self, Object};
@@ -365,10 +365,7 @@ pub fn parse(window: WindowId, input: &str, panes: &[WindowPane]) -> Result<Pars
     if npanes == 0 {
         return Err(format!("window {window} has no panes"));
     }
-    let env = Env {
-        status: super::PaneStatus::Off,
-        scrollbar: None,
-    };
+    let env = super::Opts::default();
     loop {
         let ncells = root.count_cells(with_floating);
         if npanes > ncells {

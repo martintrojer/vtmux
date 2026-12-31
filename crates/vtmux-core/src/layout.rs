@@ -62,20 +62,11 @@ pub enum PaneStatus {
 }
 
 /// The window options layout arithmetic reads.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Opts {
     pub status: PaneStatus,
     /// `pane-scrollbars always`: width + pad the scrollbar reserves.
     pub scrollbar_always: Option<u32>,
-}
-
-impl Default for Opts {
-    fn default() -> Self {
-        Self {
-            status: PaneStatus::Off,
-            scrollbar_always: None,
-        }
-    }
 }
 
 /// A window's layout: the tree and the facts the arithmetic needs.

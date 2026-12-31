@@ -27,8 +27,8 @@
 //! The rest are in how a key *prints*:
 //!
 //! - A Unicode key's code carries the character's display width, which
-//!   decides its place in a table. Widths come from the default tables
-//!   (`keys/widths.in`); the `codepoint-widths` option is not applied here.
+//!   decides its place in a table. It is the reference's width (D-045 does
+//!   not apply); the `codepoint-widths` option is not applied here.
 //! - A four-byte character's code carries an index tmux hands out in the
 //!   order it first meets each character (`utf8_put_item`), which in a
 //!   running server depends on what panes have printed. Here the index is
@@ -42,7 +42,6 @@ mod code;
 mod defaults;
 mod list;
 mod string;
-mod width;
 
 pub use bindings::{Binding, CmdFailed, KeyBindings, KeyTable};
 pub use code::{Key, MouseKind, MouseLocation};

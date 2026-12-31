@@ -209,7 +209,7 @@ impl Layout {
             g: Geometry::new(sx, sy, 0, 0),
             children,
         });
-        let env = self.env();
+        let env = self.opts;
         arith::spread_cell(&mut root, &[], env);
         arith::fix_offsets(&mut root);
         root
@@ -226,7 +226,7 @@ impl Layout {
         dir: Dir,
         mirrored: bool,
     ) -> Cell<PaneId> {
-        let env = self.env();
+        let env = self.opts;
         let (wsx, wsy) = (self.sx, self.sy);
         // `dir` splits the main/other axis; `cross` is the other axis.
         let (main_s, other_s, cross_w, avail, default_main) = if dir == Dir::TopBottom {
@@ -354,7 +354,7 @@ impl Layout {
         n: usize,
         opts: &SetOpts,
     ) -> Cell<PaneId> {
-        let env = self.env();
+        let env = self.opts;
         let (wsx, wsy) = (self.sx, self.sy);
         let max_columns = opts.tiled_layout_max_columns;
         let n32 = n as u32;

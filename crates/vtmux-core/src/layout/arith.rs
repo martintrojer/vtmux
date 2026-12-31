@@ -12,17 +12,9 @@ use super::cell::{
     Cell, Dir, Geometry, Leaf, Node, PANE_MAXIMUM, PANE_MINIMUM, first_tiled, last_tiled,
     neighbour, neighbour_dir,
 };
-use super::{Layout, PaneStatus};
+use super::{Layout, Opts, PaneStatus};
 use crate::cmd::NumError;
 use crate::ids::PaneId;
-
-/// The window facts the arithmetic reads.
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct Env {
-    pub status: PaneStatus,
-    /// Scrollbar width + pad when `pane-scrollbars` is `on` (always).
-    pub scrollbar: Option<u32>,
-}
 
 /// Whether a cell touches the window's top and bottom edge.
 #[derive(Clone, Copy, Debug)]
@@ -39,7 +31,7 @@ impl Pos {
 
     /// `layout_add_horizontal_border`: the cell needs a line for the pane
     /// status.
-    fn border(self, env: Env) -> bool {
+    fn border(self, env: Opts) -> bool {
         match env.status {
             PaneStatus::Top => self.top,
             PaneStatus::Bottom => self.bottom,
@@ -121,14 +113,14 @@ pub(crate) fn fix_offsets<L>(root: &mut Cell<L>) {
 }
 
 /// `layout_resize_check`: how much can be taken from `c` along `dir`.
-pub(crate) fn resize_check<L>(c: &Cell<L>, dir: Dir, env: Env, pos: Pos) -> u32 {
+pub(crate) fn resize_check<L>(c: &Cell<L>, dir: Dir, env: Opts, pos: Pos) -> u32 {
     if !c.occupies() {
         return 0;
     }
     match c {
         Cell::Pane(l) => {
             let (available, minimum) = if dir == Dir::LeftRight {
-                (l.g.sx, PANE_MINIMUM + env.scrollbar.unwrap_or(0))
+                (l.g.sx, PANE_MINIMUM + env.scrollbar_always.unwrap_or(0))
             } else {
                 (
                     l.g.sy,
@@ -165,7 +157,7 @@ pub(crate) fn resize_check<L>(c: &Cell<L>, dir: Dir, env: Env, pos: Pos) -> u32 
 
 /// `layout_resize_adjust`: change `c`'s size evenly, children included. The
 /// change must already be bounded to the space available.
-pub(crate) fn resize_adjust<L>(c: &mut Cell<L>, dir: Dir, mut change: i32, env: Env, pos: Pos) {
+pub(crate) fn resize_adjust<L>(c: &mut Cell<L>, dir: Dir, mut change: i32, env: Opts, pos: Pos) {
     c.g_mut().grow(dir, change);
     let Cell::Node(n) = c else { return };
     if n.dir != dir {
@@ -208,14 +200,14 @@ pub(crate) fn resize_adjust<L>(c: &mut Cell<L>, dir: Dir, mut change: i32, env: 
     }
 }
 
-pub(crate) fn adjust_at<L>(root: &mut Cell<L>, path: &[usize], dir: Dir, change: i32, env: Env) {
+pub(crate) fn adjust_at<L>(root: &mut Cell<L>, path: &[usize], dir: Dir, change: i32, env: Opts) {
     let pos = pos_at(root, path);
     resize_adjust(root.get_mut(path), dir, change, env, pos);
 }
 
 /// `layout_remove_tile`: give the cell's space to its nearest neighbour.
 /// `path` must be a tiled-or-containing cell; floating cells do nothing.
-fn remove_tile<L>(root: &mut Cell<L>, path: &[usize], env: Env) {
+fn remove_tile<L>(root: &mut Cell<L>, path: &[usize], env: Opts) {
     if root.get(path).is_floating() {
         return;
     }
@@ -239,7 +231,7 @@ fn remove_tile<L>(root: &mut Cell<L>, path: &[usize], env: Env) {
 
 /// `layout_destroy_cell`: remove the cell at `path` and give its space away.
 /// Returns false when it was the root, the last cell of the window.
-pub(crate) fn destroy_cell<L>(root: &mut Cell<L>, path: &[usize], env: Env) -> bool {
+pub(crate) fn destroy_cell<L>(root: &mut Cell<L>, path: &[usize], env: Opts) -> bool {
     let Some((&idx, parent_path)) = path.split_last() else {
         return false;
     };
@@ -290,7 +282,7 @@ fn new_pane_size<L>(
     size: u32,
     count_left: u32,
     size_left: u32,
-    env: Env,
+    env: Opts,
     pos: Pos,
 ) -> u32 {
     if count_left == 1 {
@@ -314,7 +306,7 @@ fn new_pane_size<L>(
 }
 
 /// `layout_set_size_check`: can `c` be resized to `size` along `dir`?
-pub(crate) fn set_size_check<L>(c: &Cell<L>, dir: Dir, size: u32, env: Env, pos: Pos) -> bool {
+pub(crate) fn set_size_check<L>(c: &Cell<L>, dir: Dir, size: u32, env: Opts, pos: Pos) -> bool {
     let Cell::Node(n) = c else {
         return size >= PANE_MINIMUM;
     };
@@ -358,7 +350,7 @@ pub(crate) fn set_size_check<L>(c: &Cell<L>, dir: Dir, size: u32, env: Env, pos:
 }
 
 /// `layout_resize_child_cells`: fit all child cells into the current cell.
-pub(crate) fn resize_child_cells<L>(c: &mut Cell<L>, env: Env, pos: Pos) {
+pub(crate) fn resize_child_cells<L>(c: &mut Cell<L>, env: Opts, pos: Pos) {
     let Cell::Node(n) = c else { return };
     let mut count = 0u32;
     let mut prev = 0u32;
@@ -403,10 +395,10 @@ pub(crate) fn resize_child_cells<L>(c: &mut Cell<L>, env: Env, pos: Pos) {
 }
 
 /// `layout_split_check_space`.
-fn split_check_space(g: &Geometry, dir: Dir, env: Env, pos: Pos) -> bool {
+fn split_check_space(g: &Geometry, dir: Dir, env: Opts, pos: Pos) -> bool {
     match dir {
         Dir::LeftRight => {
-            let minimum = match env.scrollbar {
+            let minimum = match env.scrollbar_always {
                 Some(w) => PANE_MINIMUM * 2 + w,
                 None => PANE_MINIMUM * 2 + 1,
             };
@@ -443,7 +435,7 @@ pub fn split_sizes(g: &Geometry, size: i32, before: bool, dir: Dir) -> (u32, u32
 }
 
 /// `layout_spread_cell` for the node at `path`. True when anything changed.
-pub(crate) fn spread_cell<L>(root: &mut Cell<L>, path: &[usize], env: Env) -> bool {
+pub(crate) fn spread_cell<L>(root: &mut Cell<L>, path: &[usize], env: Opts) -> bool {
     let ppos = pos_at(root, path);
     let Cell::Node(parent) = root.get_mut(path) else {
         return false;
@@ -608,13 +600,6 @@ pub struct ResizeRequest {
 }
 
 impl Layout {
-    pub(crate) fn env(&self) -> Env {
-        Env {
-            status: self.opts.status,
-            scrollbar: self.opts.scrollbar_always,
-        }
-    }
-
     /// `layout_fix_offsets`.
     pub fn fix_offsets(&mut self) {
         fix_offsets(&mut self.root);
@@ -633,7 +618,7 @@ impl Layout {
     pub fn cell_rect(&self, path: &[usize]) -> Geometry {
         let cell = self.root.get(path);
         let mut g = *cell.g();
-        if !cell.is_floating() && pos_at(&self.root, path).border(self.env()) {
+        if !cell.is_floating() && pos_at(&self.root, path).border(self.opts) {
             if self.opts.status == PaneStatus::Top {
                 g.yoff += 1;
             }
@@ -648,7 +633,7 @@ impl Layout {
     /// cell at `path`: it needs a row for the pane status line.
     #[must_use]
     pub fn cell_needs_border(&self, path: &[usize]) -> bool {
-        !self.root.get(path).is_floating() && pos_at(&self.root, path).border(self.env())
+        !self.root.get(path).is_floating() && pos_at(&self.root, path).border(self.opts)
     }
 
     /// `layout_split_pane` for a new pane `new` next to `target`
@@ -660,7 +645,7 @@ impl Layout {
         new: PaneId,
         req: &SplitRequest,
     ) -> Result<(), SplitError> {
-        let env = self.env();
+        let env = self.opts;
         let ty = if req.horizontal {
             Dir::LeftRight
         } else {
@@ -784,7 +769,7 @@ impl Layout {
         let Some(path) = self.root.find_pane(pane) else {
             return true;
         };
-        let env = self.env();
+        let env = self.opts;
         if !destroy_cell(&mut self.root, &path, env) {
             return false;
         }
@@ -856,7 +841,7 @@ impl Layout {
         change: i32,
         opposite: bool,
     ) {
-        let env = self.env();
+        let env = self.opts;
         let ppos = pos_at(&self.root, parent_path);
         let Cell::Node(parent) = self.root.get_mut(parent_path) else {
             return;
@@ -965,7 +950,7 @@ impl Layout {
         if path.is_empty() {
             return;
         }
-        let env = self.env();
+        let env = self.opts;
         path.pop();
         loop {
             if spread_cell(&mut self.root, &path, env) {
@@ -989,7 +974,7 @@ impl Layout {
     }
 
     fn layout_resize(&mut self, sx: u32, sy: u32) {
-        let env = self.env();
+        let env = self.opts;
         if self.root.is_floating() {
             self.clamp_floating(sx, sy);
             return;
@@ -1421,7 +1406,7 @@ impl Layout {
         if !self.root.get(&path).is_tiled() {
             return false;
         }
-        let env = self.env();
+        let env = self.opts;
         remove_tile(&mut self.root, &path, env);
         let cell = self.root.get_mut(&path);
         *cell = Cell::Floating(Leaf { pane, g });
@@ -1441,7 +1426,7 @@ impl Layout {
         };
         let saved = leaf.g;
         self.saved_float.insert(pane, saved);
-        let env = self.env();
+        let env = self.opts;
         if !insert_tile(&mut self.root, &path, self.sx, self.sy, env) {
             return Err(SplitError::NoSpace);
         }
@@ -1460,7 +1445,7 @@ impl Layout {
 }
 
 /// `layout_resize_set_size`.
-fn resize_set_size<L>(root: &mut Cell<L>, path: &[usize], dir: Dir, size: u32, env: Env) {
+fn resize_set_size<L>(root: &mut Cell<L>, path: &[usize], dir: Dir, size: u32, env: Opts) {
     let change = to_i32(size).wrapping_sub(to_i32(root.get(path).g().size(dir)));
     adjust_at(root, path, dir, change, env);
 }
@@ -1469,7 +1454,7 @@ fn resize_set_size<L>(root: &mut Cell<L>, path: &[usize], dir: Dir, size: u32, e
 /// tiled yet: it takes half the space of its nearest neighbour, or its
 /// parent is tiled first when it has none. False when the neighbour has
 /// no room.
-fn insert_tile<L>(root: &mut Cell<L>, path: &[usize], sx: u32, sy: u32, env: Env) -> bool {
+fn insert_tile<L>(root: &mut Cell<L>, path: &[usize], sx: u32, sy: u32, env: Opts) -> bool {
     if root.get(path).is_tiled() {
         return false;
     }
@@ -1559,7 +1544,7 @@ fn grow_step<L>(
     dir: Dir,
     needed: i32,
     opposite: bool,
-    env: Env,
+    env: Opts,
     ppos: Pos,
 ) -> u32 {
     let check = |parent: &Node<L>, i: usize| {
@@ -1603,7 +1588,7 @@ fn shrink_step<L>(
     idx: usize,
     dir: Dir,
     needed: i32,
-    env: Env,
+    env: Opts,
     ppos: Pos,
 ) -> u32 {
     let mut remove = Some(idx);

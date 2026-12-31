@@ -1673,11 +1673,6 @@ impl PaneTerm {
         std::mem::take(&mut self.passthrough)
     }
 
-    /// Make Ghostty's DECSCA protection bit, which every printed cell copies
-    /// from the cursor, equal to tmux's `GRID_ATTR_CHARSET` for the next
-    /// print. `CSI 1 " q` first so the most recent protection mode is DEC
-    /// and ED/EL/ECH ignore the bit (Ghostty `setProtectedMode`); only
-    /// DECSED/DECSEL read it, and tmux implements neither.
     /// Give Ghostty's cursor tmux's charset mark and link after a sequence
     /// that may have parted them.
     fn sync_pen(&mut self) {
@@ -1687,6 +1682,11 @@ impl PaneTerm {
         }
     }
 
+    /// Make Ghostty's DECSCA protection bit, which every printed cell copies
+    /// from the cursor, equal to tmux's `GRID_ATTR_CHARSET` for the next
+    /// print. `CSI 1 " q` first so the most recent protection mode is DEC
+    /// and ED/EL/ECH ignore the bit (Ghostty `setProtectedMode`); only
+    /// DECSED/DECSEL read it, and tmux implements neither.
     fn sync_charset(&mut self) {
         self.term.vt_write(b"\x1b[1\"q");
         if !self.scan.charset.acs() {
@@ -2954,10 +2954,6 @@ impl PaneTerm {
         }
     }
 
-    /// `CSI 22 t` (`push`) or `CSI 23 t` (input.c:2187-2212). A push keeps
-    /// the title on a stack of at most ten (`screen_push_title`); a pop
-    /// restores the newest, if any (`screen_pop_title`), and reports the
-    /// title either way.
     /// tmux's reply to XTWINOPS report `n` (input.c:2160-2186), with the
     /// cell size in pixels [`Self::set_cell_pixels`] gave.
     fn size_report(&self, n: u64) -> Vec<u8> {
@@ -2975,6 +2971,10 @@ impl PaneTerm {
         .into_bytes()
     }
 
+    /// `CSI 22 t` (`push`) or `CSI 23 t` (input.c:2187-2212). A push keeps
+    /// the title on a stack of at most ten (`screen_push_title`); a pop
+    /// restores the newest, if any (`screen_pop_title`), and reports the
+    /// title either way.
     fn title_stack_op(&mut self, push: bool) {
         let title = self.title();
         let titles = &mut self.titles;
@@ -5691,15 +5691,15 @@ fn decrqm_reply(term: &Terminal<'_, '_>, modes: SeenModes, params: &[u8]) -> Opt
     Some(format!("\x1b[{q}{mode};{state}$y").into_bytes())
 }
 
-/// tmux's `clean_name` (tmux.c:303-317): reject nothing here (Ghostty already
-/// guarantees UTF-8), neutralise `#(` from untrusted sources, then `vis`
-/// with `VIS_OCTAL|VIS_CSTYLE|VIS_TAB|VIS_NL`.
 /// `utf8_isvalid` (utf8.c:827-847) for a `&str`: no ASCII control
 /// character or DEL.
 fn valid_name(s: &str) -> bool {
     !s.chars().any(|c| c.is_ascii_control())
 }
 
+/// tmux's `clean_name` (tmux.c:303-317): reject nothing here (Ghostty already
+/// guarantees UTF-8), neutralise `#(` from untrusted sources, then `vis`
+/// with `VIS_OCTAL|VIS_CSTYLE|VIS_TAB|VIS_NL`.
 fn clean_name(raw: &str, untrusted: bool) -> String {
     let raw = if untrusted {
         raw.replace("#(", "_(")
@@ -8299,11 +8299,6 @@ mod tests {
         assert_eq!(joined.next(), 4);
     }
 
-    /// `clear-history -H` (cmd-capture-pane.c:427-428,
-    /// `screen_reset_hyperlinks`): the screen in use forgets its links and
-    /// the one open at the cursor, whatever else it holds stays, and a
-    /// link written afterwards is read as ever. A screen without links is
-    /// left as it is.
     #[test]
     fn reset_hyperlinks_keeps_the_program_status_grant() {
         let mut t = PaneTerm::new(20, 4, 100);
@@ -8324,6 +8319,11 @@ mod tests {
         );
     }
 
+    /// `clear-history -H` (cmd-capture-pane.c:427-428,
+    /// `screen_reset_hyperlinks`): the screen in use forgets its links and
+    /// the one open at the cursor, whatever else it holds stays, and a
+    /// link written afterwards is read as ever. A screen without links is
+    /// left as it is.
     #[test]
     fn reset_hyperlinks_forgets_the_links_of_the_screen_in_use() {
         let mut t = PaneTerm::new(20, 4, 100);

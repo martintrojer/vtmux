@@ -273,7 +273,7 @@ impl Error {
     }
 }
 
-/// A hash as the lowercase hex a chunk file is named by.
+/// A hash as lowercase hex, as errors show a page's.
 #[must_use]
 pub fn hex(h: &Hash) -> String {
     use std::fmt::Write;
