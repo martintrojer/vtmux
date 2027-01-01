@@ -66,7 +66,7 @@
         "run": [
           "display",
           "-p",
-          "%%|#S|%Y-%Y"
+          "%%|#S|%t|%C"
         ]
       },
       {
@@ -152,7 +152,7 @@
       "step": 6,
       "observation": {
         "kind": "cli",
-        "stdout": "%|a|2026-2026\n",
+        "stdout": "%|a|\t|20\n",
         "stderr": "",
         "exit": 0
       }
