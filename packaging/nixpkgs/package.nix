@@ -1,14 +1,24 @@
 {
+  # core
   lib,
-  cctools,
   fetchFromGitHub,
   fetchurl,
-  gitMinimal,
-  nix-update-script,
   rustPlatform,
   stdenv,
-  versionCheckHook,
+
+  # nativeBuildInputs
+  cctools,
+  gitMinimal,
   zig_0_17,
+
+  # nativeInstallCheckInputs
+  versionCheckHook,
+
+  # passthru
+  nix-update-script,
+
+  # Install a `tmux` symlink pointing to `vtmux` (conflicts with `pkgs.tmux`).
+  tmuxAlias ? false,
 }:
 
 let
@@ -62,13 +72,29 @@ rustPlatform.buildRustPackage (finalAttrs: {
     "vtmux"
   ];
 
-  # The integration and oracle test suites require a reference tmux 3.8a build.
-  doCheck = false;
+  # Run the pure library unit tests in the sandbox; the `vtmux` integration
+  # tests, `vtmux-server` PTY/socket tests, and `xtask` oracle/regress suites
+  # require a reference tmux 3.8a binary or PTYs.
+  cargoTestFlags = [
+    "--lib"
+    "--package"
+    "vtmux-core"
+    "--package"
+    "vtmux-vt"
+    "--package"
+    "vtmux-snapshot"
+    "--package"
+    "vtmux-client"
+  ];
 
   env = {
     GHOSTTY_SOURCE_TARBALL = ghosttySourceTarball;
     GHOSTTY_DEPS_TARBALL = ghosttyDepsTarball;
   };
+
+  postInstall = lib.optionalString tmuxAlias ''
+    ln -s vtmux $out/bin/tmux
+  '';
 
   nativeInstallCheckInputs = [ versionCheckHook ];
   versionCheckProgramArg = "-V";
@@ -79,7 +105,7 @@ rustPlatform.buildRustPackage (finalAttrs: {
   meta = {
     description = "Drop-in tmux 3.8a replacement in Rust on Ghostty's libghostty-vt";
     homepage = "https://github.com/martintrojer/vtmux";
-    changelog = "https://github.com/martintrojer/vtmux/blob/v${finalAttrs.version}/CHANGELOG.md";
+    changelog = "https://github.com/martintrojer/vtmux/releases/tag/${finalAttrs.src.tag}";
     license = [
       lib.licenses.isc
       lib.licenses.mit
